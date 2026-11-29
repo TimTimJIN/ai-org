@@ -87,10 +87,14 @@
 - `~/.claude/CLAUDE.md` に同じ2行（--turn-done、自動中継の扱い）を足すのは、Claude Code の自動判定（自分の指示を書き換える操作）で止められたため、利用者に依頼した。
 - Claude の CLI：利用者の環境変数（ユーザー）に `ANTHROPIC_API_KEY` があり、利用者の端末から起動した claude.exe は API キー（従量課金）で動く状態だった。中継の CLI はこれらの API キーを子に渡さないようにし、利用者が `claude.exe auth login --claudeai`（プランでのサインイン）を行う。
 - 切り替え後の確認：設定の JSON の読み込み、中継経由の `ai_org.py status`・`finish --help`（v0.2.3 の --turn-done が出る）・旧コマンド `work-state`、未登録の一時リポジトリで git commit と Claude Code の Write が止まる（確認後に消した）。
+- **重大な発見：使う版のフォルダーが、実際には Claude アプリの中にしかなかった。** Claude デスクトップアプリは Windows のパッケージアプリなので、その中で動く Claude Code が `%LOCALAPPDATA%` に書いたものは、アプリ専用の場所（`%LOCALAPPDATA%\Packages\Claude_pzs8sxrjxfjjc\LocalCache\Local\ai-org`）に振り替えられる。v0.2.1・v0.2.2 の clone も同じで、利用者の端末や Codex からは `%LOCALAPPDATA%\ai-org` そのものが存在しなかった。そのため Claude アプリの外では、git の共通フック（core.hooksPath の先がない）が黙って働かず、データフォルダーの中継（ai_org.py など）も使う版を見つけられなかった。11-18 の「インストール先の欠落」もこれが原因と考えられる。
+  - 対処：利用者の端末（Claude アプリの外）から v0.2.3 と v0.2.2 を `%LOCALAPPDATA%\ai-org` に clone し直した（設定のパスは変えない）。端末から：テスト144件成功、中継経由の status と --turn-done、未登録リポジトリの commit が止まる、を確かめた。Codex（codex exec、読み取りのみ）からも中継経由の status が動いた。
+  - Claude アプリの中から見ると、アプリ専用の場所の写し（同じ edafdf8）が優先される。中身は同じなので、そのまま残した。
+  - 今後：版を上げるときの clone とテストは、Claude アプリの中ではなく利用者の端末（Claude Code なら Terminal パネルへの run_in_terminal）で行う（下の手順1）。
 
 ### 版を上げるとき
 
-1. 新しいタグを `%LOCALAPPDATA%\ai-org\<版>` に clone し、その場で `python tools/check.py` を通す。
+1. 新しいタグを `%LOCALAPPDATA%\ai-org\<版>` に clone し、その場で `python tools/check.py` を通す。**Claude アプリの中からは行わない**（書いた先がアプリ専用の場所に振り替えられ、Codex や端末から見えない）。利用者の端末で行い、端末から `Test-Path` で実体があることを確かめる。
 2. 次の6か所の版のフォルダーを書き換える：(1) データフォルダーの `ai-org-home.txt`、(2) `%USERPROFILE%\.ai-org\config.json` の home、(3) git の共通設定 `core.hooksPath`、(4) `~/.claude/settings.json` のフックの args、(5) `~/.claude/CLAUDE.md` のパス、(6) `~/.codex/AGENTS.md` のパス。
 3. 中継（データフォルダーの `*.py`）を新しい版の `legacy/forward.py` で更新する。
 4. 戻すときは、2 の6か所を前の版に戻し、3 の中継も前の版の `legacy/forward.py` で置き直す。前の版のフォルダーは残しておく。
