@@ -90,6 +90,15 @@ def find_exe(side):
 
 
 # つなぎ方：CLI ----------------------------------------------------------------
+# API キーがあると、CLI は定額プランではなく API の従量課金で動く（ANTHROPIC_API_KEY は
+# claude.exe のサインインより優先される）。ai-org は追加のモデル API 課金を使わないので、子に渡さない。
+API_KEY_VARS = ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "OPENAI_API_KEY", "CODEX_API_KEY")
+
+
+def plan_only_env():
+    return {key: value for key, value in os.environ.items() if key.upper() not in API_KEY_VARS}
+
+
 class CliAdapter:
     """1つの AI との会話（2通目以降は同じ会話の続き）。権限は役割ごとに毎回指定する。"""
 
@@ -148,12 +157,12 @@ class CliAdapter:
     def run(self, cmd, prompt, should_stop=None):
         if self.runner is not subprocess.run:  # テスト用の差し替え
             return self.runner(cmd, input=prompt, cwd=self.project, capture_output=True, text=True,
-                               encoding="utf-8", errors="replace", timeout=self.timeout)
+                               encoding="utf-8", errors="replace", timeout=self.timeout, env=plan_only_env())
         # 返答を待つ間も数秒ごとに人の停止を確かめ、止まったら AI のプロセスを終わらせる。
         with tempfile.TemporaryFile("w+", encoding="utf-8", errors="replace") as out, \
                 tempfile.TemporaryFile("w+", encoding="utf-8", errors="replace") as err:
             proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=out, stderr=err, cwd=self.project,
-                                    text=True, encoding="utf-8", errors="replace")
+                                    text=True, encoding="utf-8", errors="replace", env=plan_only_env())
             try:
                 proc.stdin.write(prompt)
                 proc.stdin.close()

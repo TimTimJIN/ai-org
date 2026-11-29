@@ -4,6 +4,7 @@ from pathlib import Path
 import sys
 from tempfile import TemporaryDirectory
 import unittest
+from unittest import mock
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
@@ -223,6 +224,20 @@ class CliAdapterTests(unittest.TestCase):
         original = relay.find_exe
         relay.find_exe = lambda side: self.exes[side]
         self.addCleanup(setattr, relay, "find_exe", original)
+
+    def test_api_keys_are_not_passed_to_the_ai(self):
+        # API キーがあると CLI が従量課金で動くので、子プロセスには渡さない（定額プランだけを使う）。
+        seen = {}
+
+        def runner(cmd, **kw):
+            seen.update(kw["env"])
+            return type("R", (), {"stdout": json.dumps({"result": f"ok\nRELAY: {READY}"}), "stderr": ""})()
+        with mock.patch.dict(relay.os.environ, {"ANTHROPIC_API_KEY": "sk-test", "OPENAI_API_KEY": "sk-test",
+                                                 "KEEP_ME": "1"}):
+            CliAdapter(CLAUDE, ".", [], runner=runner).send("x", "reviewer")
+        self.assertNotIn("ANTHROPIC_API_KEY", seen)
+        self.assertNotIn("OPENAI_API_KEY", seen)
+        self.assertEqual(seen.get("KEEP_ME"), "1")
 
     def test_claude_permissions_by_role_and_resume(self):
         def runner(cmd, **kw):

@@ -135,7 +135,8 @@ python <使う版>/extensions/relay/relay.py probe --side claude   （表示中�
   - 中継を動かしている会話（例：この Claude Code の会話）を相手に指定しない。
   - Claude の分割表示（split view）は使えない。分割すると2つの会話が1つの画面（題名はフォーカスのある方）にまとまり、入力欄がどちらの会話のものか決められないので、中継は送らずに止まる。相手の会話は別の窓（ポップアウト）で開く。
 - `cli`：Claude Code（デスクトップアプリに同梱の `claude.exe -p`）と Codex（Codex アプリに同梱の `codex.exe exec`）を呼ぶ。それぞれの定額プラン（Claude のサブスクリプション、ChatGPT のプラン）の利用枠を使い、API 料金は使わない。レビュー担当は読み取りだけ（Claude は編集の道具を外し、Codex は read-only の sandbox）。
-  - Claude の CLI は、デスクトップアプリのサインインを引き継がない。初めに利用者が `claude.exe` を一度起動して `/login` でサインインする。
+  - Claude の CLI は、デスクトップアプリのサインインを引き継がない。初めに利用者が一度、`claude.exe auth login --claudeai`（Claude のプランでサインイン）を実行する。
+  - 環境変数に API キー（`ANTHROPIC_API_KEY`・`OPENAI_API_KEY` など）があると、CLI はプランではなく API の従量課金で動く（`ANTHROPIC_API_KEY` は claude.exe のサインインより優先される）。中継は CLI を起動するとき、これらの環境変数を子に渡さない。サインインするときも、その端末で `$env:ANTHROPIC_API_KEY = ''` としてから実行する。
   - PATH にある古い単体版の `codex.exe`（0.135.0）は、今のモデル一覧を読めずに失敗する。中継はアプリに同梱の新しい方を使う（環境変数 `AI_ORG_RELAY_CODEX`・`AI_ORG_RELAY_CLAUDE` で指定もできる）。
 
 トークンファイル：Codex は `%TEMP%\ai-org\relay-<実行ID>-codex.token`。Claude は、Claude Code の編集前フックがその会話の一時フォルダー（scratchpad）の `ai-org-<案件ID>.token` だけを見るので、そこに置くよう依頼文で指示する。
