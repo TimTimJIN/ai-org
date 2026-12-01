@@ -7,7 +7,7 @@ import subprocess
 from tempfile import TemporaryDirectory
 import unittest
 
-from session_reply import SessionReply
+from session_reply import SessionReply, matches_request
 from relay import AppAdapter, CODEX, RelayStopped
 
 
@@ -66,7 +66,7 @@ class SessionReplyTests(unittest.TestCase):
         self.assertEqual(reader.poll(), REPLY)
 
     def test_quoted_nonce_without_envelope_and_old_files_are_ignored(self):
-        self.append(user("引用です\n" + PROMPT), assistant(REPLY))
+        self.append(user("引用です\n" + "x" * 1024 + "\n" + PROMPT), assistant(REPLY))
         self.assertIsNone(self.reader().poll())
         self.path.write_text("", encoding="utf-8")
         self.append(user(PROMPT), assistant(REPLY))
@@ -123,14 +123,68 @@ class SessionReplyTests(unittest.TestCase):
                     codex("user", PROMPT), codex("assistant", REPLY, "final"), DONE)
         self.assertIsNone(self.reader("codex").poll())
 
+    def test_claude_real_paste_envelope_and_user_prefix(self):
+        # 実記録の形（id だけを例示用に置換）。利用者が付けた「。」も包みの前にある。
+        wrapped = '<pasted_content id="e543">\n' + PROMPT + '\n</pasted_content id="e543">'
+        for prefix in ("", "。", "補足です\n"):
+            with self.subTest(prefix=prefix):
+                self.path.write_text("", encoding="utf-8")
+                self.append(user(prefix + wrapped), assistant(REPLY))
+                self.assertEqual(self.reader().poll(), REPLY)
+
+    def test_codex_real_backslash_lines_and_unwrapped_setvalue_form(self):
+        # Codex の実記録では先頭行にバックスラッシュが付き、末尾行には付いていない。
+        pasted = "relay-id: n-1\\\n本文\\\n\\\nrelay-id: n-1"
+        both_edges = "relay-id: n-1\\\r\n本文\r\nrelay-id: n-1\\\r\n"
+        for text in (PROMPT, pasted, both_edges):
+            with self.subTest(text=text):
+                self.path.write_text("", encoding="utf-8")
+                self.append(codex("user", text), codex("assistant", REPLY, "final"), DONE)
+                self.assertEqual(self.reader("codex").poll(), REPLY)
+
+    def test_request_match_requires_two_exact_id_lines_near_both_edges(self):
+        for text in ("relay-id: n-1", "prefix relay-id: n-1\nrelay-id: n-1",
+                     PROMPT + "\n" + "x" * 1025, "x" * 1025 + "\n" + PROMPT,
+                     PROMPT.replace("n-1", "n-10"), " ",
+                     "relay-id: other\n引用\nrelay-id: n-1"):
+            with self.subTest(text=text):
+                self.assertFalse(matches_request(text, "n-1"))
+        self.assertTrue(matches_request(PROMPT, "n-1"))
+
+    def test_assistant_wrapped_prompt_does_not_select_session(self):
+        wrapped = '<pasted_content id="e543">\n' + PROMPT + '\n</pasted_content id="e543">'
+        self.append(user("別の依頼"), assistant(wrapped), assistant(REPLY))
+        self.assertIsNone(self.reader().poll())
+
+    def test_codex_phase_filters_commentary_and_requires_task_complete(self):
+        intermediate = codex("assistant", "RELAY: APPROVED n-1")
+        intermediate["payload"].pop("channel")
+        intermediate["payload"]["phase"] = "commentary"
+        final = codex("assistant", REPLY)
+        final["payload"].pop("channel")
+        final["payload"]["phase"] = "final_answer"
+        self.append(codex("user", PROMPT), intermediate, DONE)
+        reader = self.reader("codex")
+        self.assertIsNone(reader.poll())
+        self.append(final)
+        self.assertIsNone(reader.poll())
+        self.append(DONE)
+        self.assertEqual(reader.poll(), REPLY)
+
+    def test_phase_takes_priority_over_channel(self):
+        event = codex("assistant", REPLY, "final")
+        event["payload"]["phase"] = "commentary"
+        self.append(codex("user", PROMPT), event, DONE)
+        self.assertIsNone(self.reader("codex").poll())
+
 
 class AppRecordsTests(unittest.TestCase):
-    def adapter(self, reader, **options):
+    def adapter(self, reader, screen_text=REPLY, **options):
         self.elapsed, self.calls = 0, []
 
         def call(request):
             self.calls.append(request)
-            return {"ok": True, "text": REPLY}
+            return {"ok": True, "text": screen_text}
 
         def sleep(seconds):
             self.elapsed += seconds
@@ -147,15 +201,16 @@ class AppRecordsTests(unittest.TestCase):
         self.assertEqual([r["action"] for r in self.calls], ["send"])
         self.assertEqual(self.elapsed, 2)
 
-    def test_missing_record_falls_back_once_without_resending(self):
+    def test_screen_completes_before_missing_record_search_deadline(self):
         class Reader:
             path, progress = None, 0
             def poll(self):
                 return None
-        adapter = self.adapter(Reader(), records_timeout=6)
+        adapter = self.adapter(Reader(), records_timeout=30)
         self.assertEqual(adapter.send(PROMPT, "reviewer"), REPLY)
         self.assertEqual(sum(r["action"] == "send" for r in self.calls), 1)
-        self.assertGreaterEqual(self.elapsed, 6)
+        self.assertLess(self.elapsed, 30)
+        self.assertEqual(self.elapsed, 6)
         self.assertTrue(any(r["action"] == "read" for r in self.calls))
 
     def test_chat_never_reads_records_and_stop_is_checked(self):
@@ -174,8 +229,46 @@ class AppRecordsTests(unittest.TestCase):
             path, progress = "session", 0
             def poll(self):
                 return None
-        with self.assertRaisesRegex(RelayStopped, "完了した返答"):
-            self.adapter(Reader(), idle_timeout=6).send(PROMPT, "reviewer")
+        with self.assertRaisesRegex(RelayStopped, "変わらず"):
+            self.adapter(Reader(), screen_text="実行中", idle_timeout=6).send(PROMPT, "reviewer")
+
+    def test_record_can_win_after_screen_reads_have_started(self):
+        owner = self
+        class Reader:
+            path, progress = None, 0
+            def poll(self):
+                if owner.elapsed >= 4:
+                    self.path, self.progress = "session", 1
+                    return REPLY
+                return None
+        adapter = self.adapter(Reader(), screen_text="実行中")
+        self.assertEqual(adapter.send(PROMPT, "reviewer"), REPLY)
+        self.assertEqual([r["action"] for r in self.calls], ["send", "read"])
+        self.assertEqual(self.elapsed, 4)
+
+    def test_missing_record_search_stops_after_deadline_but_screen_continues(self):
+        owner, polls = self, []
+        class Reader:
+            path, progress = None, 0
+            def poll(self):
+                polls.append(owner.elapsed)
+                return None
+        adapter = self.adapter(Reader(), screen_text="実行中", records_timeout=4, idle_timeout=12)
+        with self.assertRaises(RelayStopped):
+            adapter.send(PROMPT, "reviewer")
+        self.assertEqual(polls, [2, 4])
+        self.assertGreater(sum(r["action"] == "read" for r in self.calls), 2)
+        self.assertEqual(sum(r["action"] == "send" for r in self.calls), 1)
+
+    def test_found_record_pending_completion_does_not_block_screen(self):
+        class Reader:
+            path, progress = "session", 0
+            def poll(self):
+                self.progress += 1
+                return None
+        adapter = self.adapter(Reader())
+        self.assertEqual(adapter.send(PROMPT, "reviewer"), REPLY)
+        self.assertEqual(self.elapsed, 6)
 
 
 class PowerShellContractTests(unittest.TestCase):

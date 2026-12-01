@@ -304,6 +304,7 @@ class AppAdapter:
         if self.created:
             self.locate = nonce  # 作った会話は、題名で見つからなくても、この relay-id で探せる
         last, since, refreshed, gap = None, self.clock(), self.clock(), self.refresh_after
+        activity = self.clock()
         while True:
             self.sleep(self.poll)
             if should_stop:
@@ -314,19 +315,14 @@ class AppAdapter:
                 except ValueError as error:
                     raise RelayStopped(str(error)) from error
                 if records.progress != progress:
-                    progress, since = records.progress, self.clock()
+                    progress, activity = records.progress, self.clock()
                 if reply is not None and find_marker(reply, nonce):
                     self.records_path = records.path
                     return reply
-                if records.path is not None:
-                    if self.clock() - since >= self.idle_timeout:
-                        raise RelayStopped(f"{self.side} の記録が変わらず、完了した返答がありません。")
-                    continue
-                if self.clock() - started < self.records_timeout:
-                    continue
-                # 記録が見つからない場合だけ画面へ戻る。送信は繰り返さない。
-                records = None
-                since = self.clock()
+                if records.path is None and self.clock() - started >= self.records_timeout:
+                    records = None
+                # 発見待ち・完了待ちの間も画面を読む。先に完了した記録があれば上で即時返す。
+                # 送信は繰り返さない。記録の進捗で画面の安定待ちをリセットしない。
             stale = (last is None or not find_marker(last, nonce)) and self.clock() - since >= self.refresh_after \
                 and self.clock() - refreshed >= gap
             if stale:
@@ -349,11 +345,11 @@ class AppAdapter:
             else:
                 reply = text[-2000:]  # まだ終わっていない。変化の有無だけを見る。
             if reply != last:
-                last, since = reply, self.clock()
+                last, since, activity = reply, self.clock(), self.clock()
             elif marker and self.clock() - since >= self.stable:
                 self.learn_title(screen.get("conversation"))
                 return reply
-            if self.clock() - since >= self.idle_timeout:
+            if self.clock() - activity >= self.idle_timeout:
                 raise RelayStopped(f"{self.side} の返答が {self.idle_timeout // 60} 分変わらず、終わりの印（RELAY: … {nonce}）もありません。")
 
 

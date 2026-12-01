@@ -1,6 +1,7 @@
 """コードの AI が残す JSONL を読み取る。記録への書き込みやアプリ操作は行わない。"""
 import json
 from pathlib import Path
+import re
 
 
 def content_text(content):
@@ -11,6 +12,18 @@ def content_text(content):
     return "\n".join(item.get("text", "") for item in content if isinstance(item, dict)
                      and item.get("type") in {"text", "input_text", "output_text"}
                      and isinstance(item.get("text"), str))
+
+
+def matches_request(text, nonce):
+    """貼り付けの包み・短い前置きと行末のバックスラッシュを許し、両端付近の ID を照合する。
+
+    利用者メッセージだけに使う。本文中央だけの引用や1個だけの ID では選ばない。
+    先頭／末尾からそれぞれ1024文字以内に、独立した ID 行が必要。
+    """
+    pattern = re.compile(r"^[ \t]*relay-id:[ \t]*" + re.escape(nonce) + r"[ \t]*\\?[ \t]*\r?$", re.MULTILINE)
+    found = list(pattern.finditer(text))
+    return (len(found) >= 2 and found[0].start() <= 1024
+            and len(text) - found[-1].end() <= 1024)
 
 
 class SessionReply:
@@ -49,19 +62,20 @@ class SessionReply:
         elif self.app == "codex" and isinstance(payload, dict):
             if kind == "response_item" and payload.get("type") == "message":
                 role, text = payload.get("role"), content_text(payload.get("content"))
-                # commentary や推論中の印は最終返答ではない。
-                if role == "assistant" and payload.get("channel") not in {None, "final"}:
-                    return
+                if role == "assistant":
+                    # 現行 Codex は phase を記録する。phase のない旧形式だけ channel を使う。
+                    if "phase" in payload:
+                        if payload["phase"] != "final_answer":
+                            return
+                    elif payload.get("channel") not in {None, "final"}:
+                        return
             elif kind == "event_msg" and payload.get("type") == "task_complete":
                 if state["active"] and state["parts"]:
                     state["done"] = True
                     self.progress += 1
                 return
         if role == "user" and text:
-            # 中継の文は先頭と末尾に同じ ID を置く。引用中の ID だけでは会話を選ばない。
-            lines = text.strip().splitlines()
-            anchor = f"relay-id: {self.nonce}"
-            matches = bool(lines) and lines[0].strip() == anchor and lines[-1].strip() == anchor
+            matches = matches_request(text, self.nonce)
             state["active"] = matches
             state["parts"], state["done"] = [], False
             if matches:
