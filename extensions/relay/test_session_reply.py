@@ -437,7 +437,10 @@ foreach ($case in @(
     $script:count = $case.count
     $script:screenText = $case.text
     $stopped = $false
-    try { & $guard } catch { $stopped = $true }
+    try { & $guard } catch {
+        if (-not $_.Exception.Message.Contains('送っていません')) { throw }
+        $stopped = $true
+    }
     if ($stopped -ne $case.stop) {
         throw "Guard result mismatch: count=$($case.count), stopped=$stopped"
     }
