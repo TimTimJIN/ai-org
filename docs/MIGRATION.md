@@ -92,6 +92,12 @@
   - Claude アプリの中から見ると、アプリ専用の場所の写し（同じ edafdf8）が優先される。中身は同じなので、そのまま残した。
   - 今後：版を上げるときの clone とテストは、Claude アプリの中ではなく利用者の端末（Claude Code なら Terminal パネルへの run_in_terminal）で行う（下の手順1）。
 
+## v0.2.4（2026-12-01、利用者の依頼「claude、claude code、chatgpt、codexでリレーする仕組みはつくれます？場合に応じてai-org側が次どこでチャットすべきか判断もしてほしい」）
+
+- 内容：中継の行き先を4つ（Claude のチャット、Claude Code、ChatGPT のチャット、Codex）に広げ、次の行き先を規則（`extensions/relay/router.py`）で決める（6cc7250）。AI の提案（相談・計画のやり直し）は上限の中で通す。閉じた会話は中継がアプリのモードを合わせて開き直し、チャットは会話名がなければ中継が作る。
+- 確認：使い捨ての案件で、両方向（Claude Code 実装・ChatGPT 計画・Codex レビュー／Codex 実装・Claude 計画・Claude Code レビュー）を実機で確認。自動テスト156件（hub 100、dev 27、relay 29）。Claude 独立レビューの major4件・minor3件を反映（残る minor1件は送らずに止まるので限界として残す）。
+- 使う版の切り替え（下の手順1〜3）は、まだ行っていない（使う版は v0.2.3 のまま）。中核（hub/）と legacy/forward.py は v0.2.3 から変わっていないので、中継を使わないなら切り替えなくても影響はない。
+
 ### 版を上げるとき
 
 1. 新しいタグを `%LOCALAPPDATA%\ai-org\<版>` に clone し、その場で `python tools/check.py` を通す。**Claude アプリの中からは行わない**（書いた先がアプリ専用の場所に振り替えられ、Codex や端末から見えない）。利用者の端末で行い、端末から `Test-Path` で実体があることを確かめる。
