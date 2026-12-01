@@ -224,6 +224,56 @@ class AppRecordsTests(unittest.TestCase):
         with self.assertRaisesRegex(RelayStopped, "一時停止"):
             adapter.send(PROMPT, "reviewer", should_stop=stop)
 
+    def test_locked_screen_does_not_block_record_completion(self):
+        from relay import UserBusy
+        owner = self
+        class Reader:
+            path, progress = "session", 0
+            def poll(self):
+                return REPLY if owner.elapsed >= 4 else None
+        adapter = self.adapter(Reader())
+        original = adapter.call
+        def locked(request):
+            if request["action"] == "read":
+                raise UserBusy("locked")
+            return original(request)
+        adapter.call = locked
+        self.assertEqual(adapter.send(PROMPT, "reviewer"), REPLY)
+        self.assertEqual(self.elapsed, 4)
+
+    def test_locked_screen_without_records_obeys_idle_limit(self):
+        from relay import UserBusy
+        adapter = self.adapter(None, idle_timeout=6)
+        original = adapter.call
+        def locked(request):
+            if request["action"] == "read":
+                raise UserBusy("locked")
+            return original(request)
+        adapter.call = locked
+        with self.assertRaisesRegex(RelayStopped, "変わらず"):
+            adapter.send(PROMPT, "reviewer")
+        self.assertEqual(self.elapsed, 6)
+
+    def test_pre_send_busy_does_not_consume_record_search_deadline(self):
+        from relay import UserBusy
+        owner = self
+        class Reader:
+            path, progress = None, 0
+            def poll(self):
+                if owner.elapsed >= 39:
+                    self.path = "session"
+                    return REPLY
+                return None
+        adapter = self.adapter(Reader(), records_timeout=4, idle_timeout=60, screen_text="running")
+        original = adapter.call
+        def busy(request):
+            if request["action"] == "send" and owner.elapsed < 35:
+                raise UserBusy("busy")
+            return original(request)
+        adapter.call = busy
+        self.assertEqual(adapter.send(PROMPT, "reviewer"), REPLY)
+        self.assertEqual(self.elapsed, 39)
+
     def test_found_record_without_completion_obeys_idle_limit(self):
         class Reader:
             path, progress = "session", 0
@@ -365,6 +415,63 @@ class AppRecordsTests(unittest.TestCase):
 
 
 class PowerShellContractTests(unittest.TestCase):
+    @unittest.skipUnless(shutil.which("powershell.exe"), "Windows PowerShell is required")
+    def test_single_write_with_user_input_and_delayed_readback(self):
+        # 本体の送信ブロックを偽オブジェクトで実行。Win32・実機アプリは使わない。
+        source = Path(__file__).with_name("uia_relay.ps1").read_text(encoding="utf-8-sig")
+        block = source[source.index("    function Confirm-NoUserInput"):source.index("    Restore-UserWindow\n    Out-Result @{ ok = $true; conversation = $doc.Current.Name; restore_failed")]
+        harness = r'''
+Add-Type -TypeDefinition @'
+namespace AiOrg { public static class Win {
+    public static uint Tick = 10;
+    public static uint LastInputTick() { return Tick; }
+}}
+namespace System.Windows.Automation { public static class Automation {
+    public static bool Compare(object a, object b) { return object.ReferenceEquals(a,b); }
+}}
+'@
+function Start-Sleep { param($Milliseconds) }
+function Confirm-Target { }
+function Find-SendButton { return , @($button, $button) }
+$req = [pscustomobject]@{text='relay-id: test'; nonce='test'}
+$nonce = 'test'
+$script:sendInputTick = 10
+foreach ($mode in @('normal','manual-send','edit','empty','before-write')) {
+    [AiOrg.Win]::Tick = 10
+    $script:writes = 0; $script:invokes = 0
+    $boxValue = [pscustomobject]@{Current=[pscustomobject]@{Value=''}}
+    $boxValue | Add-Member ScriptMethod SetValue {
+        param($text)
+        $script:writes++
+        $this.Current.Value = $text
+        if ($mode -eq 'manual-send') { $this.Current.Value=''; [AiOrg.Win]::Tick=11 }
+        if ($mode -eq 'edit') { $this.Current.Value+='x'; [AiOrg.Win]::Tick=11 }
+        if ($mode -eq 'empty') { $this.Current.Value='' }
+    }
+    $button = New-Object PSObject
+    $button | Add-Member ScriptMethod Invoke {
+        $script:invokes++; $boxValue.Current.Value=''
+    }
+    if ($mode -eq 'before-write') { [AiOrg.Win]::Tick=11 }
+    $stopped = $false
+    try { & ([scriptblock]::Create($block)) } catch {
+        if ($_.Exception.Message -notmatch '利用者の入力|SetValue の結果') { throw }
+        $stopped = $true
+    }
+    $wantWrites = if ($mode -eq 'before-write') {0} else {1}
+    $wantInvokes = if ($mode -eq 'normal') {1} else {0}
+    if ($script:writes -ne $wantWrites -or $script:invokes -ne $wantInvokes -or $stopped -ne ($mode -ne 'normal')) {
+        throw "Unexpected $mode writes=$script:writes invokes=$script:invokes stopped=$stopped"
+    }
+}
+'''
+        with TemporaryDirectory() as temp:
+            path = Path(temp) / "single-write-test.ps1"
+            path.write_text("$ErrorActionPreference='Stop'\n$block = @'\n" + block + "\n'@\n" + harness, encoding="utf-8-sig")
+            result = subprocess.run(["powershell.exe", "-NoProfile", "-File", str(path)], capture_output=True,
+                                    text=True, timeout=20, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        self.assertEqual(result.returncode, 0, result.stderr)
+
     def test_no_focus_keys_or_clipboard_fallback(self):
         source = Path(__file__).with_name("uia_relay.ps1").read_text(encoding="utf-8-sig")
         # 送信・入力には、フォーカス・キー・クリップボードを使わない。
@@ -385,13 +492,13 @@ class PowerShellContractTests(unittest.TestCase):
         self.assertTrue(allowed)
         self.assertEqual(sorted(set(callers)), sorted(set(allowed)))
         # 送る操作は、利用者が触っていないときに始める（書き込みでアプリが前面に出るため）。
-        self.assertIn("if ($req.action -eq 'send') { Wait-Idle }", source)
+        self.assertIn("if ($req.action -eq 'send') { Wait-Idle;", source)
 
     def test_review_safeguards_are_in_place(self):
         source = Path(__file__).with_name("uia_relay.ps1").read_text(encoding="utf-8-sig").replace("\r\n", "\n")
-        # 書き直しは、入力欄が空（か案内文）のときだけ。利用者の文かもしれない値は上書きしない。
-        loop = source[source.index("foreach ($try in 1..3) {\n        if ($try -gt 1)"):]
-        self.assertLess(loop.index("上書きせず"), loop.index("$boxValue.SetValue([string]$req.text)"))
+        # SetValue は一回だけ。手動送信で空になっても書き直さない。
+        self.assertEqual(source.count('$boxValue.SetValue([string]$req.text)'), 1)
+        self.assertIn('Confirm-NoUserInput\n    # Invoke は1回だけ。', source)
         # 同じ題名が複数あるとき、見えている項目に絞るのは、前に送った relay-id で確かめられるときだけ。
         narrow = source[source.index("if ($list.Count -gt 1"):]
         self.assertTrue(narrow.startswith("if ($list.Count -gt 1 -and $req.verify)"))

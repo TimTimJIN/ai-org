@@ -30,6 +30,11 @@ public static uint IdleMilliseconds() {
     if (!GetLastInputInfo(ref info)) { return 0; }
     return (uint)Environment.TickCount - info.dwTime;
 }
+public static uint LastInputTick() {
+    LASTINPUTINFO info = new LASTINPUTINFO(); info.cbSize = (uint)System.Runtime.InteropServices.Marshal.SizeOf(info);
+    if (!GetLastInputInfo(ref info)) { throw new InvalidOperationException("利用者の入力時刻を確認できません。"); }
+    return info.dwTime;
+}
 '@
     function Show-WithoutActivation([IntPtr]$h) {
         Write-Trace "Show-WithoutActivation $h before=$([AiOrg.Win]::GetForegroundWindow())"
@@ -125,7 +130,7 @@ public static uint IdleMilliseconds() {
     # 入力欄への書き込み（SetValue）や、ボタン・サイドバーの Invoke は、アプリが窓を前面にしてしまう（Chromium の作り）。
     # そこで、送る操作は利用者が2秒以上触っていないときに始め、終わったら（失敗でも）利用者の窓を前面に戻す。
     $script:userWindow = [IntPtr]::Zero
-    if ($req.action -eq 'send') { Wait-Idle }
+    if ($req.action -eq 'send') { Wait-Idle; $script:sendInputTick = [AiOrg.Win]::LastInputTick() }
     if ($req.action -eq 'send' -or $req.switch) { $script:userWindow = [AiOrg.Win]::GetForegroundWindow() }
     function Restore-UserWindow {
         $u = $script:userWindow
@@ -485,26 +490,22 @@ public static uint IdleMilliseconds() {
     Confirm-Target
     $draft = ([string]$boxValue.Current.Value).Trim()
     if ($draft -and $draft -cne $box.Current.Name.Trim()) { throw '入力欄に書きかけの文があります。中継は消しません。' }
-    # 後ろにある窓では、書き込んだ値が読み取りに反映されるまで時間がかかる（1秒を超えることがある）。
-    # 4秒待っても一致せず、入力欄がまだ空なら、もう一度書き込む（まだ送っていない）。最大3回。
+    # 一度だけ書き込む。空への変化は、手動送信の可能性があるため再試行しない。
+    function Confirm-NoUserInput {
+        if ([AiOrg.Win]::LastInputTick() -ne $script:sendInputTick) {
+            throw '利用者の入力を検知しました。手動送信された可能性もあるため、中継からは送信・再送しません。入力欄と会話を確認してください。'
+        }
+    }
     function Test-Written {
         return (([string]$boxValue.Current.Value).Replace("`r`n", "`n").TrimEnd() -ceq ([string]$req.text).Replace("`r`n", "`n").TrimEnd())
     }
+    Confirm-NoUserInput
+    $boxValue.SetValue([string]$req.text)
     $written = $false
-    foreach ($try in 1..3) {
-        if ($try -gt 1) {
-            # 書き直すのは、入力欄がまだ空（か案内文だけ）のときだけ。それ以外の文（利用者の入力が混ざったかもしれない）は上書きしない。
-            $now = ([string]$boxValue.Current.Value).Trim()
-            if ($now -and $now -cne $box.Current.Name.Trim()) {
-                throw '入力欄の文が、書き込んだ文とも空とも違います（利用者の入力が混ざったかもしれません）。上書きせず、送っていません。入力欄を確認してください。'
-            }
-        }
-        $boxValue.SetValue([string]$req.text)
-        for ($i = 0; $i -lt 20; $i++) {
-            Start-Sleep -Milliseconds 200
-            if (Test-Written) { $written = $true; break }
-        }
-        if ($written) { break }
+    for ($i = 0; $i -lt 75; $i++) {
+        Start-Sleep -Milliseconds 200
+        Confirm-NoUserInput
+        if (Test-Written) { $written = $true; break }
     }
     if (-not $written) { throw 'SetValue の結果が送る文と一致しません。送っていません（入力欄を確認してください）。' }
     $send = Find-SendButton
@@ -514,6 +515,7 @@ public static uint IdleMilliseconds() {
     if (-not (Test-Written)) {
         throw '送信直前に入力欄の文が変わりました。送っていません。'
     }
+    Confirm-NoUserInput
     # Invoke は1回だけ。タイムアウト・失敗でも再送しない。
     $send[1].Invoke()
     $sent = $false

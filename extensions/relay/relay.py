@@ -277,7 +277,7 @@ class AppAdapter:
             raise RelayStopped(f"{self.side} の画面：{error}")
         return result
 
-    def request(self, action, should_stop=None, **values):
+    def request(self, action, should_stop=None, wait_busy=True, **values):
         # 利用者が PC を操作している間は、窓を前面にする操作を待つ（画面側は何もせずに BUSY を返す）。
         # BUSY はいつも送信ボタンを押す前なので、やり直しても再送にはならない。待つ間も停止の要求は効く。
         waited = 0
@@ -289,6 +289,8 @@ class AppAdapter:
                     print(f"[ai-org relay] 注意：{self.side} の操作の後、利用者の窓を前面に戻せませんでした。", file=sys.stderr)
                 return result
             except UserBusy as error:
+                if not wait_busy:
+                    raise
                 if waited == 0:
                     print(f"[ai-org relay] 待っています：{self.side}：{error}", file=sys.stderr, flush=True)
                 if waited >= self.idle_timeout:
@@ -326,8 +328,9 @@ class AppAdapter:
         nonce = found.group(1)
         if not self.title and not self.locate and not self.create:
             raise RelayStopped(f"{self.side} の会話が分かりません。")
-        sent_at, started = time.time(), self.clock()
+        sent_at = time.time()
         self.request("send", should_stop=should_stop, text=prompt, nonce=nonce, create=not self.title and not self.locate)
+        started = self.clock()  # 送る前の操作待ちは、記録を探す期限に含めない。
         self.last_sent = nonce
         records = self.records_factory(self.app, nonce, sent_at) if self.kind == "code" else None
         if isinstance(records, SessionReply):
@@ -364,7 +367,13 @@ class AppAdapter:
                 # チャットの返答は短いので、一定の間隔で表示し直す（前面にはしない）。コードの行き先は記録で受け取るので、
                 # 記録が見つからないときだけ画面に頼り、間隔を倍々に空ける。
                 refreshed, gap = self.clock(), (gap if self.kind == "chat" else min(gap * 2, 300))
-            screen = self.request("read", should_stop=should_stop, refresh=stale)
+            try:
+                screen = self.request("read", should_stop=should_stop, refresh=stale, wait_busy=False)
+            except UserBusy:
+                # ロック中も外側へ戻り、記録と停止要求を確認する。
+                if self.clock() - activity >= self.idle_timeout:
+                    raise RelayStopped(f"{self.side} の画面・記録が変わらず、返答を受け取れません。")
+                continue
             text = screen["text"]
             # アプリは見えている部分しか読ませないことがある（送った文が上に流れて読めなくなる）。
             # そのため、返答の終わりは「この relay-id の付いた印」で見分ける。返答の始まりは、
