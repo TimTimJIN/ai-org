@@ -271,7 +271,8 @@ class AppAdapter:
             error = result.get("error", "不明なエラー")
             if result.get("restore_failed"):
                 error += "（また、利用者の窓を前面に戻せませんでした）"
-            if error.startswith("BUSY:"):
+            # 復元に失敗した窓をさらに操作しない。通常の BUSY だけを再試行する。
+            if error.startswith("BUSY:") and not result.get("restore_failed"):
                 raise UserBusy(error[5:].strip())
             raise RelayStopped(f"{self.side} の画面：{error}")
         return result

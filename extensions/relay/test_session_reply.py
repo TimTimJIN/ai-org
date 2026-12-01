@@ -337,6 +337,22 @@ class AppRecordsTests(unittest.TestCase):
             with self.assertRaisesRegex(RelayStopped, "照合できません.*戻せませんでした"):
                 adapter.powershell({"action": "send"})
 
+    def test_busy_with_restore_failure_stops_without_retrying(self):
+        from unittest import mock
+        import relay as relay_module
+        for action in ("send", "read"):
+            with self.subTest(action=action):
+                sleeps = []
+                adapter = AppAdapter(CODEX, "会話", idle_timeout=5, sleep=sleeps.append,
+                                     records_factory=lambda *a: None)
+                done = subprocess.CompletedProcess([], 0,
+                    '{"ok": false, "error": "BUSY: 利用者が操作中", "restore_failed": true}', "")
+                with mock.patch.object(relay_module.subprocess, "run", return_value=done) as run:
+                    with self.assertRaisesRegex(RelayStopped, "戻せませんでした"):
+                        adapter.request(action)
+                self.assertEqual(run.call_count, 1)
+                self.assertEqual(sleeps, [])
+
     def test_found_record_does_not_refresh_hidden_window(self):
         class Reader:
             path, progress = "session", 0
