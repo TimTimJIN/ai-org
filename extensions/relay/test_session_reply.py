@@ -271,12 +271,63 @@ class AppRecordsTests(unittest.TestCase):
         self.assertEqual(self.elapsed, 6)
 
 
+    def test_user_busy_waits_and_retries_without_sending_twice(self):
+        from relay import UserBusy
+        self.elapsed, calls, busy = 0, [], [2]
+
+        def call(request):
+            calls.append(request["action"])
+            if request["action"] == "send" and busy[0]:
+                busy[0] -= 1
+                raise UserBusy("利用者が操作中")
+            return {"ok": True, "text": REPLY}
+
+        def sleep(seconds):
+            self.elapsed += seconds
+        adapter = AppAdapter(CODEX, "会話", call=call, sleep=sleep, clock=lambda: self.elapsed,
+                             records_factory=lambda *args: None)
+        self.assertEqual(adapter.send(PROMPT, "reviewer"), REPLY)
+        self.assertEqual(calls.count("send"), 3)       # BUSY の間は何も送っていないので、やり直す
+
+        def always_busy(request):
+            raise UserBusy("x")
+        stopped = AppAdapter(CODEX, "会話", call=always_busy, sleep=lambda s: None, clock=lambda: 0,
+                             idle_timeout=10, records_factory=lambda *a: None)
+        with self.assertRaisesRegex(RelayStopped, "待ちました"):
+            stopped.send(PROMPT, "reviewer")
+
+    def test_found_record_does_not_refresh_hidden_window(self):
+        class Reader:
+            path, progress = "session", 0
+            def poll(self):
+                return None
+        adapter = self.adapter(Reader(), screen_text="実行中", idle_timeout=40, refresh_after=4)
+        with self.assertRaises(RelayStopped):
+            adapter.send(PROMPT, "reviewer")
+        self.assertFalse(any(r.get("refresh") for r in self.calls if r["action"] == "read"))
+
+
 class PowerShellContractTests(unittest.TestCase):
     def test_no_focus_keys_or_clipboard_fallback(self):
         source = Path(__file__).with_name("uia_relay.ps1").read_text(encoding="utf-8-sig")
-        for forbidden in ("SetForegroundWindow", "keybd_event", "AttachThreadInput", "SetFocus(",
-                          "SendWait(", "Clipboard]", "BringWindowToTop"):
+        # 送信・入力には、フォーカス・キー・クリップボードを使わない。
+        for forbidden in ("SetFocus(", "SendWait(", "Clipboard]"):
             self.assertNotIn(forbidden, source)
+        # 窓を前面にする Set-Front は、利用者が触っていないこと（Wait-Idle）を確かめる Enter-Foreground と、
+        # 元の窓に戻す Exit-Foreground からだけ呼ぶ。
+        enter = source[source.index("function Enter-Foreground"):source.index("function Exit-Foreground")]
+        self.assertLess(enter.index("Wait-Idle"), enter.index("Set-Front"))
+        exit_start = source.index("function Exit-Foreground")
+        exit_body = source[exit_start:source.index("$req = ", exit_start)]
+        restore = source[source.index("function Restore-UserWindow"):]
+        restore = restore[:restore.index("\n    }\n") if "\n    }\n" in restore else restore.index("\r\n    }\r\n")]
+        callers = [line.strip() for line in source.splitlines()
+                   if "Set-Front " in line and not line.strip().startswith("function Set-Front")]
+        allowed = [line.strip() for line in (enter + exit_body + restore).splitlines() if "Set-Front " in line]
+        # 送る操作は、利用者が触っていないときに始める（書き込みでアプリが前面に出るため）。
+        self.assertIn("if ($req.action -eq 'send') { Wait-Idle }", source)
+        self.assertTrue(allowed)
+        self.assertEqual(sorted(callers), sorted(allowed))
 
     @unittest.skipUnless(shutil.which("powershell.exe"), "Windows PowerShell parser is required")
     def test_script_parses_without_executing_it(self):

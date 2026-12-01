@@ -69,6 +69,10 @@ class RelayStopped(Exception):
     """人の停止・上限・AI の BLOCKED など、中継を止める理由。"""
 
 
+class UserBusy(Exception):
+    """利用者が PC を操作中で、窓を前面にする操作を待っている（何もしていない）。"""
+
+
 def now():
     return datetime.now(timezone.utc).isoformat()
 
@@ -221,7 +225,7 @@ GENERIC_TITLES = {"", "ChatGPT", "Claude", "Codex", "新しいチャット", "�
 class AppAdapter:
     """アプリの画面に書き込み、返答を読む。決めた会話が表示されていなければ送らない（fail closed）。"""
 
-    def __init__(self, side, title, poll=2, stable=3, idle_timeout=1800, refresh_after=10, call=None,
+    def __init__(self, side, title, poll=2, stable=3, idle_timeout=1800, refresh_after=8, call=None,
                  sleep=time.sleep, clock=time.monotonic, app=None, kind="code", switch=False, create=False,
                  records_factory=SessionReply, records_timeout=30):
         if not title and not create:
@@ -263,12 +267,27 @@ class AppAdapter:
         except ValueError as error:
             raise RelayStopped(f"{self.side} の画面を操作できません：{proc.stderr.strip()[:300]}") from error
         if not result.get("ok"):
-            raise RelayStopped(f"{self.side} の画面：{result.get('error', '不明なエラー')}")
+            error = result.get("error", "不明なエラー")
+            if error.startswith("BUSY:"):
+                raise UserBusy(error[5:].strip())
+            raise RelayStopped(f"{self.side} の画面：{error}")
         return result
 
-    def request(self, action, **values):
-        return self.call({"action": action, "app": self.app, "title": self.title, "kind": self.kind,
-                          "switch": self.switch, "locate": self.locate, **values})
+    def request(self, action, should_stop=None, **values):
+        # 利用者が PC を操作している間は、窓を前面にする操作を待つ（画面側は何もせずに BUSY を返す）。
+        # 何も送っていないので、やり直してよい。待つ間も停止の要求は効く。
+        waited = 0
+        while True:
+            try:
+                return self.call({"action": action, "app": self.app, "title": self.title, "kind": self.kind,
+                                  "switch": self.switch, "locate": self.locate, **values})
+            except UserBusy as error:
+                if waited >= self.idle_timeout:
+                    raise RelayStopped(f"{self.side}：{error}（{self.idle_timeout // 60} 分待ちました）") from error
+                if should_stop:
+                    should_stop(waiting=True)
+                self.sleep(5)
+                waited += 5
 
     def learn_title(self, name):
         """中継が作った会話に、アプリが付けた題名を覚える（「題名 - Claude」の後ろは除く）。
@@ -286,6 +305,9 @@ class AppAdapter:
     def check(self):
         if not self.title:
             return {"ok": True}  # 中継が作る会話は、まだない
+        if self.switch:
+            # 会話は送るときに開き直せるので、始める前はアプリが動いていることだけを確かめる（窓を前面にしない）。
+            return self.request("probe")
         return self.request("read")
 
     def send(self, prompt, role, should_stop=None):
@@ -296,7 +318,7 @@ class AppAdapter:
         if not self.title and not self.locate and not self.create:
             raise RelayStopped(f"{self.side} の会話が分かりません。")
         sent_at, started = time.time(), self.clock()
-        self.request("send", text=prompt, nonce=nonce, create=not self.title and not self.locate)
+        self.request("send", should_stop=should_stop, text=prompt, nonce=nonce, create=not self.title and not self.locate)
         records = self.records_factory(self.app, nonce, sent_at) if self.kind == "code" else None
         if isinstance(records, SessionReply):
             records.preferred = self.records_path
@@ -323,12 +345,16 @@ class AppAdapter:
                     records = None
                 # 発見待ち・完了待ちの間も画面を読む。先に完了した記録があれば上で即時返す。
                 # 送信は繰り返さない。記録の進捗で画面の安定待ちをリセットしない。
-            stale = (last is None or not find_marker(last, nonce)) and self.clock() - since >= self.refresh_after \
+            # 記録が見つかったコードの行き先は、返答を記録で受け取るので、隠れた窓を表示し直さない（画面は予備として読むだけ）。
+            stale = (records is None or records.path is None) \
+                and (last is None or not find_marker(last, nonce)) and self.clock() - since >= self.refresh_after \
                 and self.clock() - refreshed >= gap
             if stale:
                 # 非アクティブ表示も画面を覆うため、頻度は抑える。
-                refreshed, gap = self.clock(), min(gap * 2, 300)
-            screen = self.request("read", refresh=stale)
+                # チャットの返答は短いので、一定の間隔で表示し直す（前面にはしない）。コードの行き先は記録で受け取るので、
+                # 記録が見つからないときだけ画面に頼り、間隔を倍々に空ける。
+                refreshed, gap = self.clock(), (gap if self.kind == "chat" else min(gap * 2, 300))
+            screen = self.request("read", should_stop=should_stop, refresh=stale)
             text = screen["text"]
             # アプリは見えている部分しか読ませないことがある（送った文が上に流れて読めなくなる）。
             # そのため、返答の終わりは「この relay-id の付いた印」で見分ける。返答の始まりは、

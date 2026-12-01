@@ -16,8 +16,23 @@ try {
 [DllImport("user32.dll")] public static extern int GetWindowLong(IntPtr h, int index);
 [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h, int cmd);
 [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr h);
+[DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
+[DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+[DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h, IntPtr pid);
+[DllImport("user32.dll", EntryPoint = "GetWindowThreadProcessId")] public static extern uint GetWindowThreadProcessId2(IntPtr h, out uint pid);
+[DllImport("kernel32.dll")] public static extern uint GetCurrentThreadId();
+[DllImport("user32.dll")] public static extern bool AttachThreadInput(uint a, uint b, bool attach);
+[DllImport("user32.dll")] public static extern bool BringWindowToTop(IntPtr h);
+[StructLayout(LayoutKind.Sequential)] public struct LASTINPUTINFO { public uint cbSize; public uint dwTime; }
+[DllImport("user32.dll")] public static extern bool GetLastInputInfo(ref LASTINPUTINFO info);
+public static uint IdleMilliseconds() {
+    LASTINPUTINFO info = new LASTINPUTINFO(); info.cbSize = (uint)System.Runtime.InteropServices.Marshal.SizeOf(info);
+    if (!GetLastInputInfo(ref info)) { return 0; }
+    return (uint)Environment.TickCount - info.dwTime;
+}
 '@
     function Show-WithoutActivation([IntPtr]$h) {
+        Write-Trace "Show-WithoutActivation $h before=$([AiOrg.Win]::GetForegroundWindow())"
         # SW_SHOWNOACTIVATE。入力フォーカス・キー・クリップボードは使わない。
         if ([AiOrg.Win]::IsIconic($h)) { [AiOrg.Win]::ShowWindow($h, 4) | Out-Null }
         $above = [AiOrg.Win]::GetWindow($h, 3) # GW_HWNDPREV
@@ -37,7 +52,78 @@ try {
             }
         }
     }
+    # 前面にしないと動かない操作（ChatGPT アプリのモードのメニュー、隠れた窓のサイドバー）だけ、窓を借りる。
+    # 利用者がキーボード・マウスを2秒以上触っていないときに限り、前面にして操作し、すぐ元の窓を前面に戻す。
+    # 触っている間は何もせず「BUSY:」で返す（中継は少し待ってからやり直す。何も送っていないので安全）。
+    function Wait-Idle {
+        foreach ($i in 1..100) {
+            if ([AiOrg.Win]::IdleMilliseconds() -ge 2000) { return }
+            Start-Sleep -Milliseconds 300
+        }
+        throw 'BUSY: 利用者が PC を操作中なので、窓を前面にする操作を待っています。'
+    }
+    function Write-Trace([string]$message) {
+        # 調べるとき用：環境変数 AI_ORG_RELAY_TRACE にファイルのパスがあれば、前面の切り替えなどを書き残す。
+        if ($env:AI_ORG_RELAY_TRACE) {
+            try { Add-Content -LiteralPath $env:AI_ORG_RELAY_TRACE -Value ("{0} [{1}] {2}" -f (Get-Date -Format 'HH:mm:ss.fff'), $req.action, $message) -Encoding UTF8 } catch { }
+        }
+    }
+    function Set-Front([IntPtr]$h) {
+        # キーは送らない（ALT キーの押し下げは、利用者のアプリやメニューバーを動かすため使わない）。
+        # 前面の窓の入力に一時的に相乗りして前面を移す（Windows は裏のプログラムの前面化を止めるため）。
+        if ([AiOrg.Win]::GetForegroundWindow() -eq $h) { return $true }
+        foreach ($try in 1..3) {
+            $fg = [AiOrg.Win]::GetForegroundWindow()
+            $fgThread = if ($fg -ne [IntPtr]::Zero) { [AiOrg.Win]::GetWindowThreadProcessId($fg, [IntPtr]::Zero) } else { 0 }
+            $me = [AiOrg.Win]::GetCurrentThreadId()
+            $attached = $false
+            if ($fgThread -and $fgThread -ne $me) { $attached = [AiOrg.Win]::AttachThreadInput($me, $fgThread, $true) }
+            try { [AiOrg.Win]::BringWindowToTop($h) | Out-Null; [AiOrg.Win]::SetForegroundWindow($h) | Out-Null }
+            finally { if ($attached) { [AiOrg.Win]::AttachThreadInput($me, $fgThread, $false) | Out-Null } }
+            Start-Sleep -Milliseconds 200
+            if ([AiOrg.Win]::GetForegroundWindow() -eq $h) { return $true }
+        }
+        return $false
+    }
+    $script:borrowed = [IntPtr]::Zero
+    function Enter-Foreground([IntPtr]$h) {
+        Wait-Idle
+        $script:borrowed = [AiOrg.Win]::GetForegroundWindow()
+        Write-Trace "Enter-Foreground target=$h previous=$($script:borrowed)"
+        # 画面のロック中などは前面にできない。何もしていないので、待ってやり直してもらう。
+        if (-not (Set-Front $h)) { $script:borrowed = [IntPtr]::Zero; throw 'BUSY: 窓を前面にできません（画面のロック中など）。待っています。' }
+        Start-Sleep -Milliseconds 500
+    }
+    function Exit-Foreground {
+        if ($script:borrowed -ne [IntPtr]::Zero) {
+            $ok = Set-Front $script:borrowed
+            Write-Trace "Exit-Foreground restore=$($script:borrowed) ok=$ok now=$([AiOrg.Win]::GetForegroundWindow())"
+            $script:borrowed = [IntPtr]::Zero
+        }
+    }
+    function Test-Locked {
+        # 画面のロック中は、アプリの画面が止まり、入力欄への書き込みが失敗・遅延する。送る操作はロックが解けるまで待つ。
+        $fg = [AiOrg.Win]::GetForegroundWindow()
+        if ($fg -eq [IntPtr]::Zero) { return $true }
+        $fgPid = 0
+        [void][AiOrg.Win]::GetWindowThreadProcessId2($fg, [ref]$fgPid)
+        try { return ((Get-Process -Id $fgPid -ErrorAction Stop).ProcessName -eq 'LockApp') } catch { return $false }
+    }
     $req = [Console]::In.ReadToEnd() | ConvertFrom-Json
+    if (($req.action -eq 'send' -or $req.switch) -and (Test-Locked)) { throw 'BUSY: 画面がロックされています。ロックが解けるまで待っています。' }
+    # 入力欄への書き込み（SetValue）や、ボタン・サイドバーの Invoke は、アプリが窓を前面にしてしまう（Chromium の作り）。
+    # そこで、送る操作は利用者が2秒以上触っていないときに始め、終わったら（失敗でも）利用者の窓を前面に戻す。
+    $script:userWindow = [IntPtr]::Zero
+    if ($req.action -eq 'send') { Wait-Idle }
+    if ($req.action -eq 'send' -or $req.switch) { $script:userWindow = [AiOrg.Win]::GetForegroundWindow() }
+    function Restore-UserWindow {
+        $u = $script:userWindow
+        $script:userWindow = [IntPtr]::Zero
+        if ($u -ne [IntPtr]::Zero -and [AiOrg.Win]::GetForegroundWindow() -ne $u) {
+            $ok = Set-Front $u
+            Write-Trace "Restore-UserWindow $u ok=$ok"
+        }
+    }
     $AE = [System.Windows.Automation.AutomationElement]
     $CT = [System.Windows.Automation.ControlType]
     $desc = [System.Windows.Automation.TreeScope]::Descendants
@@ -161,9 +247,18 @@ try {
                     if ($b.Current.Name -ceq "モード切り替え、現在のモード: $want") { continue }
                     $ec = Get-Pattern $b ([System.Windows.Automation.ExpandCollapsePattern]::Pattern)
                     if (-not $ec) { continue }
-                    $ec.Expand(); Start-Sleep -Milliseconds 800
+                    # 後ろにある窓では、このメニューが開かない。開かなければ、利用者が触っていないときだけ窓を借りる。
+                    try { $ec.Expand() } catch { }
+                    Start-Sleep -Milliseconds 800
                     $item = @(Find-All $w $CT::MenuItem | Where-Object { $_.Current.Name -ceq $want -or $_.Current.Name.StartsWith("$want ") })
-                    if ($item.Count -eq 1) { Invoke-Element $item[0] | Out-Null; Start-Sleep -Seconds 2 } else { $ec.Collapse() }
+                    if ($item.Count -eq 0) {
+                        Enter-Foreground ([IntPtr]$w.Current.NativeWindowHandle)
+                        try {
+                            $ec.Expand(); Start-Sleep -Milliseconds 800
+                            $item = @(Find-All $w $CT::MenuItem | Where-Object { $_.Current.Name -ceq $want -or $_.Current.Name.StartsWith("$want ") })
+                            if ($item.Count -eq 1) { Invoke-Element $item[0] | Out-Null; Start-Sleep -Seconds 2 } else { try { $ec.Collapse() } catch { } }
+                        } finally { Exit-Foreground }
+                    } elseif ($item.Count -eq 1) { Invoke-Element $item[0] | Out-Null; Start-Sleep -Seconds 2 } else { try { $ec.Collapse() } catch { } }
                 }
             }
         }
@@ -193,6 +288,12 @@ try {
         # 題名がそのままの項目があれば、それだけを使う（「題名 実行中」のような状態つきは、そのままの項目がないとき）。
         $exact = @($list | Where-Object { [string]$_[0].Current.Name -ceq $title })
         if ($exact.Count -gt 0) { $list = $exact }
+        # 同じ会話が、サイドバーの2か所（プロジェクトの一覧と最近の一覧など）に出ることがある。
+        # 複数あるときは、画面に見えている項目だけに絞る（それでも1つに決まらなければ、呼び出し側で止まる）。
+        if ($list.Count -gt 1) {
+            $visible = @($list | Where-Object { -not $_[0].Current.IsOffscreen })
+            if ($visible.Count -eq 1) { $list = $visible }
+        }
         return , $list
     }
     function Wait-Matched {
@@ -254,11 +355,19 @@ try {
             }
             $entries = Find-Entries
         }
-        if ($entries.Count -ne 1) {
-            throw "決めた会話「$title」が表示されておらず、サイドバーでも1つに決まりません（$($entries.Count) 件。表示中：$($names -join ' / ')）。"
+        $front = $false
+        if ($entries.Count -eq 0) {
+            # 後ろにある窓では、サイドバーの項目が読めないことがある。利用者が触っていないときだけ窓を借りて探し直す。
+            Enter-Foreground ([IntPtr]$windows[0].Current.NativeWindowHandle); $front = $true
         }
-        if (-not (Invoke-Element $entries[0][0])) { throw "サイドバーの「$title」を押せません。" }
-        Wait-Matched
+        try {
+            if ($front) { $entries = Find-Entries }
+            if ($entries.Count -ne 1) {
+                throw "決めた会話「$title」が表示されておらず、サイドバーでも1つに決まりません（$($entries.Count) 件。表示中：$($names -join ' / ')）。"
+            }
+            if (-not (Invoke-Element $entries[0][0])) { throw "サイドバーの「$title」を押せません。" }
+            Wait-Matched
+        } finally { if ($front) { Exit-Foreground } }
     }
     if ($matched.Count -ne 1) {
         throw "決めた会話「$title」が表示されていません（表示中：$($names -join ' / ')）。その会話を開いてから再開してください。"
@@ -288,6 +397,7 @@ try {
 
     if ($req.action -eq 'read' -and $req.refresh) { Show-WithoutActivation $hwnd }
     if ($req.action -eq 'read') {
+        Restore-UserWindow
         Out-Result @{ ok = $true; conversation = $doc.Current.Name; text = $textPattern.DocumentRange.GetText(-1); draft = $boxValue.Current.Value }
         exit 0
     }
@@ -315,7 +425,7 @@ try {
                 if (-not $invoke) { throw '送信ボタンを Invoke できません。送っていません。' }
                 return , @($buttons[0], $invoke)
             }
-            if ($AE::Compare($parent, $doc) -or $AE::Compare($parent, $window)) { break }
+            if ([System.Windows.Automation.Automation]::Compare($parent, $doc) -or [System.Windows.Automation.Automation]::Compare($parent, $window)) { break }
             $parent = $walker.GetParent($parent)
         }
         throw '入力欄の近くに送信ボタンがありません。送っていません。'
@@ -331,42 +441,51 @@ try {
         } else {
             $current = @($found | Where-Object { $_[1] -eq $window -and @(Get-Inputs $_[0]).Count -eq 1 })
         }
-        if ($current.Count -ne 1 -or -not $AE::Compare($current[0][0], $doc)) {
+        if ($current.Count -ne 1 -or -not [System.Windows.Automation.Automation]::Compare($current[0][0], $doc)) {
             throw '送信先の会話が変わったか、1つに決まりません。送っていません。'
         }
         $currentInputs = Find-Input
-        if ($currentInputs.Count -ne 1 -or -not $AE::Compare($currentInputs[0], $box)) {
+        if ($currentInputs.Count -ne 1 -or -not [System.Windows.Automation.Automation]::Compare($currentInputs[0], $box)) {
             throw '入力欄が変わりました。送っていません。'
         }
     }
     Confirm-Target
     $draft = ([string]$boxValue.Current.Value).Trim()
     if ($draft -and $draft -cne $box.Current.Name.Trim()) { throw '入力欄に書きかけの文があります。中継は消しません。' }
-    $boxValue.SetValue([string]$req.text)
+    # 後ろにある窓では、書き込んだ値が読み取りに反映されるまで時間がかかる（1秒を超えることがある）。
+    # 4秒待っても一致しなければ、もう一度書き込む（まだ送っていないので安全）。最大3回。
+    function Test-Written {
+        return (([string]$boxValue.Current.Value).Replace("`r`n", "`n").TrimEnd() -ceq ([string]$req.text).Replace("`r`n", "`n").TrimEnd())
+    }
     $written = $false
-    for ($i = 0; $i -lt 20; $i++) {
-        if (([string]$boxValue.Current.Value).Replace("`r`n", "`n") -ceq ([string]$req.text).Replace("`r`n", "`n")) {
-            $written = $true; break
+    foreach ($try in 1..3) {
+        $boxValue.SetValue([string]$req.text)
+        for ($i = 0; $i -lt 20; $i++) {
+            Start-Sleep -Milliseconds 200
+            if (Test-Written) { $written = $true; break }
         }
-        Start-Sleep -Milliseconds 100
+        if ($written) { break }
     }
     if (-not $written) { throw 'SetValue の結果が送る文と一致しません。送っていません（入力欄を確認してください）。' }
     $send = Find-SendButton
     Confirm-Target
     $confirmedSend = Find-SendButton
-    if (-not $AE::Compare($send[0], $confirmedSend[0])) { throw '送信ボタンが変わりました。送っていません。' }
-    if (([string]$boxValue.Current.Value).Replace("`r`n", "`n") -cne ([string]$req.text).Replace("`r`n", "`n")) {
+    if (-not [System.Windows.Automation.Automation]::Compare($send[0], $confirmedSend[0])) { throw '送信ボタンが変わりました。送っていません。' }
+    if (-not (Test-Written)) {
         throw '送信直前に入力欄の文が変わりました。送っていません。'
     }
     # Invoke は1回だけ。タイムアウト・失敗でも再送しない。
     $send[1].Invoke()
     $sent = $false
-    for ($i = 0; $i -lt 20; $i++) {
+    # 後ろにある窓は、入力欄が空になったことの反映も遅れる。15秒まで待つ（再送はしない）。
+    for ($i = 0; $i -lt 50; $i++) {
         Start-Sleep -Milliseconds 300
         if (-not ([string]$boxValue.Current.Value).Contains($nonce)) { $sent = $true; break }
     }
     if (-not $sent) { throw '送信後も入力欄に文が残っています。再送せず、画面で送信結果を確認してください。' }
+    Restore-UserWindow
     Out-Result @{ ok = $true; conversation = $doc.Current.Name }
 } catch {
+    try { Restore-UserWindow } catch { }
     Out-Result @{ ok = $false; error = $_.Exception.Message }
 }
