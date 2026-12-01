@@ -391,6 +391,17 @@ public static uint IdleMilliseconds() {
             }
         } finally { if ($front) { Exit-Foreground } }
     }
+    # すでに表示されている会話も、サイドバーで題名が1つに決まらないとき（複数、または読めない）は、
+    # 前にこの会話へ送った relay-id（verify）があることを確かめる（同じ題名の別の会話に送らない）。
+    if ($req.action -eq 'send' -and $title -and $req.verify -and -not $script:mustVerify -and $matched.Count -eq 1) {
+        $sameTitle = @(Find-Entries)
+        if ($sameTitle.Count -ne 1) {
+            $tp = Get-Pattern $matched[0][0] ([System.Windows.Automation.TextPattern]::Pattern)
+            if (-not ($tp -and $tp.DocumentRange.GetText(-1).Contains("relay-id: $($req.verify)"))) {
+                throw "「$title」という題名の会話が1つに決まらず、表示中の会話が前に送った会話だと確かめられません。送っていません。"
+            }
+        }
+    }
     if ($matched.Count -ne 1) {
         throw "決めた会話「$title」が表示されていません（表示中：$($names -join ' / ')）。その会話を開いてから再開してください。"
     }

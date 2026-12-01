@@ -269,6 +269,8 @@ class AppAdapter:
             raise RelayStopped(f"{self.side} の画面を操作できません：{proc.stderr.strip()[:300]}") from error
         if not result.get("ok"):
             error = result.get("error", "不明なエラー")
+            if result.get("restore_failed"):
+                error += "（また、利用者の窓を前面に戻せませんでした）"
             if error.startswith("BUSY:"):
                 raise UserBusy(error[5:].strip())
             raise RelayStopped(f"{self.side} の画面：{error}")

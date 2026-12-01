@@ -328,6 +328,15 @@ class AppRecordsTests(unittest.TestCase):
         sends = [r for r in requests if r["action"] == "send"]
         self.assertEqual(sends[1]["verify"], "n-1")             # 2回目は、前に送った relay-id で会話を確かめる
 
+    def test_error_with_restore_failure_reports_both(self):
+        from unittest import mock
+        import relay as relay_module
+        adapter = AppAdapter(CODEX, "会話", records_factory=lambda *a: None)
+        done = subprocess.CompletedProcess([], 0, '{"ok": false, "error": "照合できません", "restore_failed": true}', "")
+        with mock.patch.object(relay_module.subprocess, "run", return_value=done):
+            with self.assertRaisesRegex(RelayStopped, "照合できません.*戻せませんでした"):
+                adapter.powershell({"action": "send"})
+
     def test_found_record_does_not_refresh_hidden_window(self):
         class Reader:
             path, progress = "session", 0
@@ -371,6 +380,10 @@ class PowerShellContractTests(unittest.TestCase):
         narrow = source[source.index("if ($list.Count -gt 1"):]
         self.assertTrue(narrow.startswith("if ($list.Count -gt 1 -and $req.verify)"))
         self.assertIn('Contains("relay-id: $($req.verify)")', source)
+        # すでに表示されている会話も、題名が1つに決まらなければ relay-id で確かめる（止まった後の再実行で別の会話に送らない）。
+        displayed = source[source.index("$sameTitle = @(Find-Entries)"):]
+        self.assertLess(displayed.index("if ($sameTitle.Count -ne 1)"), displayed.index("送っていません"))
+        self.assertLess(source.index("$sameTitle = @(Find-Entries)"), source.index("$boxValue.SetValue([string]$req.text)"))
         # 利用者の窓に戻せたときだけ、戻し先を消す。
         restore = source[source.index("function Restore-UserWindow"):]
         restore = restore[:restore.index("\n    }\n")]
