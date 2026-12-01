@@ -127,6 +127,27 @@ class FourEndpointFlowTests(unittest.TestCase):
         self.assertTrue(all("：" in r for r in routes))                  # 毎回、理由つきで記録
         self.assertEqual(self.store.roles(self.case_id)["plan"], "codex-implements")
 
+    def test_last_sent_relay_id_is_remembered_across_runs(self):
+        from relay import AppAdapter
+        sent = []
+
+        def app(side, title, marker):
+            def call(request):
+                if request["action"] == "send":
+                    sent.append((side, request["verify"], request["nonce"]))
+                    return {"ok": True}
+                nonce = [n for s, v, n in sent if s == side][-1]
+                return {"ok": True, "text": f"relay-id: {nonce}\nok\nRELAY: {marker} {nonce}"}
+            return AppAdapter(side, title, call=call, sleep=lambda s: None, clock=lambda: 0, stable=0,
+                              app="codex" if side == "Codex" else "claude", records_factory=lambda *a: None)
+        for _ in range(2):
+            adapters = {CLAUDE_CODE: app("Claude Code", "実装", "READY_FOR_REVIEW"), CODEX_EP: app("Codex", "レビュー", "APPROVED")}
+            self.store.set_roles(self.case_id, "claude-implements", self.store.roles(self.case_id)["revision"])
+            self.relay(adapters, plan_first=False).run("x")
+        codex = [(v, n) for s, v, n in sent if s == "Codex"]
+        self.assertIsNone(codex[0][0])                 # 初めての実行では、確かめる relay-id がない
+        self.assertEqual(codex[1][0], codex[0][1])     # 次の実行では、前の実行で Codex に送った relay-id で確かめる
+
     def test_rejected_consult_is_explained_to_the_same_ai(self):
         code = FakeAI("claude-code", ["相談したい\nRELAY: CONSULT", "自分で決めた\nRELAY: READY_FOR_REVIEW"])
         codex = FakeAI("codex", ["よい\nRELAY: APPROVED"])

@@ -54,7 +54,7 @@ public static uint IdleMilliseconds() {
     }
     # 前面にしないと動かない操作（ChatGPT アプリのモードのメニュー、隠れた窓のサイドバー）だけ、窓を借りる。
     # 利用者がキーボード・マウスを2秒以上触っていないときに限り、前面にして操作し、すぐ元の窓を前面に戻す。
-    # 触っている間は何もせず「BUSY:」で返す（中継は少し待ってからやり直す。何も送っていないので安全）。
+    # 触っている間は「BUSY:」で返す（中継は少し待ってからやり直す。BUSY はいつも送信ボタンを押す前なので、再送にはならない）。
     function Wait-Idle {
         foreach ($i in 1..100) {
             if ([AiOrg.Win]::IdleMilliseconds() -ge 2000) { return }
@@ -90,15 +90,25 @@ public static uint IdleMilliseconds() {
         Wait-Idle
         $script:borrowed = [AiOrg.Win]::GetForegroundWindow()
         Write-Trace "Enter-Foreground target=$h previous=$($script:borrowed)"
-        # 画面のロック中などは前面にできない。何もしていないので、待ってやり直してもらう。
+        # 画面のロック中などは前面にできない。まだ送っていないので、待ってやり直してもらう。
         if (-not (Set-Front $h)) { $script:borrowed = [IntPtr]::Zero; throw 'BUSY: 窓を前面にできません（画面のロック中など）。待っています。' }
         Start-Sleep -Milliseconds 500
     }
+    $script:restoreFailed = $false
+    function Restore-Window([IntPtr]$h) {
+        # 戻せたことを確かめる。拒まれたら少し待って3回まで。戻せなければ、結果に restore_failed を付けて知らせる（再送はしない）。
+        foreach ($try in 1..3) {
+            if (Set-Front $h) { return $true }
+            Start-Sleep -Milliseconds 300
+        }
+        $script:restoreFailed = $true
+        return $false
+    }
     function Exit-Foreground {
         if ($script:borrowed -ne [IntPtr]::Zero) {
-            $ok = Set-Front $script:borrowed
+            $ok = Restore-Window $script:borrowed
             Write-Trace "Exit-Foreground restore=$($script:borrowed) ok=$ok now=$([AiOrg.Win]::GetForegroundWindow())"
-            $script:borrowed = [IntPtr]::Zero
+            if ($ok) { $script:borrowed = [IntPtr]::Zero }
         }
     }
     function Test-Locked {
@@ -107,7 +117,8 @@ public static uint IdleMilliseconds() {
         if ($fg -eq [IntPtr]::Zero) { return $true }
         $fgPid = 0
         [void][AiOrg.Win]::GetWindowThreadProcessId2($fg, [ref]$fgPid)
-        try { return ((Get-Process -Id $fgPid -ErrorAction Stop).ProcessName -eq 'LockApp') } catch { return $false }
+        if ($fgPid -eq 0) { return $true }  # 前面の窓の持ち主がない（画面の消灯・ロックの切り替わり中など）
+        try { return (@('LockApp', 'Idle') -contains (Get-Process -Id $fgPid -ErrorAction Stop).ProcessName) } catch { return $false }
     }
     $req = [Console]::In.ReadToEnd() | ConvertFrom-Json
     if (($req.action -eq 'send' -or $req.switch) -and (Test-Locked)) { throw 'BUSY: 画面がロックされています。ロックが解けるまで待っています。' }
@@ -118,11 +129,12 @@ public static uint IdleMilliseconds() {
     if ($req.action -eq 'send' -or $req.switch) { $script:userWindow = [AiOrg.Win]::GetForegroundWindow() }
     function Restore-UserWindow {
         $u = $script:userWindow
-        $script:userWindow = [IntPtr]::Zero
         if ($u -ne [IntPtr]::Zero -and [AiOrg.Win]::GetForegroundWindow() -ne $u) {
-            $ok = Set-Front $u
+            $ok = Restore-Window $u
             Write-Trace "Restore-UserWindow $u ok=$ok"
+            if (-not $ok) { return }
         }
+        $script:userWindow = [IntPtr]::Zero
     }
     $AE = [System.Windows.Automation.AutomationElement]
     $CT = [System.Windows.Automation.ControlType]
@@ -290,9 +302,12 @@ public static uint IdleMilliseconds() {
         if ($exact.Count -gt 0) { $list = $exact }
         # 同じ会話が、サイドバーの2か所（プロジェクトの一覧と最近の一覧など）に出ることがある。
         # 複数あるときは、画面に見えている項目だけに絞る（それでも1つに決まらなければ、呼び出し側で止まる）。
-        if ($list.Count -gt 1) {
+        # 画面に見えていることは、同じ会話の証明にならない（同じ題名の別の会話かもしれない）。
+        # そこで、前にこの会話へ送った relay-id（verify）があるときだけ、見えている項目に絞り、開いた後にその relay-id が
+        # 会話にあることを確かめる（なければ送らずに止まる）。verify がなければ、複数のままにして止まる。
+        if ($list.Count -gt 1 -and $req.verify) {
             $visible = @($list | Where-Object { -not $_[0].Current.IsOffscreen })
-            if ($visible.Count -eq 1) { $list = $visible }
+            if ($visible.Count -eq 1) { $list = $visible; $script:mustVerify = $true }
         }
         return , $list
     }
@@ -305,6 +320,7 @@ public static uint IdleMilliseconds() {
             if ($script:matched.Count -eq 1) { return }
         }
     }
+    $script:mustVerify = $false
     $matched = Find-Matched
     if ($req.action -eq 'send' -and $req.create -and -not $title) {
         # 新しい会話を作って送る（計画・相談用のチャット）。題名はアプリが返答の後に付けるので、送った文の relay-id で見分ける。
@@ -367,6 +383,12 @@ public static uint IdleMilliseconds() {
             }
             if (-not (Invoke-Element $entries[0][0])) { throw "サイドバーの「$title」を押せません。" }
             Wait-Matched
+            if ($script:mustVerify -and $script:matched.Count -eq 1) {
+                $tp = Get-Pattern $script:matched[0][0] ([System.Windows.Automation.TextPattern]::Pattern)
+                if (-not ($tp -and $tp.DocumentRange.GetText(-1).Contains("relay-id: $($req.verify)"))) {
+                    throw "サイドバーに「$title」が複数あり、開いた会話が前に送った会話だと確かめられません。送っていません。"
+                }
+            }
         } finally { if ($front) { Exit-Foreground } }
     }
     if ($matched.Count -ne 1) {
@@ -398,7 +420,7 @@ public static uint IdleMilliseconds() {
     if ($req.action -eq 'read' -and $req.refresh) { Show-WithoutActivation $hwnd }
     if ($req.action -eq 'read') {
         Restore-UserWindow
-        Out-Result @{ ok = $true; conversation = $doc.Current.Name; text = $textPattern.DocumentRange.GetText(-1); draft = $boxValue.Current.Value }
+        Out-Result @{ ok = $true; conversation = $doc.Current.Name; text = $textPattern.DocumentRange.GetText(-1); draft = $boxValue.Current.Value; restore_failed = $script:restoreFailed }
         exit 0
     }
     if ($req.action -ne 'send') { throw "未対応の操作です：$($req.action)" }
@@ -453,12 +475,19 @@ public static uint IdleMilliseconds() {
     $draft = ([string]$boxValue.Current.Value).Trim()
     if ($draft -and $draft -cne $box.Current.Name.Trim()) { throw '入力欄に書きかけの文があります。中継は消しません。' }
     # 後ろにある窓では、書き込んだ値が読み取りに反映されるまで時間がかかる（1秒を超えることがある）。
-    # 4秒待っても一致しなければ、もう一度書き込む（まだ送っていないので安全）。最大3回。
+    # 4秒待っても一致せず、入力欄がまだ空なら、もう一度書き込む（まだ送っていない）。最大3回。
     function Test-Written {
         return (([string]$boxValue.Current.Value).Replace("`r`n", "`n").TrimEnd() -ceq ([string]$req.text).Replace("`r`n", "`n").TrimEnd())
     }
     $written = $false
     foreach ($try in 1..3) {
+        if ($try -gt 1) {
+            # 書き直すのは、入力欄がまだ空（か案内文だけ）のときだけ。それ以外の文（利用者の入力が混ざったかもしれない）は上書きしない。
+            $now = ([string]$boxValue.Current.Value).Trim()
+            if ($now -and $now -cne $box.Current.Name.Trim()) {
+                throw '入力欄の文が、書き込んだ文とも空とも違います（利用者の入力が混ざったかもしれません）。上書きせず、送っていません。入力欄を確認してください。'
+            }
+        }
         $boxValue.SetValue([string]$req.text)
         for ($i = 0; $i -lt 20; $i++) {
             Start-Sleep -Milliseconds 200
@@ -484,8 +513,8 @@ public static uint IdleMilliseconds() {
     }
     if (-not $sent) { throw '送信後も入力欄に文が残っています。再送せず、画面で送信結果を確認してください。' }
     Restore-UserWindow
-    Out-Result @{ ok = $true; conversation = $doc.Current.Name }
+    Out-Result @{ ok = $true; conversation = $doc.Current.Name; restore_failed = $script:restoreFailed }
 } catch {
     try { Restore-UserWindow } catch { }
-    Out-Result @{ ok = $false; error = $_.Exception.Message }
+    Out-Result @{ ok = $false; error = $_.Exception.Message; restore_failed = $script:restoreFailed }
 }

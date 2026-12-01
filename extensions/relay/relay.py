@@ -70,7 +70,7 @@ class RelayStopped(Exception):
 
 
 class UserBusy(Exception):
-    """利用者が PC を操作中で、窓を前面にする操作を待っている（何もしていない）。"""
+    """利用者が PC を操作中（か画面のロック中）で、窓を前面にする操作を待っている（まだ送っていない）。"""
 
 
 def now():
@@ -243,6 +243,7 @@ class AppAdapter:
         self.call, self.sleep, self.clock = call or self.powershell, sleep, clock
         self.records_factory, self.records_timeout = records_factory, records_timeout
         self.records_path = None
+        self.last_sent = None  # この会話に最後に送った relay-id（サイドバーに同じ題名が複数あるとき、開いた会話を確かめる）
 
     def describe(self):
         return f"{self.side}（アプリ：{self.title or '中継が作る新しい会話'}）"
@@ -275,13 +276,18 @@ class AppAdapter:
 
     def request(self, action, should_stop=None, **values):
         # 利用者が PC を操作している間は、窓を前面にする操作を待つ（画面側は何もせずに BUSY を返す）。
-        # 何も送っていないので、やり直してよい。待つ間も停止の要求は効く。
+        # BUSY はいつも送信ボタンを押す前なので、やり直しても再送にはならない。待つ間も停止の要求は効く。
         waited = 0
         while True:
             try:
-                return self.call({"action": action, "app": self.app, "title": self.title, "kind": self.kind,
-                                  "switch": self.switch, "locate": self.locate, **values})
+                result = self.call({"action": action, "app": self.app, "title": self.title, "kind": self.kind,
+                                    "switch": self.switch, "locate": self.locate, "verify": self.last_sent, **values})
+                if result.get("restore_failed"):
+                    print(f"[ai-org relay] 注意：{self.side} の操作の後、利用者の窓を前面に戻せませんでした。", file=sys.stderr)
+                return result
             except UserBusy as error:
+                if waited == 0:
+                    print(f"[ai-org relay] 待っています：{self.side}：{error}", file=sys.stderr, flush=True)
                 if waited >= self.idle_timeout:
                     raise RelayStopped(f"{self.side}：{error}（{self.idle_timeout // 60} 分待ちました）") from error
                 if should_stop:
@@ -319,6 +325,7 @@ class AppAdapter:
             raise RelayStopped(f"{self.side} の会話が分かりません。")
         sent_at, started = time.time(), self.clock()
         self.request("send", should_stop=should_stop, text=prompt, nonce=nonce, create=not self.title and not self.locate)
+        self.last_sent = nonce
         records = self.records_factory(self.app, nonce, sent_at) if self.kind == "code" else None
         if isinstance(records, SessionReply):
             records.preferred = self.records_path
@@ -398,6 +405,33 @@ class Relay:
         self.home, self.data = Path(home), Path(data or store.root.parent)
         self.head = head or self.git_head
         self.count = 0
+        # 会話ごとに最後に送った relay-id を、実行をまたいで覚える（サイドバーに同じ題名が複数あるとき、開いた会話を確かめる）。
+        self.sent_file = self.relay_dir / "last_sent.json"
+        try:
+            sent = json.loads(self.sent_file.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            sent = {}
+        for adapter in self.adapters.values():
+            key = self.sent_key(adapter)
+            if key and key in sent and getattr(adapter, "last_sent", "") is None:
+                adapter.last_sent = sent[key]
+
+    @staticmethod
+    def sent_key(adapter):
+        title = getattr(adapter, "title", None)
+        return f"{adapter.app}:{adapter.kind}:{title}" if title and hasattr(adapter, "app") else None
+
+    def remember_sent(self, adapter, nonce):
+        key = self.sent_key(adapter)
+        if not key:
+            return
+        try:
+            sent = json.loads(self.sent_file.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            sent = {}
+        sent[key] = nonce
+        self.relay_dir.mkdir(parents=True, exist_ok=True)
+        self.sent_file.write_text(json.dumps(sent, ensure_ascii=False, indent=1), encoding="utf-8")
 
     # 記録 ----------------------------------------------------------------
     def log(self, kind, **values):
@@ -443,7 +477,12 @@ class Relay:
         # 先頭と末尾に同じ relay-id。読めれば、返答の始まりがここから分かる。
         text = f"relay-id: {nonce}\n" + prompt.rstrip() + f"\n\n{rules}\n\nrelay-id: {nonce}"
         self.log("send", to=side, role=role, text=text)
-        reply = self.adapters[endpoint].send(text, role, should_stop=self.should_stop)
+        adapter = self.adapters[endpoint]
+        try:
+            reply = adapter.send(text, role, should_stop=self.should_stop)
+        finally:
+            if getattr(adapter, "last_sent", None) == nonce:
+                self.remember_sent(adapter, nonce)
         marker = last_marker(reply, nonce) or final_line_marker(reply)
         if role == "implementer" and report_file.is_file():
             # 画面から読めた部分より、AI が保存した全文を優先する（印は画面・CLI の返答のものを使う）。

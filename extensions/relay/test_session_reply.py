@@ -296,6 +296,38 @@ class AppRecordsTests(unittest.TestCase):
         with self.assertRaisesRegex(RelayStopped, "待ちました"):
             stopped.send(PROMPT, "reviewer")
 
+    def test_second_send_verifies_previous_relay_id_and_restore_failure_is_reported(self):
+        import contextlib
+        import io
+        self.elapsed, requests = 0, []
+
+        def call(request):
+            requests.append(dict(request))
+            result = {"ok": True, "text": REPLY.replace("n-1", request.get("nonce") or "n-1")}
+            if request["action"] == "send":
+                result["restore_failed"] = True
+            return result
+
+        def sleep(seconds):
+            self.elapsed += seconds
+        adapter = AppAdapter(CODEX, "会話", call=call, sleep=sleep, clock=lambda: self.elapsed,
+                             records_factory=lambda *args: None)
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            adapter.send(PROMPT, "reviewer")
+        sends = [r for r in requests if r["action"] == "send"]
+        self.assertIsNone(sends[0]["verify"])                    # 初めての送信は確かめる relay-id がない
+        self.assertIn("戻せませんでした", err.getvalue())         # 窓を戻せなかったことを知らせる
+        self.assertEqual(len(sends), 1)                          # 戻せなくても再送しない
+        second = PROMPT.replace("n-1", "n-2")
+        with contextlib.redirect_stderr(io.StringIO()):
+            try:
+                adapter.send(second, "reviewer")
+            except RelayStopped:
+                pass
+        sends = [r for r in requests if r["action"] == "send"]
+        self.assertEqual(sends[1]["verify"], "n-1")             # 2回目は、前に送った relay-id で会話を確かめる
+
     def test_found_record_does_not_refresh_hidden_window(self):
         class Reader:
             path, progress = "session", 0
@@ -323,11 +355,26 @@ class PowerShellContractTests(unittest.TestCase):
         restore = restore[:restore.index("\n    }\n") if "\n    }\n" in restore else restore.index("\r\n    }\r\n")]
         callers = [line.strip() for line in source.splitlines()
                    if "Set-Front " in line and not line.strip().startswith("function Set-Front")]
-        allowed = [line.strip() for line in (enter + exit_body + restore).splitlines() if "Set-Front " in line]
+        restore_window = source[source.index("function Restore-Window"):source.index("function Exit-Foreground")]
+        allowed = [line.strip() for line in (enter + exit_body + restore + restore_window).splitlines() if "Set-Front " in line]
+        self.assertTrue(allowed)
+        self.assertEqual(sorted(set(callers)), sorted(set(allowed)))
         # 送る操作は、利用者が触っていないときに始める（書き込みでアプリが前面に出るため）。
         self.assertIn("if ($req.action -eq 'send') { Wait-Idle }", source)
-        self.assertTrue(allowed)
-        self.assertEqual(sorted(callers), sorted(allowed))
+
+    def test_review_safeguards_are_in_place(self):
+        source = Path(__file__).with_name("uia_relay.ps1").read_text(encoding="utf-8-sig").replace("\r\n", "\n")
+        # 書き直しは、入力欄が空（か案内文）のときだけ。利用者の文かもしれない値は上書きしない。
+        loop = source[source.index("foreach ($try in 1..3) {\n        if ($try -gt 1)"):]
+        self.assertLess(loop.index("上書きせず"), loop.index("$boxValue.SetValue([string]$req.text)"))
+        # 同じ題名が複数あるとき、見えている項目に絞るのは、前に送った relay-id で確かめられるときだけ。
+        narrow = source[source.index("if ($list.Count -gt 1"):]
+        self.assertTrue(narrow.startswith("if ($list.Count -gt 1 -and $req.verify)"))
+        self.assertIn('Contains("relay-id: $($req.verify)")', source)
+        # 利用者の窓に戻せたときだけ、戻し先を消す。
+        restore = source[source.index("function Restore-UserWindow"):]
+        restore = restore[:restore.index("\n    }\n")]
+        self.assertLess(restore.index("if (-not $ok) { return }"), restore.index("$script:userWindow = [IntPtr]::Zero"))
 
     @unittest.skipUnless(shutil.which("powershell.exe"), "Windows PowerShell parser is required")
     def test_script_parses_without_executing_it(self):
