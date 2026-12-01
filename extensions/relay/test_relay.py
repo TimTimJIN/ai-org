@@ -173,7 +173,8 @@ class AppAdapterTests(unittest.TestCase):
 
         def sleep(seconds):
             clock.value += seconds
-        adapter = AppAdapter(CODEX, "会話", poll=5, stable=10, call=call, sleep=sleep, clock=clock, **options)
+        adapter = AppAdapter(CODEX, "会話", poll=5, stable=10, call=call, sleep=sleep, clock=clock,
+                             records_factory=lambda *args: None, **options)
         return adapter.send("relay-id: n-1\n本文\n\nrelay-id: n-1", "reviewer"), calls
 
     def test_waits_until_reply_with_its_own_marker_is_stable(self):
@@ -199,12 +200,12 @@ class AppAdapterTests(unittest.TestCase):
         self.assertEqual(reply, done)
 
     def test_stale_screen_is_refreshed_occasionally(self):
-        # 隠れた窓は更新されないので、変化も印もないまま refresh_after を過ぎたら、一度だけ前面に出して読む。
+        # 隠れた窓の更新は、変化も印もないまま refresh_after を過ぎたら非アクティブ表示で促す。
         screens = iter(["実行中"] * 12 + [f"できた\nRELAY: {READY} n-1"] * 10)
         _, calls = self.run_screens(screens, refresh_after=30)
         refreshed = [i for i, (action, refresh) in enumerate(calls) if refresh]
         self.assertTrue(refreshed)
-        self.assertGreaterEqual(refreshed[0], 6)  # 毎回は前面に出さない
+        self.assertGreaterEqual(refreshed[0], 6)  # 毎回は再表示しない
 
     def test_idle_timeout_and_human_stop_while_waiting(self):
         with self.assertRaisesRegex(RelayStopped, "変わらず"):

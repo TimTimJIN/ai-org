@@ -49,6 +49,7 @@ from case_guide import CLAUDE, CODEX, ROLE_PLANS  # noqa: E402
 
 sys.path.insert(0, str(HERE))
 import router  # noqa: E402
+from session_reply import SessionReply  # noqa: E402
 from router import (CHATGPT, CLAUDE_CHAT, CLAUDE_CODE, CODE_ENDPOINT, CODEX_EP, CONSULT, DONE,  # noqa: E402
                     ENDPOINTS, IMPLEMENT, PLAN, REVIEW, STOP, RoundState)
 
@@ -220,8 +221,9 @@ GENERIC_TITLES = {"", "ChatGPT", "Claude", "Codex", "新しいチャット", "�
 class AppAdapter:
     """アプリの画面に書き込み、返答を読む。決めた会話が表示されていなければ送らない（fail closed）。"""
 
-    def __init__(self, side, title, poll=5, stable=20, idle_timeout=1800, refresh_after=45, call=None,
-                 sleep=time.sleep, clock=time.monotonic, app=None, kind="code", switch=False, create=False):
+    def __init__(self, side, title, poll=2, stable=3, idle_timeout=1800, refresh_after=10, call=None,
+                 sleep=time.sleep, clock=time.monotonic, app=None, kind="code", switch=False, create=False,
+                 records_factory=SessionReply, records_timeout=30):
         if not title and not create:
             raise RelayStopped(f"{side} の会話名を指定してください。この会話にだけ送ります。")
         self.side, self.title = side, title or ""
@@ -232,10 +234,11 @@ class AppAdapter:
         # app：claude（Claude アプリ）か codex（ChatGPT アプリ）。kind：chat か code（Claude アプリのモード切り替えに使う）。
         self.app, self.kind, self.switch = app or slug(side), kind, switch
         self.poll, self.stable, self.idle_timeout = poll, stable, idle_timeout
-        # 他の窓に隠れた窓は画面の文字が更新されない。印のないまま変わらない時間がこれを超えたら、
-        # 一瞬だけ前面に出して読み直す（毎回は出さない：利用者の操作を奪うため）。
+        # 隠れた窓の画面更新は、前面にせず一時表示して促す。
         self.refresh_after = refresh_after
         self.call, self.sleep, self.clock = call or self.powershell, sleep, clock
+        self.records_factory, self.records_timeout = records_factory, records_timeout
+        self.records_path = None
 
     def describe(self):
         return f"{self.side}（アプリ：{self.title or '中継が作る新しい会話'}）"
@@ -243,7 +246,7 @@ class AppAdapter:
     def powershell(self, request):
         # アプリが忙しいと、画面の読み取りが一時的に返らないことがある。読むだけなら3回まで試す。
         # 送る操作はやり直さない（二重に送るおそれがある）。
-        tries = 3 if request["action"] != "send" else 1
+        tries = 3 if request["action"] in {"read", "probe"} and not request.get("switch") else 1
         for attempt in range(tries):
             try:
                 proc = subprocess.run(PS, input=json.dumps(request, ensure_ascii=False), capture_output=True,
@@ -292,7 +295,12 @@ class AppAdapter:
         nonce = found.group(1)
         if not self.title and not self.locate and not self.create:
             raise RelayStopped(f"{self.side} の会話が分かりません。")
+        sent_at, started = time.time(), self.clock()
         self.request("send", text=prompt, nonce=nonce, create=not self.title and not self.locate)
+        records = self.records_factory(self.app, nonce, sent_at) if self.kind == "code" else None
+        if isinstance(records, SessionReply):
+            records.preferred = self.records_path
+        progress = 0
         if self.created:
             self.locate = nonce  # 作った会話は、題名で見つからなくても、この relay-id で探せる
         last, since, refreshed, gap = None, self.clock(), self.clock(), self.refresh_after
@@ -300,10 +308,29 @@ class AppAdapter:
             self.sleep(self.poll)
             if should_stop:
                 should_stop(waiting=True)
+            if records is not None:
+                try:
+                    reply = records.poll()
+                except ValueError as error:
+                    raise RelayStopped(str(error)) from error
+                if records.progress != progress:
+                    progress, since = records.progress, self.clock()
+                if reply is not None and find_marker(reply, nonce):
+                    self.records_path = records.path
+                    return reply
+                if records.path is not None:
+                    if self.clock() - since >= self.idle_timeout:
+                        raise RelayStopped(f"{self.side} の記録が変わらず、完了した返答がありません。")
+                    continue
+                if self.clock() - started < self.records_timeout:
+                    continue
+                # 記録が見つからない場合だけ画面へ戻る。送信は繰り返さない。
+                records = None
+                since = self.clock()
             stale = (last is None or not find_marker(last, nonce)) and self.clock() - since >= self.refresh_after \
                 and self.clock() - refreshed >= gap
             if stale:
-                # 前面に出すたびに利用者の操作を奪うので、間隔を倍々に空ける（最大5分）。
+                # 非アクティブ表示も画面を覆うため、頻度は抑える。
                 refreshed, gap = self.clock(), min(gap * 2, 300)
             screen = self.request("read", refresh=stale)
             text = screen["text"]
