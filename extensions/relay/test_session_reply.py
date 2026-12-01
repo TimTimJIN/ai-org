@@ -381,13 +381,60 @@ class PowerShellContractTests(unittest.TestCase):
         self.assertTrue(narrow.startswith("if ($list.Count -gt 1 -and $req.verify)"))
         self.assertIn('Contains("relay-id: $($req.verify)")', source)
         # すでに表示されている会話も、題名が1つに決まらなければ relay-id で確かめる（止まった後の再実行で別の会話に送らない）。
-        displayed = source[source.index("$sameTitle = @(Find-Entries)"):]
+        displayed = source[source.index("$sameTitle = Find-Entries"):]
         self.assertLess(displayed.index("if ($sameTitle.Count -ne 1)"), displayed.index("送っていません"))
-        self.assertLess(source.index("$sameTitle = @(Find-Entries)"), source.index("$boxValue.SetValue([string]$req.text)"))
+        self.assertLess(source.index("$sameTitle = Find-Entries"), source.index("$boxValue.SetValue([string]$req.text)"))
         # 利用者の窓に戻せたときだけ、戻し先を消す。
         restore = source[source.index("function Restore-UserWindow"):]
         restore = restore[:restore.index("\n    }\n")]
         self.assertLess(restore.index("if (-not $ok) { return }"), restore.index("$script:userWindow = [IntPtr]::Zero"))
+
+    @unittest.skipUnless(shutil.which("powershell.exe"), "Windows PowerShell parser is required")
+    def test_displayed_conversation_guard_with_real_powershell_arrays(self):
+        # 本体の当該ガードだけを抽出。アプリ・Win32・UIA の実オブジェクトには触れない。
+        source = Path(__file__).with_name("uia_relay.ps1").read_text(encoding="utf-8-sig")
+        start = source.index("    if ($req.action -eq 'send' -and $title -and $req.verify")
+        guard = source[start:source.index("    if ($matched.Count -ne 1)", start)]
+        harness = r'''
+Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
+function Find-Entries {
+    $list = @()
+    for ($i=0; $i -lt $script:count; $i++) { $list += $i }
+    return , $list
+}
+$range = New-Object PSObject
+$range | Add-Member ScriptMethod GetText { param($length) return $script:screenText }
+$fakePattern = [pscustomobject]@{ DocumentRange=$range }
+function Get-Pattern($element, $pattern) { return $fakePattern }
+$req = [pscustomobject]@{ action='send'; verify='prior-request' }
+$title = 'conversation'
+$script:mustVerify = $false
+$matched = , @([pscustomobject]@{}, [pscustomobject]@{})
+$guard = [scriptblock]::Create($guardSource)
+foreach ($case in @(
+    @{ count=0; text='wrong conversation'; stop=$true },
+    @{ count=2; text='wrong conversation'; stop=$true },
+    @{ count=1; text='wrong conversation'; stop=$false },
+    @{ count=0; text='relay-id: prior-request'; stop=$false },
+    @{ count=2; text='relay-id: prior-request'; stop=$false }
+)) {
+    $script:count = $case.count
+    $script:screenText = $case.text
+    $stopped = $false
+    try { & $guard } catch { $stopped = $true }
+    if ($stopped -ne $case.stop) {
+        throw "Guard result mismatch: count=$($case.count), stopped=$stopped"
+    }
+}
+'''
+        with TemporaryDirectory() as temp:
+            path = Path(temp) / "guard-test.ps1"
+            path.write_text("$ErrorActionPreference='Stop'\n$guardSource = @'\n" + guard + "\n'@\n" + harness,
+                            encoding="utf-8-sig")
+            result = subprocess.run(["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(path)],
+                                    capture_output=True, text=True, timeout=15,
+                                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        self.assertEqual(result.returncode, 0, result.stderr)
 
     @unittest.skipUnless(shutil.which("powershell.exe"), "Windows PowerShell parser is required")
     def test_script_parses_without_executing_it(self):

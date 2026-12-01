@@ -394,7 +394,7 @@ public static uint IdleMilliseconds() {
     # すでに表示されている会話も、サイドバーで題名が1つに決まらないとき（複数、または読めない）は、
     # 前にこの会話へ送った relay-id（verify）があることを確かめる（同じ題名の別の会話に送らない）。
     if ($req.action -eq 'send' -and $title -and $req.verify -and -not $script:mustVerify -and $matched.Count -eq 1) {
-        $sameTitle = @(Find-Entries)
+        $sameTitle = Find-Entries
         if ($sameTitle.Count -ne 1) {
             $tp = Get-Pattern $matched[0][0] ([System.Windows.Automation.TextPattern]::Pattern)
             if (-not ($tp -and $tp.DocumentRange.GetText(-1).Contains("relay-id: $($req.verify)"))) {
