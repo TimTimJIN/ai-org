@@ -216,6 +216,47 @@ class AppAdapterTests(unittest.TestCase):
         with self.assertRaisesRegex(RelayStopped, "一時停止"):
             adapter.send("relay-id: z-1\nx\n\nrelay-id: z-1", "implementer", should_stop=stop)
 
+    def test_creates_a_chat_and_learns_its_title(self):
+        # 会話名なし（create）：最初の送信で新しいチャットを作り、題名が付くまでは relay-id で探し、付いたら覚える。
+        clock, requests = Clock(), []
+        names = iter(["ChatGPT", "ChatGPT", "計画の相談 - Claude"] + ["計画の相談 - Claude"] * 10)
+        sent = []
+
+        def call(request):
+            requests.append(dict(request))
+            if request["action"] == "send":
+                sent.append(request["nonce"])
+                return {"ok": True, "conversation": "新しいチャット"}
+            nonce = sent[-1]
+            return {"ok": True, "conversation": next(names), "text": f"relay-id: {nonce}\n答え\nRELAY: PLANNED {nonce}"}
+
+        def sleep(seconds):
+            clock.value += seconds
+        adapter = AppAdapter("Claude（チャット）", None, poll=5, stable=10, call=call, sleep=sleep, clock=clock,
+                             kind="chat", switch=True, create=True)
+        self.assertEqual(adapter.check(), {"ok": True})  # まだ会話がないので画面は読まない
+        self.assertEqual(requests, [])
+        adapter.send("relay-id: m-1\n計画して\n\nrelay-id: m-1", "planner")
+        self.assertTrue(requests[0]["create"])
+        self.assertEqual(requests[0]["title"], "")
+        self.assertEqual(requests[1]["locate"], "m-1")          # 題名が付くまでは relay-id で探す
+        self.assertEqual(adapter.title, "計画の相談")             # 「 - Claude」を除いて覚える
+        adapter.send("relay-id: m-2\n相談\n\nrelay-id: m-2", "consultant")
+        second = [r for r in requests if r["action"] == "send"][1]
+        self.assertFalse(second["create"])                       # 2回目は作らず、覚えた題名の会話へ送る
+        self.assertEqual(second["title"], "計画の相談")
+
+    def test_create_requires_switching(self):
+        from types import SimpleNamespace
+        from relay import build_adapters
+        args = SimpleNamespace(mode="app", turn_minutes=1, no_switch=False, no_chats=False, claude_code_title="a",
+                               codex_title="b", claude_chat_title=None, chatgpt_title=None)
+        self.assertEqual(set(build_adapters(args, None, None)), {"claude-code", "codex", "claude-chat", "chatgpt"})
+        args.no_switch = True                                    # 切り替えを許さないなら、作れないので使わない
+        self.assertEqual(set(build_adapters(args, None, None)), {"claude-code", "codex"})
+        args.no_switch, args.no_chats = False, True
+        self.assertEqual(set(build_adapters(args, None, None)), {"claude-code", "codex"})
+
 
 class CliAdapterTests(unittest.TestCase):
     def setUp(self):

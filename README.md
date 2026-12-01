@@ -10,7 +10,7 @@ Claude・Codex・ChatGPT などのAIが、役割を分けて同じ仕事を進�
 | `hub/` | 中核のコード（案件、編集権、停止・再開、レビュー、受信箱、案件画面）と自動テスト。旧 ChatRelay の試作（`app.py`、`core.py`、`native.py`、`uia.ps1`）も当面ここに置く |
 | `hub/ai_org.py`、`hub/session.py` | 作業コマンド（中核）：start／status／pause-ack／finish／guard |
 | `extensions/dev/` | 開発向けの拡張：git フック、Claude Code の編集前フック、検証コマンドとの連携 |
-| `extensions/relay/` | 対話中継の拡張：Claude と Codex に実装とレビューを自動で交互に依頼する（アプリの画面か CLI。人が止められる） |
+| `extensions/relay/` | 対話中継の拡張：Claude・Claude Code・ChatGPT・Codex の間で、計画・実装・レビュー・相談を自動で回す（次の行き先は ai-org が決める。人が止められる） |
 | `legacy/forward.py` | 旧来の配置から使う版へ中継するスクリプト（下記） |
 | `docs/` | 利用ガイド（`WORKSPACE_HUB.md`）、引き継ぎ形式、移行記録など |
 
@@ -109,7 +109,14 @@ Claude と Codex に、実装とレビューを自動で交互に依頼する。
 - 1ラウンドのレビューの往復の上限（`--max-reviews`、既定4）・全体の時間の上限（`--max-minutes`、既定180分）・1通の返答を待つ上限（`--turn-minutes`、既定60分）
 - AI の「進められない」（`RELAY: BLOCKED`）、終わりの印のない返答、想定外の印
 
-1ラウンドの流れ（担当は案件の担当予定 ROLES.json に従う。承認まで指摘がなければ、送るのは実装担当とレビュー担当に1通ずつの2通）：
+行き先は4つ：Claude（チャット）、Claude Code、ChatGPT（チャット）、Codex。次の行き先は、規則（`extensions/relay/router.py`）が決め、毎回「次は○○で△△：理由」と表示して記録に残す。
+
+- 計画：実装担当と別の会社のチャットに先に頼む（Claude Code が実装なら ChatGPT、Codex が実装なら Claude）。別の視点を入れるため。チャットがなければ同じ会社のチャット、どちらもなければ計画を省く（`--no-plan` でも省く）。
+- 実装・コードレビュー：担当予定どおり（下の流れ）。
+- AI の提案：実装・レビューの AI は、返答の最後を `RELAY: CONSULT`（チャットの AI に相談したい。本文が相談の文）や `RELAY: REPLAN`（計画をやり直したい）にできる。規則は上限（相談2回・計画2回／ラウンド）と行き先の有無を見て、通すか断るかを決める。断ったときは理由を添えて同じ AI に戻す。相談の答えは、相談した AI に戻る。
+- チャットの AI はファイルを触れない前提で、案件の目的と依頼の文だけを渡す。編集権は取らない。
+
+1ラウンドの流れ（担当は案件の担当予定 ROLES.json に従う。計画のあと、承認まで指摘がなければ、送るのは実装担当とレビュー担当に1通ずつ）：
 
 1. 実装担当：`ai_org.py start` で編集権を取り、実装・検証・コミット（push はしない）、STATUS を「レビュー待ち」に更新、`finish`（`--turn-done` なし）で編集権を返す → `RELAY: READY_FOR_REVIEW`
 2. レビュー担当：読み取りだけで `git diff <開始時のコミット>..HEAD` を確かめる → `RELAY: APPROVED` か `RELAY: CHANGES_REQUESTED`
@@ -122,15 +129,18 @@ Claude と Codex に、実装とレビューを自動で交互に依頼する。
 
 ```
 python <使う版>/extensions/relay/relay.py run --case <案件ID> --project <作業フォルダー> --task "<依頼>" ^
-  --claude-title "<Claude の会話名>" --codex-title "<Codex の会話名>" [--rounds 2]
+  --claude-code-title "<Claude Code の会話名>" --codex-title "<Codex の会話名>" [--rounds 2]
+  （チャットの会話名 --claude-chat-title・--chatgpt-title は省略でき、省略すると使うときに中継が新しいチャットを作る。--no-chats で使わない）
 python <使う版>/extensions/relay/relay.py probe --side claude   （表示中の会話名と入力欄を見るだけ。送らない）
 ```
 
 つなぎ方（`--mode`）：
 
-- `app`（既定）：Claude デスクトップアプリ（Claude Code の会話）と Codex アプリ（OpenAI.Codex の `ChatGPT.exe`）の画面に、Windows の UI Automation で書き込み、返答を読む。会話はアプリの履歴に残る。
-  - 送るのは、`--claude-title`・`--codex-title` で決めた会話が表示されているときだけ。違う会話、入力欄が1つに決まらない、入力欄に書きかけの文がある、貼り付けた文を確かめられない、のどれでも送らずに止まる（書きかけの文は消さない）。
-  - 送るときは、アプリの窓を一瞬前面にしてクリップボード経由で貼り付け、Enter を押し、元の窓とクリップボードを戻す。中継の間はその窓で別の会話に切り替えない（切り替えると止まる）。
+- `app`（既定）：Claude デスクトップアプリ（チャットと Claude Code）と ChatGPT アプリ（OpenAI.Codex の `ChatGPT.exe`。チャットと Codex）の画面に、Windows の UI Automation で書き込み、返答を読む。会話はアプリの履歴に残る。
+  - 送るのは、決めた会話（`--claude-code-title`・`--codex-title` など）にだけ。表示されていなければ、中継がアプリのモード（Claude／Code、ChatGPT／Codex）を合わせ、折りたたまれた入れ子のセッションも開いて、サイドバーで同じ題名の項目を1つだけ見つけたときに限って開く（`--no-switch` で開かない）。閉じた会話を開き直す準備はいらない。
+  - チャットの会話名を省略すると、中継が「新しいチャット」（Claude アプリは「新規作成」）で会話を作る。題名はアプリが返答の後に付けるので、それまでは送った文の relay-id で会話を見分け、返答が終わったら題名を覚える。
+  - 決めた会話が1つに決まらない（同じ題名が2つある）、入力欄が1つに決まらない、入力欄に書きかけの文がある、貼り付けた文を確かめられない、のどれでも送らずに止まる（書きかけの文は消さない）。
+  - 送るときは、アプリの窓を一瞬前面にしてクリップボード経由で貼り付け、Enter を押し、元の窓とクリップボードを戻す。会話を開き直すときは、アプリの表示（モード・開いている会話）が変わったまま残る。中継の間は、そのアプリを操作しない。
   - アプリの画面の作りが変わると読めなくなる。そのときは止まるので、`probe` で確かめる。
   - 中継を動かしている会話（例：この Claude Code の会話）を相手に指定しない。
   - Claude の分割表示（split view）は使えない。分割すると2つの会話が1つの画面（題名はフォーカスのある方）にまとまり、入力欄がどちらの会話のものか決められないので、中継は送らずに止まる。相手の会話は別の窓（ポップアウト）で開く。

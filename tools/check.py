@@ -7,7 +7,7 @@ ROOT = Path(__file__).resolve().parent.parent
 SUITES = [
     ("hub", ["-m", "unittest", "discover", "-p", "test_*.py"]),
     ("extensions/dev", ["-m", "unittest", "test_dev"]),
-    ("extensions/relay", ["-m", "unittest", "test_relay"]),
+    ("extensions/relay", ["-m", "unittest", "test_relay", "test_router"]),
 ]
 
 failed = []
