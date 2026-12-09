@@ -238,7 +238,7 @@ class AppAdapter:
         # app：claude（Claude アプリ）か codex（ChatGPT アプリ）。kind：chat か code（Claude アプリのモード切り替えに使う）。
         self.app, self.kind, self.switch = app or slug(side), kind, switch
         self.poll, self.stable, self.idle_timeout = poll, stable, idle_timeout
-        # 隠れた窓の画面更新は、前面にせず一時表示して促す。
+        # コードは非アクティブ表示、チャットは15秒以上空けてアイドル時に窓を借りる。
         self.refresh_after = refresh_after
         self.call, self.sleep, self.clock = call or self.powershell, sleep, clock
         self.records_factory, self.records_timeout = records_factory, records_timeout
@@ -339,6 +339,7 @@ class AppAdapter:
         if self.created:
             self.locate = nonce  # 作った会話は、題名で見つからなくても、この relay-id で探せる
         last, since, refreshed, gap = None, self.clock(), self.clock(), self.refresh_after
+        foreground_at = self.clock()
         activity = self.clock()
         while True:
             self.sleep(self.poll)
@@ -364,11 +365,16 @@ class AppAdapter:
                 and self.clock() - refreshed >= gap
             if stale:
                 # 非アクティブ表示も画面を覆うため、頻度は抑える。
-                # チャットの返答は短いので、一定の間隔で表示し直す（前面にはしない）。コードの行き先は記録で受け取るので、
+                # コードの行き先は記録で受け取るので、
                 # 記録が見つからないときだけ画面に頼り、間隔を倍々に空ける。
                 refreshed, gap = self.clock(), (gap if self.kind == "chat" else min(gap * 2, 300))
+            foreground = self.kind == "chat" and (last is None or not find_marker(last, nonce)) \
+                and self.clock() - foreground_at >= 15
+            if foreground:
+                foreground_at = self.clock()  # BUSY・操作中で見送った場合も、すぐには借り直さない。
             try:
-                screen = self.request("read", should_stop=should_stop, refresh=stale, wait_busy=False)
+                screen = self.request("read", should_stop=should_stop, refresh=stale and self.kind != "chat",
+                                      foreground=foreground, wait_busy=False)
             except UserBusy:
                 # ロック中も外側へ戻り、記録と停止要求を確認する。
                 if self.clock() - activity >= self.idle_timeout:

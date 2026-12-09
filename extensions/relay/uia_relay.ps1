@@ -91,8 +91,10 @@ public static uint LastInputTick() {
         return $false
     }
     $script:borrowed = [IntPtr]::Zero
-    function Enter-Foreground([IntPtr]$h) {
-        Wait-Idle
+    function Enter-Foreground([IntPtr]$h, [switch]$Immediate) {
+        if ($Immediate) {
+            if ([AiOrg.Win]::IdleMilliseconds() -lt 2000) { throw 'BUSY: 利用者が操作中のため画面の更新を見送ります。' }
+        } else { Wait-Idle }
         $script:borrowed = [AiOrg.Win]::GetForegroundWindow()
         Write-Trace "Enter-Foreground target=$h previous=$($script:borrowed)"
         # 画面のロック中などは前面にできない。まだ送っていないので、待ってやり直してもらう。
@@ -441,19 +443,66 @@ public static uint LastInputTick() {
         if ($list.Count -eq 0 -and $singleNow) { $list = @(Get-Inputs $window) }
         return , $list
     }
+    function Wait-StableInput {
+        # ページ再表示直後の入力欄・下書き復元を待つ。書き込み前だけ取り直す（再送はしない）。
+        $previous = $null; $previousText = $null; $stable = 0
+        for ($attempt = 0; $attempt -lt 120; $attempt++) {
+            $candidates = Find-Input
+            if ($candidates.Count -eq 1) {
+                $candidate = $candidates[0]
+                $value = Get-Pattern $candidate ([System.Windows.Automation.ValuePattern]::Pattern)
+                if ($value) {
+                    $text = ([string]$value.Current.Value).Trim()
+                    if ($text -and $text -cne $candidate.Current.Name.Trim()) {
+                        throw '入力欄に書きかけの文が復元されました。上書きせず、送っていません。'
+                    }
+                    if ($null -ne $previous -and [System.Windows.Automation.Automation]::Compare($previous, $candidate) -and $text -ceq $previousText) {
+                        $stable++
+                    } else { $stable = 0 }
+                    if ($stable -ge 1) { return , @($candidate, $value) }
+                    $previous = $candidate; $previousText = $text
+                } else { $previous = $null; $stable = 0 }
+            } else { $previous = $null; $stable = 0 }
+            Start-Sleep -Milliseconds 100
+        }
+        throw '入力欄が安定しません。書き込まずに止まりました。読み込みと下書きを確認して再開してください。'
+    }
+    function Read-ReplyText([bool]$foreground) {
+        if ($foreground -and $req.kind -eq 'chat' -and [AiOrg.Win]::IdleMilliseconds() -ge 2000) {
+            try {
+                Enter-Foreground $hwnd -Immediate
+                $script:found = Find-Found
+                $current = Find-Matched
+                if ($current.Count -ne 1 -or -not [System.Windows.Automation.Automation]::Compare($current[0][0], $doc)) {
+                    throw '画面更新中に会話が変わりました。決めた会話を表示して再開してください。'
+                }
+                $fresh = Get-Pattern $current[0][0] ([System.Windows.Automation.TextPattern]::Pattern)
+                if (-not $fresh) { throw '更新後の会話の文字を読めません。' }
+                # 前面にある間に読む。失敗時も必ず元の窓に戻す。
+                return $fresh.DocumentRange.GetText(-1)
+            } finally { Exit-Foreground }
+        }
+        return $textPattern.DocumentRange.GetText(-1)
+    }
     $inputs = Find-Input
     if ($inputs.Count -eq 0) {
         Show-WithoutActivation $hwnd
         $inputs = Find-Input
     }
-    if ($inputs.Count -ne 1) { throw "入力欄が1つに決まりません（$($inputs.Count) 個）。" }
-    $box = $inputs[0]
-    $boxValue = Get-Pattern $box ([System.Windows.Automation.ValuePattern]::Pattern)
+    if ($req.action -eq 'send') {
+        $ready = Wait-StableInput
+        $box = $ready[0]; $boxValue = $ready[1]
+    } else {
+        if ($inputs.Count -ne 1) { throw "入力欄が1つに決まりません（$($inputs.Count) 個）。" }
+        $box = $inputs[0]
+        $boxValue = Get-Pattern $box ([System.Windows.Automation.ValuePattern]::Pattern)
+    }
 
     if ($req.action -eq 'read' -and $req.refresh) { Show-WithoutActivation $hwnd }
     if ($req.action -eq 'read') {
+        $replyText = Read-ReplyText ([bool]$req.foreground)
         Restore-UserWindow
-        Out-Result @{ ok = $true; conversation = $doc.Current.Name; text = $textPattern.DocumentRange.GetText(-1); draft = $boxValue.Current.Value; restore_failed = $script:restoreFailed }
+        Out-Result @{ ok = $true; conversation = $doc.Current.Name; text = $replyText; draft = $boxValue.Current.Value; restore_failed = $script:restoreFailed }
         exit 0
     }
     if ($req.action -ne 'send') { throw "未対応の操作です：$($req.action)" }

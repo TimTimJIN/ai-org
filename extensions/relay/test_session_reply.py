@@ -179,6 +179,22 @@ class SessionReplyTests(unittest.TestCase):
 
 
 class AppRecordsTests(unittest.TestCase):
+    def test_chat_foreground_refresh_is_spaced_and_code_never_borrows(self):
+        for kind in ("chat", "code"):
+            with self.subTest(kind=kind):
+                adapter = self.adapter(None, kind=kind, screen_text="running", idle_timeout=50)
+                original = adapter.call
+                foreground_at = []
+                def call(request):
+                    if request.get("foreground"):
+                        foreground_at.append(self.elapsed)
+                    return original(request)
+                adapter.call = call
+                with self.assertRaises(RelayStopped):
+                    adapter.send(PROMPT, "planner")
+                self.assertEqual(foreground_at, [16, 32, 48] if kind == "chat" else [])
+                self.assertEqual(sum(r["action"] == "send" for r in self.calls), 1)
+
     def adapter(self, reader, screen_text=REPLY, **options):
         self.elapsed, self.calls = 0, []
 
@@ -415,6 +431,91 @@ class AppRecordsTests(unittest.TestCase):
 
 
 class PowerShellContractTests(unittest.TestCase):
+    @unittest.skipUnless(shutil.which("powershell.exe"), "Windows PowerShell is required")
+    def test_refresh_and_input_settling_with_fake_objects(self):
+        # この2関数だけを抽出して実行。本体スクリプト・実機・Win32には触れない。
+        source = Path(__file__).with_name("uia_relay.ps1").read_text(encoding="utf-8-sig")
+        helpers = source[source.index("    function Wait-StableInput"):source.index("    $inputs = Find-Input\n", source.index("    function Wait-StableInput"))]
+        harness = r'''
+Add-Type -TypeDefinition @'
+namespace AiOrg { public static class Win {
+    public static uint Idle=3000;
+    public static uint IdleMilliseconds() { return Idle; }
+}}
+namespace System.Windows.Automation {
+    public static class Automation { public static bool Compare(object a,object b) { return object.ReferenceEquals(a,b); } }
+    public static class ValuePattern { public static string Pattern="value"; }
+    public static class TextPattern { public static string Pattern="text"; }
+}
+'@
+function Start-Sleep { param($Milliseconds) $script:sleeps++ }
+function Find-Input {
+    if ($mode -eq 'restore' -and $script:sleeps -ge 1) { $new.Value.Current.Value='user draft' }
+    $box = if ($mode -eq 'unstable' -and $script:sleeps % 2 -eq 0) {$old}
+           elseif ($script:sleeps -lt 1) {$old} else {$new}
+    return , @($box)
+}
+function Get-Pattern($element,$pattern) {
+    if ($pattern -eq 'value') { return $element.Value }
+    return $freshPattern
+}
+foreach ($mode in @('replace','restore','unstable')) {
+    $old=[pscustomobject]@{Current=[pscustomobject]@{Name='prompt'}; Value=[pscustomobject]@{Current=[pscustomobject]@{Value=''}}}
+    $new=[pscustomobject]@{Current=[pscustomobject]@{Name='prompt'}; Value=[pscustomobject]@{Current=[pscustomobject]@{Value=''}}}
+    $script:sleeps=0; $stopped=$false
+    try { $ready=Wait-StableInput } catch {
+        if ($_.Exception.Message -notmatch '書きかけ|安定しません') {throw}
+        $stopped=$true
+    }
+    if ($mode -eq 'replace') {
+        if ($stopped -or -not [object]::ReferenceEquals($ready[0],$new) -or $script:sleeps -lt 2) {throw 'did not wait for replacement to settle'}
+    } elseif (-not $stopped) {throw "unsafe input accepted: $mode"}
+}
+$doc=New-Object PSObject
+$req=[pscustomobject]@{kind='chat'}
+$hwnd=[IntPtr]1
+$range=New-Object PSObject
+$range | Add-Member ScriptMethod GetText {param($length) return 'old'}
+$textPattern=[pscustomobject]@{DocumentRange=$range}
+$freshRange=New-Object PSObject
+$freshRange | Add-Member ScriptMethod GetText {
+    param($length)
+    if ($script:front -ne 1) {throw 'read after restoring window'}
+    if ($mode -eq 'read-error') {throw 'expected read error'}
+    return 'fresh'
+}
+$freshPattern=[pscustomobject]@{DocumentRange=$freshRange}
+function Find-Found { }
+function Find-Matched {
+    $target=if ($mode -eq 'wrong') {New-Object PSObject} else {$doc}
+    return , @(, @($target,'window'))
+}
+function Enter-Foreground {param($h,[switch]$Immediate) if (-not $Immediate) {throw 'must not wait'}; $script:front=1; $script:enters++}
+function Exit-Foreground {$script:front=0; $script:exits++}
+foreach ($mode in @('idle','busy','code','wrong','read-error')) {
+    $script:enters=0; $script:exits=0; $script:front=0
+    [AiOrg.Win]::Idle=if ($mode -eq 'busy') {0} else {3000}
+    $req.kind=if ($mode -eq 'code') {'code'} else {'chat'}
+    $stopped=$false
+    try {$text=Read-ReplyText $true} catch {
+        if ($_.Exception.Message -notmatch '会話が変わり|expected read error') {throw}
+        $stopped=$true
+    }
+    $borrow=@('idle','wrong','read-error') -contains $mode
+    $want=if ($borrow) {1} else {0}
+    if ($script:enters -ne $want -or $script:exits -ne $want -or $script:front -ne 0) {throw "borrow/restore mismatch: $mode"}
+    if ($stopped -ne (@('wrong','read-error') -contains $mode)) {throw "unexpected read result: $mode"}
+    if (-not $stopped -and $text -cne $(if ($borrow) {'fresh'} else {'old'})) {throw "wrong text: $mode"}
+}
+'''
+        with TemporaryDirectory() as temp:
+            path = Path(temp) / "settle-refresh-test.ps1"
+            path.write_text("$ErrorActionPreference='Stop'\n" + helpers + harness, encoding="utf-8-sig")
+            result = subprocess.run(["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(path)],
+                                    capture_output=True, encoding="mbcs", errors="replace", timeout=20,
+                                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        self.assertEqual(result.returncode, 0, result.stderr)
+
     @unittest.skipUnless(shutil.which("powershell.exe"), "Windows PowerShell is required")
     def test_single_write_with_user_input_and_delayed_readback(self):
         # 本体の送信ブロックを偽オブジェクトで実行。Win32・実機アプリは使わない。
