@@ -419,7 +419,7 @@ class PowerShellContractTests(unittest.TestCase):
     def test_single_write_with_user_input_and_delayed_readback(self):
         # 本体の送信ブロックを偽オブジェクトで実行。Win32・実機アプリは使わない。
         source = Path(__file__).with_name("uia_relay.ps1").read_text(encoding="utf-8-sig")
-        block = source[source.index("    function Confirm-NoUserInput"):source.index("    Restore-UserWindow\n    Out-Result @{ ok = $true; conversation = $doc.Current.Name; restore_failed")]
+        block = source[source.index("    # 一度だけ書き込む。"):source.index("    Restore-UserWindow\n    Out-Result @{ ok = $true; conversation = $doc.Current.Name; restore_failed")]
         harness = r'''
 Add-Type -TypeDefinition @'
 namespace AiOrg { public static class Win {
@@ -436,7 +436,7 @@ function Find-SendButton { return , @($button, $button) }
 $req = [pscustomobject]@{text='relay-id: test'; nonce='test'}
 $nonce = 'test'
 $script:sendInputTick = 10
-foreach ($mode in @('normal','manual-send','edit','empty','before-write')) {
+foreach ($mode in @('normal','mouse-move','manual-send','edit','empty','before-write')) {
     [AiOrg.Win]::Tick = 10
     $script:writes = 0; $script:invokes = 0
     $boxValue = [pscustomobject]@{Current=[pscustomobject]@{Value=''}}
@@ -447,6 +447,7 @@ foreach ($mode in @('normal','manual-send','edit','empty','before-write')) {
         if ($mode -eq 'manual-send') { $this.Current.Value=''; [AiOrg.Win]::Tick=11 }
         if ($mode -eq 'edit') { $this.Current.Value+='x'; [AiOrg.Win]::Tick=11 }
         if ($mode -eq 'empty') { $this.Current.Value='' }
+        if ($mode -eq 'mouse-move') { [AiOrg.Win]::Tick=11 }
     }
     $button = New-Object PSObject
     $button | Add-Member ScriptMethod Invoke {
@@ -455,12 +456,14 @@ foreach ($mode in @('normal','manual-send','edit','empty','before-write')) {
     if ($mode -eq 'before-write') { [AiOrg.Win]::Tick=11 }
     $stopped = $false
     try { & ([scriptblock]::Create($block)) } catch {
-        if ($_.Exception.Message -notmatch '利用者の入力|SetValue の結果') { throw }
+        if ($_.Exception.Message -notmatch 'BUSY:|利用者の入力|SetValue の結果') { throw }
         $stopped = $true
     }
     $wantWrites = if ($mode -eq 'before-write') {0} else {1}
-    $wantInvokes = if ($mode -eq 'normal') {1} else {0}
-    if ($script:writes -ne $wantWrites -or $script:invokes -ne $wantInvokes -or $stopped -ne ($mode -ne 'normal')) {
+    # マウスの移動など、入力欄に影響しない入力では止めずに1回だけ送る。
+    $sends = @('normal','mouse-move') -contains $mode
+    $wantInvokes = if ($sends) {1} else {0}
+    if ($script:writes -ne $wantWrites -or $script:invokes -ne $wantInvokes -or $stopped -ne (-not $sends)) {
         throw "Unexpected $mode writes=$script:writes invokes=$script:invokes stopped=$stopped"
     }
 }
@@ -468,8 +471,9 @@ foreach ($mode in @('normal','manual-send','edit','empty','before-write')) {
         with TemporaryDirectory() as temp:
             path = Path(temp) / "single-write-test.ps1"
             path.write_text("$ErrorActionPreference='Stop'\n$block = @'\n" + block + "\n'@\n" + harness, encoding="utf-8-sig")
-            result = subprocess.run(["powershell.exe", "-NoProfile", "-File", str(path)], capture_output=True,
-                                    text=True, timeout=20, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+            result = subprocess.run(["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(path)],
+                                    capture_output=True, encoding="mbcs", errors="replace", timeout=20,
+                                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_no_focus_keys_or_clipboard_fallback(self):
@@ -503,6 +507,10 @@ foreach ($mode in @('normal','manual-send','edit','empty','before-write')) {
         narrow = source[source.index("if ($list.Count -gt 1"):]
         self.assertTrue(narrow.startswith("if ($list.Count -gt 1 -and $req.verify)"))
         self.assertIn('Contains("relay-id: $($req.verify)")', source)
+        # 会話を開き直す分岐（読むときも通る）は、モードの切り替え・サイドバーの Invoke の前に、利用者が触っていないのを待つ。
+        reopen = source[source.index("} elseif ($matched.Count -eq 0 -and $req.switch -and $title) {"):]
+        self.assertLess(reopen.index("Wait-Idle"), reopen.index("Set-Mode"))
+        self.assertLess(reopen.index("Wait-Idle"), reopen.index("Invoke-Element"))
         # すでに表示されている会話も、題名が1つに決まらなければ relay-id で確かめる（止まった後の再実行で別の会話に送らない）。
         displayed = source[source.index("$sameTitle = Find-Entries"):]
         self.assertLess(displayed.index("if ($sameTitle.Count -ne 1)"), displayed.index("送っていません"))

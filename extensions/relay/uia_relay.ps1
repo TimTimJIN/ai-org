@@ -180,6 +180,18 @@ public static uint LastInputTick() {
         if ($found.Count -gt 0) { break }
         Start-Sleep -Seconds 2
     }
+    if ($found.Count -eq 0 -and ($req.action -eq 'send' -or $req.switch)) {
+        # アプリを起動してから一度も前面にしていない窓は、読み上げ用の木が作られない（Electron の作り）。
+        # 利用者が触っていないときだけ窓を借りて木を作らせ、すぐ戻す。
+        Enter-Foreground ([IntPtr]$windows[0].Current.NativeWindowHandle)
+        try {
+            foreach ($attempt in 1..5) {
+                Start-Sleep -Seconds 1
+                foreach ($w in $windows) { foreach ($d in (Get-Docs $w)) { $found += , @($d, $w) } }
+                if ($found.Count -gt 0) { break }
+            }
+        } finally { Exit-Foreground }
+    }
     $names = @($found | ForEach-Object { $_[0].Current.Name })
     if ($req.action -eq 'probe') {
         Out-Result @{ ok = $true; conversations = $names; inputs = @($found | ForEach-Object { @(Get-Inputs $_[0]).Count }) }
@@ -327,6 +339,7 @@ public static uint LastInputTick() {
     }
     $script:mustVerify = $false
     $matched = Find-Matched
+    Write-Trace "matched=$($matched.Count) title=[$title] create=$($req.create) locate=[$locate]"
     if ($req.action -eq 'send' -and $req.create -and -not $title) {
         # 新しい会話を作って送る（計画・相談用のチャット）。題名はアプリが返答の後に付けるので、送った文の relay-id で見分ける。
         $main = $null
@@ -366,6 +379,10 @@ public static uint LastInputTick() {
         # 決めた会話が表示されていない：サイドバーで同じ題名の項目を1つだけ見つけたときに限って切り替える。
         # 見つからなければ、アプリのモードを合わせ、折りたたまれた入れ子の会話（中継が作ったセッションなど）を開いて探し直す。
         # 先にモードを合わせる（チャットとコードで同じ題名があっても、行き先の種類の側だけを探す）。
+        # 会話を開き直す操作（モードの切り替え・サイドバーの Invoke）は、アプリが窓を前面に出すことがあるので、
+        # 読むとき（返答待ち）も、利用者が触っていないときに限って行う。
+        Wait-Idle
+        if ($script:userWindow -eq [IntPtr]::Zero) { $script:userWindow = [AiOrg.Win]::GetForegroundWindow() }
         Set-Mode
         $entries = Find-Entries
         if ($entries.Count -eq 0) {
@@ -491,21 +508,27 @@ public static uint LastInputTick() {
     $draft = ([string]$boxValue.Current.Value).Trim()
     if ($draft -and $draft -cne $box.Current.Name.Trim()) { throw '入力欄に書きかけの文があります。中継は消しません。' }
     # 一度だけ書き込む。空への変化は、手動送信の可能性があるため再試行しない。
-    function Confirm-NoUserInput {
-        if ([AiOrg.Win]::LastInputTick() -ne $script:sendInputTick) {
-            throw '利用者の入力を検知しました。手動送信された可能性もあるため、中継からは送信・再送しません。入力欄と会話を確認してください。'
-        }
-    }
     function Test-Written {
         return (([string]$boxValue.Current.Value).Replace("`r`n", "`n").TrimEnd() -ceq ([string]$req.text).Replace("`r`n", "`n").TrimEnd())
     }
-    Confirm-NoUserInput
+    # 利用者の入力（マウスの移動を含む）があっても、それだけでは止めない。入力欄がまだ「書き込んだ文そのもの」なら、
+    # 入力はこの入力欄に影響していない（打鍵なら文が変わり、Enter や送信ボタンなら空になる）。
+    # 書き込んだ文と違う・空になったときだけ、手動の送信や編集の可能性があるので、送信も再送もせずに止まる。
+    function Confirm-NoUserInput {
+        if ([AiOrg.Win]::LastInputTick() -eq $script:sendInputTick) { return }
+        if (Test-Written) { return }
+        throw '利用者の入力の後、入力欄の文が書き込んだ文と違います（手動の送信や編集の可能性）。中継からは送信・再送しません。入力欄と会話を確認してください。'
+    }
+    # 書き込む前に利用者が触ったなら、まだ何も書いていないので、待ってやり直す。
+    if ([AiOrg.Win]::LastInputTick() -ne $script:sendInputTick) { throw 'BUSY: 利用者が PC を操作中なので、書き込みを待っています。' }
     $boxValue.SetValue([string]$req.text)
     $written = $false
     for ($i = 0; $i -lt 75; $i++) {
         Start-Sleep -Milliseconds 200
-        Confirm-NoUserInput
         if (Test-Written) { $written = $true; break }
+        if ([AiOrg.Win]::LastInputTick() -ne $script:sendInputTick -and -not ([string]$boxValue.Current.Value).Trim()) {
+            throw '書き込みの途中で利用者の入力があり、入力欄が空です（手動の送信の可能性）。中継からは送信・再送しません。入力欄と会話を確認してください。'
+        }
     }
     if (-not $written) { throw 'SetValue の結果が送る文と一致しません。送っていません（入力欄を確認してください）。' }
     $send = Find-SendButton
