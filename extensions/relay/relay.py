@@ -73,6 +73,14 @@ class UserBusy(Exception):
     """利用者が PC を操作中（か画面のロック中）で、窓を前面にする操作を待っている（まだ送っていない）。"""
 
 
+class InputNotReady(UserBusy):
+    """送信前で、入力を安全にやり直せる状態。"""
+
+    def __init__(self, message, pending=False):
+        super().__init__(message)
+        self.pending = pending
+
+
 def now():
     return datetime.now(timezone.utc).isoformat()
 
@@ -271,6 +279,8 @@ class AppAdapter:
             error = result.get("error", "不明なエラー")
             if result.get("restore_failed"):
                 error += "（また、利用者の窓を前面に戻せませんでした）"
+            if request["action"] == "send" and (result.get("retry_input") or result.get("input_pending")) and not result.get("restore_failed"):
+                raise InputNotReady(error, pending=bool(result.get("input_pending")))
             # 復元に失敗した窓をさらに操作しない。通常の BUSY だけを再試行する。
             if error.startswith("BUSY:") and not result.get("restore_failed"):
                 raise UserBusy(error[5:].strip())
@@ -291,14 +301,17 @@ class AppAdapter:
             except UserBusy as error:
                 if not wait_busy:
                     raise
+                if isinstance(error, InputNotReady) and error.pending:
+                    values["pending_only"] = True  # 手動送信の可能性がある間は書き直さず、会話への反映だけを待つ。
                 if waited == 0:
                     print(f"[ai-org relay] 待っています：{self.side}：{error}", file=sys.stderr, flush=True)
                 if waited >= self.idle_timeout:
                     raise RelayStopped(f"{self.side}：{error}（{self.idle_timeout // 60} 分待ちました）") from error
                 if should_stop:
                     should_stop(waiting=True)
-                self.sleep(5)
-                waited += 5
+                delay = 3 if isinstance(error, InputNotReady) else 5
+                self.sleep(delay)
+                waited += delay
 
     def learn_title(self, name):
         """中継が作った会話に、アプリが付けた題名を覚える（「題名 - Claude」の後ろは除く）。

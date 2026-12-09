@@ -179,6 +179,55 @@ class SessionReplyTests(unittest.TestCase):
 
 
 class AppRecordsTests(unittest.TestCase):
+    def test_safe_input_failure_retries_after_three_seconds_and_honors_stop(self):
+        from relay import InputNotReady
+        from unittest.mock import patch
+        from types import SimpleNamespace
+        for restore_failed in (False, True):
+            result = {"ok": False, "error": "RETRY_INPUT: empty", "retry_input": True,
+                      "restore_failed": restore_failed}
+            adapter = self.adapter(None)
+            with patch("relay.subprocess.run", return_value=SimpleNamespace(stdout=json.dumps(result), stderr="")):
+                with self.assertRaises(RelayStopped if restore_failed else InputNotReady):
+                    adapter.powershell({"action": "send"})
+        adapter = self.adapter(None)
+        original = adapter.call
+        failures = [2]
+        def call(request):
+            if request["action"] == "send" and failures[0]:
+                failures[0] -= 1
+                raise InputNotReady("empty")
+            return original(request)
+        adapter.call = call
+        delays = []
+        def sleep(seconds):
+            delays.append(seconds)
+            self.elapsed += seconds
+        adapter.sleep = sleep
+        self.assertEqual(adapter.send(PROMPT, "reviewer"), REPLY)
+        self.assertEqual(delays[:2], [3, 3])
+        self.assertEqual(sum(r["action"] == "send" for r in self.calls), 1)
+        failures[0] = 1
+        def stop(**kwargs):
+            raise RelayStopped("user stop")
+        with self.assertRaisesRegex(RelayStopped, "user stop"):
+            adapter.send(PROMPT, "reviewer", should_stop=stop)
+        # 手動送信の可能性がある応答では、以後は書き込みを禁じた確認だけを3秒ごとに行う。
+        adapter = self.adapter(None)
+        requests = []
+        def pending(request):
+            requests.append(request)
+            if len(requests) == 1:
+                raise InputNotReady("possibly sent", pending=True)
+            if len(requests) == 2:
+                raise InputNotReady("draft still present")
+            return {"ok": True}
+        adapter.call = pending
+        adapter.request("send", text=PROMPT, nonce="n-1")
+        self.assertEqual(self.elapsed, 6)
+        self.assertFalse(requests[0].get("pending_only", False))
+        self.assertTrue(all(r.get("pending_only") for r in requests[1:]))
+
     def test_chat_foreground_refresh_is_spaced_and_code_never_borrows(self):
         for kind in ("chat", "code"):
             with self.subTest(kind=kind):

@@ -454,7 +454,7 @@ public static uint LastInputTick() {
                 if ($value) {
                     $text = ([string]$value.Current.Value).Trim()
                     if ($text -and $text -cne $candidate.Current.Name.Trim()) {
-                        throw '入力欄に書きかけの文が復元されました。上書きせず、送っていません。'
+                        throw 'RETRY_INPUT: 入力欄に書きかけの文があります。上書きせず待っています。'
                     }
                     if ($null -ne $previous -and [System.Windows.Automation.Automation]::Compare($previous, $candidate) -and $text -ceq $previousText) {
                         $stable++
@@ -465,7 +465,7 @@ public static uint LastInputTick() {
             } else { $previous = $null; $stable = 0 }
             Start-Sleep -Milliseconds 100
         }
-        throw '入力欄が安定しません。書き込まずに止まりました。読み込みと下書きを確認して再開してください。'
+        throw 'RETRY_INPUT: 入力欄がまだ安定しません。書き込まず待っています。'
     }
     function Read-ReplyText([bool]$foreground) {
         if ($foreground -and $req.kind -eq 'chat' -and [AiOrg.Win]::IdleMilliseconds() -ge 2000) {
@@ -499,6 +499,19 @@ public static uint LastInputTick() {
     }
 
     if ($req.action -eq 'read' -and $req.refresh) { Show-WithoutActivation $hwnd }
+    if ($req.action -eq 'send' -and $req.pending_only) {
+        # 手動送信された可能性がある依頼は再送せず、空欄と会話への反映を待つ。
+        $pendingDraft = ([string]$boxValue.Current.Value).Trim()
+        if ($pendingDraft -and $pendingDraft -cne $box.Current.Name.Trim()) {
+            throw 'PENDING_INPUT: 入力欄の文は上書きせず待っています。'
+        }
+        if (-not $textPattern.DocumentRange.GetText(-1).Contains("relay-id: $($req.nonce)")) {
+            throw 'PENDING_INPUT: 手動送信・編集の可能性があります。再送せず会話への反映を待っています。'
+        }
+        Restore-UserWindow
+        Out-Result @{ ok = $true; conversation = $doc.Current.Name; restore_failed = $script:restoreFailed }
+        exit 0
+    }
     if ($req.action -eq 'read') {
         $replyText = Read-ReplyText ([bool]$req.foreground)
         Restore-UserWindow
@@ -509,7 +522,7 @@ public static uint LastInputTick() {
 
     # 書きかけの文は消さない（空か、入力欄の案内文だけのときに送る）。
     $draft = ([string]$boxValue.Current.Value).Trim()
-    if ($draft -and $draft -ne $box.Current.Name.Trim()) { throw '入力欄に書きかけの文があります。消してから再開してください（中継は消しません）。' }
+    if ($draft -and $draft -ne $box.Current.Name.Trim()) { throw 'RETRY_INPUT: 入力欄に書きかけの文があります。上書きせず待っています。' }
     $nonce = [string]$req.nonce
     if (-not $nonce -or -not ([string]$req.text).Contains($nonce)) { throw '送る文に relay-id がありません。' }
 
@@ -555,7 +568,7 @@ public static uint LastInputTick() {
     }
     Confirm-Target
     $draft = ([string]$boxValue.Current.Value).Trim()
-    if ($draft -and $draft -cne $box.Current.Name.Trim()) { throw '入力欄に書きかけの文があります。中継は消しません。' }
+    if ($draft -and $draft -cne $box.Current.Name.Trim()) { throw 'RETRY_INPUT: 入力欄に書きかけの文があります。上書きせず待っています。' }
     # 一度だけ書き込む。空への変化は、手動送信の可能性があるため再試行しない。
     function Test-Written {
         return (([string]$boxValue.Current.Value).Replace("`r`n", "`n").TrimEnd() -ceq ([string]$req.text).Replace("`r`n", "`n").TrimEnd())
@@ -570,6 +583,7 @@ public static uint LastInputTick() {
     }
     # 書き込む前に利用者が触ったなら、まだ何も書いていないので、待ってやり直す。
     if ([AiOrg.Win]::LastInputTick() -ne $script:sendInputTick) { throw 'BUSY: 利用者が PC を操作中なので、書き込みを待っています。' }
+    $script:writeAttempted = $true
     $boxValue.SetValue([string]$req.text)
     $written = $false
     for ($i = 0; $i -lt 75; $i++) {
@@ -579,7 +593,15 @@ public static uint LastInputTick() {
             throw '書き込みの途中で利用者の入力があり、入力欄が空です（手動の送信の可能性）。中継からは送信・再送しません。入力欄と会話を確認してください。'
         }
     }
-    if (-not $written) { throw 'SetValue の結果が送る文と一致しません。送っていません（入力欄を確認してください）。' }
+    if (-not $written) {
+        # Invoke前・利用者の操作なし・空欄である場合だけ、外側で3秒後にやり直せる。
+        Confirm-Target
+        $remaining = ([string]$boxValue.Current.Value).Trim()
+        if ([AiOrg.Win]::LastInputTick() -eq $script:sendInputTick -and (-not $remaining -or $remaining -ceq $box.Current.Name.Trim())) {
+            throw 'RETRY_INPUT: SetValue の結果が空欄のままです。まだ送信していないため書き込みをやり直します。'
+        }
+        throw 'SetValue の結果が送る文と一致しません。送っていません（入力欄を確認してください）。'
+    }
     $send = Find-SendButton
     Confirm-Target
     $confirmedSend = Find-SendButton
@@ -589,6 +611,7 @@ public static uint LastInputTick() {
     }
     Confirm-NoUserInput
     # Invoke は1回だけ。タイムアウト・失敗でも再送しない。
+    $script:invokeAttempted = $true
     $send[1].Invoke()
     $sent = $false
     # 後ろにある窓は、入力欄が空になったことの反映も遅れる。15秒まで待つ（再送はしない）。
@@ -601,5 +624,12 @@ public static uint LastInputTick() {
     Out-Result @{ ok = $true; conversation = $doc.Current.Name; restore_failed = $script:restoreFailed }
 } catch {
     try { Restore-UserWindow } catch { }
-    Out-Result @{ ok = $false; error = $_.Exception.Message; restore_failed = $script:restoreFailed }
+    $retryInput = $_.Exception.Message.StartsWith('RETRY_INPUT:')
+    $pendingInput = $_.Exception.Message.StartsWith('PENDING_INPUT:') -or ($script:writeAttempted -and -not $script:invokeAttempted -and -not $retryInput)
+    $errorMessage = $_.Exception.Message
+    if ($pendingInput) {
+        Write-Trace "Pending input: $errorMessage"
+        $errorMessage = 'PENDING_INPUT: 入力の結果を確定できないため、再送せず会話への反映を待っています。'
+    }
+    Out-Result @{ ok = $false; error = $errorMessage; retry_input = $retryInput; input_pending = $pendingInput; restore_failed = $script:restoreFailed }
 }
