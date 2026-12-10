@@ -467,6 +467,14 @@ public static uint LastInputTick() {
         }
         throw 'RETRY_INPUT: 入力欄がまだ安定しません。書き込まず待っています。'
     }
+    function Move-ToLatestReply($document) {
+        $buttons = @((Find-All $document $CT::Button) | Where-Object { $_.Current.Name -ceq '一番下までスクロール' })
+        if ($buttons.Count -ne 1) { return }
+        # 前面を借りた後も操作が続いていないことを確かめる。送信や入力は行わない。
+        if ([AiOrg.Win]::IdleMilliseconds() -lt 2000) { return }
+        $invoke = Get-Pattern $buttons[0] ([System.Windows.Automation.InvokePattern]::Pattern)
+        if ($invoke) { $invoke.Invoke() }
+    }
     function Read-ReplyText([bool]$foreground) {
         if ($foreground -and $req.kind -eq 'chat' -and [AiOrg.Win]::IdleMilliseconds() -ge 2000) {
             try {
@@ -478,6 +486,15 @@ public static uint LastInputTick() {
                 }
                 $fresh = Get-Pattern $current[0][0] ([System.Windows.Automation.TextPattern]::Pattern)
                 if (-not $fresh) { throw '更新後の会話の文字を読めません。' }
+                # 調査専用ChatGPTの仮想化対策。今回の依頼が読めない場合だけ最新へ移る。
+                $visibleText = $fresh.DocumentRange.GetText(-1)
+                if ($req.completion_check -and $req.app -eq 'codex' -and $req.verify -and
+                    -not $visibleText.Contains("relay-id: $($req.verify)") -and
+                    -not $visibleText.Contains("RESEARCH_BEGIN $($req.verify)")) {
+                    Move-ToLatestReply $current[0][0]
+                    $fresh = Get-Pattern $current[0][0] ([System.Windows.Automation.TextPattern]::Pattern)
+                    if (-not $fresh) { throw '最新位置の会話の文字を読めません。' }
+                }
                 # 前面にある間に読む。失敗時も必ず元の窓に戻す。
                 return $fresh.DocumentRange.GetText(-1)
             } finally { Exit-Foreground }
@@ -512,10 +529,91 @@ public static uint LastInputTick() {
         Out-Result @{ ok = $true; conversation = $doc.Current.Name; restore_failed = $script:restoreFailed }
         exit 0
     }
+    function Read-CompletedChatGPTReply($document, $pattern, [string]$verify) {
+        if (-not $verify) { return $null }
+        $start = [System.Windows.Automation.Text.TextPatternRangeEndpoint]::Start
+        $end = [System.Windows.Automation.Text.TextPatternRangeEndpoint]::End
+        $footer = $null; $reply = $null
+        foreach ($element in @(Find-All $document $CT::Button)) {
+            # 実測した返答の操作欄。コードやユーザー文のコピー操作は名前が異なる。
+            if ($element.Current.Name -cne 'コピーする') { continue }
+            $range = $pattern.RangeFromChild($element)
+            $before = $pattern.DocumentRange.Clone()
+            $before.MoveEndpointByRange($end, $range, $start)
+            $text = $before.GetText(-1)
+            # 仮想化で依頼の先頭が読めない場合も、末尾IDとユーザー操作欄を照合。
+            $ids = [regex]::Matches($text, '(?m)^relay-id: ' + [regex]::Escape($verify) + '\r?$')
+            if ($ids.Count -lt 1 -or $ids.Count -gt 2) { continue }
+            $last = $ids[$ids.Count - 1]
+            $tail = $text.Substring($last.Index + $last.Length)
+            # 任意の前置きは捨てない。依頼末尾〜assistant見出しの実測したUIだけ許可。
+            $userFooter = '^\s*(?:展開\s*)?\uFFFC?\s*\d{1,2}:\d{2}\s*メッセージをコピーする\s*メッセージを編集\s*(?:作業時間: [0-9hms 分秒.]+\s*)?\uFFFC?\s*ChatGPT の発言:\s*(?<body>[\s\S]*)$'
+            $match = [regex]::Match($tail, $userFooter)
+            if (-not $match.Success) { continue }
+            $body = $match.Groups['body'].Value.Trim()
+            if (($body -split "`r?`n")[0].Trim() -cne "RESEARCH_BEGIN $verify") { continue }
+            # 終了印で切らず、実際の操作欄直前まで全て残す。後段の厳格な印照合を通す。
+            if ($null -eq $footer -or $range.CompareEndpoints($start, $footer, $start) -lt 0) {
+                $footer = $range; $reply = $body
+            }
+        }
+        return $reply
+    }
+    function Read-ClaudeChatReply($document, $pattern, [string]$verify) {
+        if (-not $verify) { return $null }
+        $begin = "RESEARCH_BEGIN $verify"
+        $reply = $null; $count = 0
+        foreach ($article in @(Find-All $document $CT::Group)) {
+            $children = @($article.FindAll([System.Windows.Automation.TreeScope]::Children, [System.Windows.Automation.Condition]::TrueCondition))
+            # 実測したassistant記事だけ。利用者の引用や思考領域は本文にしない。
+            if (@($children | Where-Object { $_.Current.Name -ceq "Claude の応答：$begin" }).Count -ne 1) { continue }
+            if (@($children | Where-Object { $_.Current.ControlType -eq $CT::ToolBar -and $_.Current.Name -ceq 'メッセージアクション' }).Count -ne 1) { continue }
+            foreach ($body in @($children | Where-Object { $_.Current.ControlType -eq $CT::Group })) {
+                $parts = @($body.FindAll([System.Windows.Automation.TreeScope]::Children, [System.Windows.Automation.Condition]::TrueCondition))
+                if ($parts.Count -lt 1 -or $parts[0].Current.ControlType -ne $CT::Text -or $parts[0].Current.Name -cne $begin) { continue }
+                $text = $pattern.RangeFromChild($body).GetText(-1).Trim()
+                if (($text -split "`r?`n")[0].Trim() -cne $begin) { continue }
+                # 終了印による切り捨てはしない。全本文を後段の厳密な照合へ渡す。
+                $reply = $text; $count++
+            }
+        }
+        if ($count -eq 1) { return $reply }
+        return $null
+    }
     if ($req.action -eq 'read') {
         $replyText = Read-ReplyText ([bool]$req.foreground)
+        # 調査モードは安定待ちだけで生成完了としない。肯定的な完了通知が必要。
+        # 未知のUIや通知がない画面では false のままにし、最終稿を確定しない。
+        $completeNames = @('Claude が応答を完了しました', 'ChatGPT が応答を完了しました', 'Claude has finished responding', 'ChatGPT has finished responding', 'Response complete')
+        $responseComplete = $false
+        $stopNames = @('停止', 'Stop', 'Stop generating', 'Stop streaming', '生成を停止', '応答を停止')
+        if ($req.completion_check) {
+            # 応答本文や過去ログに引用された完了文は通知ではない。
+            # 読み上げ用の状態領域にある、肯定的な完了通知だけを受け取る。
+            foreach ($status in @(Find-All $doc $CT::StatusBar)) {
+                if (@((Find-All $status $CT::Text) | Where-Object { $completeNames -ccontains $_.Current.Name }).Count -gt 0) {
+                    $responseComplete = $true
+                    break
+                }
+            }
+            if ($req.app -eq 'codex' -and $req.kind -eq 'chat') {
+                # 現行ChatGPTは完了通知を出さない。今回の返答に結び付くUI境界を使う。
+                $responseComplete = $false
+                try {
+                    $completedReply = Read-CompletedChatGPTReply $doc $textPattern ([string]$req.verify)
+                    if ($null -ne $completedReply) { $replyText = $completedReply; $responseComplete = $true }
+                } catch { Write-Trace ("ChatGPT reply boundary unavailable: " + $_.Exception.Message) }
+            }
+            if ($req.app -eq 'claude' -and $req.kind -eq 'chat') {
+                try {
+                    $scopedReply = Read-ClaudeChatReply $doc $textPattern ([string]$req.verify)
+                    if ($null -ne $scopedReply) { $replyText = $scopedReply } else { $responseComplete = $false }
+                } catch { $responseComplete = $false; Write-Trace ("Claude reply boundary unavailable: " + $_.Exception.Message) }
+            }
+            if (@((Find-All $window $CT::Button) | Where-Object { $stopNames -ccontains $_.Current.Name }).Count -gt 0) { $responseComplete = $false }
+        }
         Restore-UserWindow
-        Out-Result @{ ok = $true; conversation = $doc.Current.Name; text = $replyText; draft = $boxValue.Current.Value; restore_failed = $script:restoreFailed }
+        Out-Result @{ ok = $true; conversation = $doc.Current.Name; text = $replyText; draft = $boxValue.Current.Value; response_complete = $responseComplete; restore_failed = $script:restoreFailed }
         exit 0
     }
     if ($req.action -ne 'send') { throw "未対応の操作です：$($req.action)" }
@@ -571,7 +669,14 @@ public static uint LastInputTick() {
     if ($draft -and $draft -cne $box.Current.Name.Trim()) { throw 'RETRY_INPUT: 入力欄に書きかけの文があります。上書きせず待っています。' }
     # 一度だけ書き込む。空への変化は、手動送信の可能性があるため再試行しない。
     function Test-Written {
-        return (([string]$boxValue.Current.Value).Replace("`r`n", "`n").TrimEnd() -ceq ([string]$req.text).Replace("`r`n", "`n").TrimEnd())
+        $actual = ([string]$boxValue.Current.Value).Replace("`r`n", "`n").TrimEnd()
+        $expected = ([string]$req.text).Replace("`r`n", "`n").TrimEnd()
+        if ($req.completion_check -and $req.app -eq 'claude' -and $req.kind -eq 'chat') {
+            # Claude通常ChatのValuePatternは空段落を落とす。非空行・空白・文字は全て照合。
+            $actual = [regex]::Replace($actual, "`n{2,}", "`n")
+            $expected = [regex]::Replace($expected, "`n{2,}", "`n")
+        }
+        return $actual -ceq $expected
     }
     # 利用者の入力（マウスの移動を含む）があっても、それだけでは止めない。入力欄がまだ「書き込んだ文そのもの」なら、
     # 入力はこの入力欄に影響していない（打鍵なら文が変わり、Enter や送信ボタンなら空になる）。

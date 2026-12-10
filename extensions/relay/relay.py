@@ -235,7 +235,7 @@ class AppAdapter:
 
     def __init__(self, side, title, poll=2, stable=3, idle_timeout=1800, refresh_after=8, call=None,
                  sleep=time.sleep, clock=time.monotonic, app=None, kind="code", switch=False, create=False,
-                 records_factory=SessionReply, records_timeout=30):
+                 records_factory=SessionReply, records_timeout=30, require_complete=False):
         if not title and not create:
             raise RelayStopped(f"{side} の会話名を指定してください。この会話にだけ送ります。")
         self.side, self.title = side, title or ""
@@ -251,6 +251,7 @@ class AppAdapter:
         self.call, self.sleep, self.clock = call or self.powershell, sleep, clock
         self.records_factory, self.records_timeout = records_factory, records_timeout
         self.records_path = None
+        self.require_complete = require_complete
         self.last_sent = None  # この会話に最後に送った relay-id（サイドバーに同じ題名が複数あるとき、開いた会話を確かめる）
 
     def describe(self):
@@ -342,7 +343,8 @@ class AppAdapter:
         if not self.title and not self.locate and not self.create:
             raise RelayStopped(f"{self.side} の会話が分かりません。")
         sent_at = time.time()
-        self.request("send", should_stop=should_stop, text=prompt, nonce=nonce, create=not self.title and not self.locate)
+        self.request("send", should_stop=should_stop, text=prompt, nonce=nonce, create=not self.title and not self.locate,
+                     completion_check=self.require_complete)
         started = self.clock()  # 送る前の操作待ちは、記録を探す期限に含めない。
         self.last_sent = nonce
         records = self.records_factory(self.app, nonce, sent_at) if self.kind == "code" else None
@@ -354,6 +356,7 @@ class AppAdapter:
         last, since, refreshed, gap = None, self.clock(), self.clock(), self.refresh_after
         foreground_at = self.clock()
         activity = self.clock()
+        completion_pending_seen = False
         while True:
             self.sleep(self.poll)
             if should_stop:
@@ -387,7 +390,7 @@ class AppAdapter:
                 foreground_at = self.clock()  # BUSY・操作中で見送った場合も、すぐには借り直さない。
             try:
                 screen = self.request("read", should_stop=should_stop, refresh=stale and self.kind != "chat",
-                                      foreground=foreground, wait_busy=False)
+                                      foreground=foreground, wait_busy=False, completion_check=self.require_complete)
             except UserBusy:
                 # ロック中も外側へ戻り、記録と停止要求を確認する。
                 if self.clock() - activity >= self.idle_timeout:
@@ -401,19 +404,28 @@ class AppAdapter:
             # 送った文が画面の上に流れて読めないときは、画面全体（＝送った文より後ろ）を探す。
             tail = text.rfind(f"relay-id: {nonce}")
             start = tail + len(f"relay-id: {nonce}") if tail >= 0 else 0
+            if self.require_complete and screen.get("response_complete") is False and any(
+                    line.strip() == f"RESEARCH_BEGIN {nonce}" for line in text[start:].splitlines()):
+                # 今回の返答が始まった後で未完了を実際に観測してから、完了への変化を受け取る。
+                # 前回の完了通知が残ったままの画面では確定しない。
+                completion_pending_seen = True
             marker = find_marker(text[start:], nonce)
             if marker:
-                reply = text[start:start + marker.end()].strip()
-                if tail < 0:
+                # 調査は末尾を切り落として印を「最後の行」に見せない。
+                reply = text[start:].strip() if self.require_complete else text[start:start + marker.end()].strip()
+                if tail < 0 and not self.require_complete:
                     reply = reply[-8000:]
             else:
                 reply = text[-2000:]  # まだ終わっていない。変化の有無だけを見る。
             if reply != last:
                 last, since, activity = reply, self.clock(), self.clock()
-            elif marker and self.clock() - since >= self.stable:
+            elif marker and self.clock() - since >= self.stable and (
+                    not self.require_complete or (completion_pending_seen and screen.get("response_complete") is True)):
                 self.learn_title(screen.get("conversation"))
                 return reply
             if self.clock() - activity >= self.idle_timeout:
+                if self.require_complete and marker:
+                    raise RelayStopped(f"{self.side} の印は読めましたが、今回の返答の未完了→完了を確認できません。")
                 raise RelayStopped(f"{self.side} の返答が {self.idle_timeout // 60} 分変わらず、終わりの印（RELAY: … {nonce}）もありません。")
 
 
@@ -492,9 +504,12 @@ class Relay:
             raise RelayStopped(f"時間の上限（{self.max_minutes} 分）に達しました。")
 
     # 1通 -------------------------------------------------------------------
+    def endpoint_label(self, endpoint):
+        return router.label(endpoint)
+
     def ask(self, endpoint, role, prompt):
         """endpoint（行き先の名前）に1通送り、返答と印を返す。"""
-        side = router.label(endpoint)
+        side = self.endpoint_label(endpoint)
         self.should_stop()
         self.count += 1
         # 乱数を足す：相手に渡る文（実装担当の報告など）に、次の依頼の印を前もって書き込めないようにする。
@@ -505,6 +520,10 @@ class Relay:
         rules = (f"（返答の最後の行は、印のあとに空白と relay-id を付けて `RELAY: <印> {nonce}` の形にしてください。"
                  + (f"返答と同じ全文を \"{report_file}\" にも保存してください。画面では長い返答が途中までしか読めないため、"
                     "中継はこのファイルを相手に渡します。）" if role == "implementer" else "）"))
+        if getattr(self, "strict_markers", False):
+            rules += (f"\n返答の最初の行は `RESEARCH_BEGIN {nonce}` としてください。"
+                      "開始行の後と終了行の前に必ず空行を置き、どちらも箇条書き・表・コードブロックの外の独立した段落にしてください。"
+                      "開始と終了の両方が読めない返答は受理しません。")
         # 先頭と末尾に同じ relay-id。読めれば、返答の始まりがここから分かる。
         text = f"relay-id: {nonce}\n" + prompt.rstrip() + f"\n\n{rules}\n\nrelay-id: {nonce}"
         self.log("send", to=side, role=role, text=text)
@@ -512,9 +531,28 @@ class Relay:
         try:
             reply = adapter.send(text, role, should_stop=self.should_stop)
         finally:
+            if getattr(adapter, "provider", None):
+                self.log("api_usage", provider=adapter.provider, model=adapter.model,
+                         calls=adapter.budget.used, status=adapter.last_status,
+                         finish_reason=adapter.last_finish_reason, usage=adapter.last_usage)
             if getattr(adapter, "last_sent", None) == nonce:
                 self.remember_sent(adapter, nonce)
-        marker = last_marker(reply, nonce) or final_line_marker(reply)
+        marker = last_marker(reply, nonce)
+        if getattr(self, "strict_markers", False):
+            lines = [line.strip() for line in (reply or "").splitlines() if line.strip()]
+            begin = f"RESEARCH_BEGIN {nonce}"
+            # 任意の本文を黙って捨てない。前置きは既知の短い話者ラベルだけ許可。
+            prefix = lines[:lines.index(begin)] if begin in lines else None
+            allowed_prefixes = ([], ["ChatGPT"], ["Claude"], ["ChatGPT:"], ["Claude:"])
+            if prefix not in allowed_prefixes or lines.count(begin) != 1 or lines[-1] != f"RELAY: {marker} {nonce}":
+                marker = None
+            else:
+                # 画面に付く話者名等は除くが、本文の改行・インデントは保存する。
+                raw_lines = reply.rstrip().splitlines()
+                start = next(i for i, line in enumerate(raw_lines) if line.strip() == begin)
+                reply = "\n".join(raw_lines[start:])
+        else:
+            marker = marker or final_line_marker(reply)
         if role == "implementer" and report_file.is_file():
             # 画面から読めた部分より、AI が保存した全文を優先する（印は画面・CLI の返答のものを使う）。
             saved = report_file.read_text(encoding="utf-8", errors="replace").strip()
@@ -784,6 +822,26 @@ def main(argv=None):
     run.add_argument("--max-reviews", type=int, default=4, help="1ラウンドのレビューの往復の上限")
     run.add_argument("--max-minutes", type=int, default=180)
     run.add_argument("--turn-minutes", type=int, default=60, help="1通の返答を待つ上限")
+    research = sub.add_parser("research", help="調査・資料を作成・レビューする（既定はアプリ、Git不要）")
+    research.add_argument("--case", required=True)
+    research.add_argument("--token-file", required=True, help="ai-org start で取得した編集権のトークンファイル")
+    task_group = research.add_mutually_exclusive_group(required=True)
+    task_group.add_argument("--task")
+    task_group.add_argument("--task-file")
+    research.add_argument("--mode", choices=("app", "api"), default="app", help="既定app。apiを明示したときだけ環境変数のキーで従量課金APIに接続")
+    research.add_argument("--chatgpt-title", help="app：調査専用の既存 ChatGPT チャット")
+    research.add_argument("--claude-chat-title", help="app：レビュー専用の既存 Claude チャット")
+    for prefix in ("author", "reviewer"):
+        research.add_argument(f"--{prefix}-provider", choices=("gemini", "anthropic"), help="api：作成側またはレビュー側のプロバイダー")
+        research.add_argument(f"--{prefix}-model", help="api：明示的に選ぶモデルID")
+        research.add_argument(f"--{prefix}-key-env", help="api：キーの値ではなく環境変数名。Geminiの別キーは JIN_STRATEGY_GEMINI_API_KEY を指定")
+    research.add_argument("--api-max-calls", type=int, help="api：実行全体のAPI呼び出し上限（既定8、最大20、失敗も数える）")
+    research.add_argument("--api-max-output-tokens", type=int, help="api：1回の出力上限（既定4096、最大8192）")
+    research.add_argument("--api-max-input-chars", type=int, help="api：1回の入力文字数上限（既定50000）")
+    research.add_argument("--no-switch", action="store_true")
+    research.add_argument("--max-reviews", type=int, default=4)
+    research.add_argument("--max-minutes", type=int, default=180)
+    research.add_argument("--turn-minutes", type=int, default=60)
     for name in ("stop", "clear-stop"):
         sub.add_parser(name).add_argument("--case", required=True)
     probe = sub.add_parser("probe")
@@ -807,6 +865,25 @@ def main(argv=None):
         if args.command == "clear-stop":
             stop.unlink(missing_ok=True)
             print("[ai-org relay] 停止ファイルを消しました。")
+            return 0
+        if args.command == "research":
+            sys.modules.setdefault("relay", sys.modules[__name__])
+            from research import ResearchRelay, build_research_adapters
+            if not 1 <= args.max_reviews <= 10 or args.max_minutes <= 0 or args.turn_minutes <= 0:
+                raise RelayStopped("レビュー上限は1〜10、時間上限は正の値を指定してください。")
+            task = (Path(args.task_file).read_text(encoding="utf-8-sig") if args.task_file else args.task).strip()
+            if not task:
+                raise RelayStopped("依頼が空です。")
+            relay = ResearchRelay(store, args.case, build_research_adapters(args), args.token_file,
+                                  max_reviews=args.max_reviews, max_minutes=args.max_minutes)
+            relay.should_stop()
+            for adapter in relay.adapters.values():
+                adapter.check()
+            if args.mode == "api":
+                print("[ai-org research] 明示的なAPI接続（従量課金）：" +
+                      "、".join(adapter.describe() for adapter in relay.adapters.values()))
+            result = relay.run(task)
+            print(f"[ai-org research] 承認済み最終稿：{result}")
             return 0
         if not 1 <= args.rounds <= 20 or not 1 <= args.max_reviews <= 10:
             raise RelayStopped("--rounds は1〜20、--max-reviews は1〜10 で指定してください。")
