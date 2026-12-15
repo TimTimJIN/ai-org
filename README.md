@@ -5,6 +5,8 @@ Claude・Codex・ChatGPT などのAIが、役割を分けて同じ仕事を進�
 
 ## 構成
 
+ChatGPT向けMCP拡張を `extensions/mcp/` に追加しました。OAuth/PKCE、プロジェクトごとの権限、案件登録・非同期調査・進捗・成果物・停止再開・監査を専用Python環境で提供します。[接続・運用ガイド](docs/MCP.md) と [検証記録](docs/MCP_VERIFICATION.md) を参照してください。公開HTTPS接続とモデル実行の準備が残る検証版です。
+
 | 場所 | 中身 |
 | --- | --- |
 | `hub/` | 中核のコード（案件、編集権、停止・再開、レビュー、受信箱、案件画面）と自動テスト。旧 ChatRelay の試作（`app.py`、`core.py`、`native.py`、`uia.ps1`）も当面ここに置く |

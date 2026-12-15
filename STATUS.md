@@ -1,9 +1,17 @@
 # ai-org 開発状況
 
-更新: 2026-12-11
+更新: 2026-12-16
 
-状態: v0.2.5リリース対象。実装・最小ネイティブ実機確認・Claude/Geminiアプリ内レビューを完了し、全225件成功。利用者がコミット・正式タグ・push・使う版の切り替えを承認。配布操作の結果は案件STATUSとoutputsのリリース記録で確認する。
-担当: Codex ai-org release-v025（利用者の明示指示で主担当）
+状態: ChatGPT MCP拡張の検証版。OAuth/PKCE・project/scope/case ACL・案件下書き登録と確定・非同期Claude/Geminiプロファイル調査・進捗・成果物・停止/再開・監査を実装。既存225件と追加46件を検証。公開HTTPS経路とClaude CLIログインが未準備のためChatGPT本体/モデルliveは未検証。正式な公開運用は保留し、v0.3.0-rc.1として配置する。
+担当: Codex ai-org mcp-chatgpt（利用者の明示指示。ROLES.json未変更）
+
+## MCP拡張（2026-12-16）
+
+- hubは変更せずextensions/mcpへ分離。専用SDK環境、依存固定、Windows ACL、ローカル接続承認、機微本文を含めないハッシュ監査と5000行自動退避を追加。
+- ローカル停止の遠隔解除を拒否し旧方針を保持。依頼client/停止世代を開始前に再検査、失効で待機取消と実行中協調停止。再起動後の自動再送やrecoverはしない。
+- Claude Web/ProとGeminiが実ソースを独立レビュー。指摘に対応し再確認。詳細と制限はdocs/MCP_VERIFICATION.md。
+- 調査は遠隔の依頼・稿・レビューだけを送信。Gemini APIは明示opt-inの実装のみ、今回API要求0。通常Claude CLIは未ログインでAPIへfallbackしない。
+- 公開トンネル試験は外部到達未確認で停止。MCPはloopbackで配置し、従来の通常利用はv0.2.5を維持。配布操作の結果は案件STATUSとoutputsを正本に記録する。
 
 - researchを追加。Gitなしの案件でもChatGPT初稿→Claudeレビュー→必要時の修正→承認した稿だけoutputsへ新規保存。編集権・停止・実行ロック・識別子と本文の厳密照合を使用し、開発担当の交代はしない。
 - 通常はapp。--mode apiと両側provider/modelを明示した場合だけ登録済み環境キーを使う。Gemini/Anthropic対応、自動API切替・自動再送なし。キー値やユーザー設定を保存・変更しない。
