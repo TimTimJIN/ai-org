@@ -1,0 +1,37 @@
+# ai-orgの個人用Secure MCP Tunnel
+
+更新: 2026-12-16 / Codex
+
+利用者指示：外部へ一般公開せず、本人だけが使える非公開接続にする。ChatGPTで実際にツールを呼べるまで設定完了と扱わない。
+
+## 現在の状態
+
+- ai-orgは127.0.0.1:8766だけで待受け。公開Cloudflare/SSHトンネルのプロセスなし。有効なOAuth access/refresh tokenと共有案件は0件（準備時点）。
+- config/private状態はWindows利用者とSYSTEMだけのNTFS ACL。管理者や同一利用者権限の悪意あるソフトまで排除する境界ではない。
+- 公式openai/tunnel-clientのv0.0.23 Windows amd64版をLOCALAPPDATA/ai-org/tools/tunnel-client-v0.0.23へ導入。GitHub release asset digestとダウンロードZIPのSHA256を照合。
+- ZIP SHA256：9a6916c05318ec1eca4caeb2b1706e6f888560476633784aa93b887519bc5e36。
+- --version、help quickstart、help oauth、runtimes list、profiles listを実行。既存のローカルmanaged runtime/alias/profileなし。トンネルはまだ起動していない。
+- 作業用ブラウザーのPlatformとChatGPTは未ログイン。本人のアカウントを利用者が選んでログインしてから、既存資源・アクセス範囲を確認する。
+
+## 接続後までの確認
+
+1. Platformの個人用organizationとChatGPTの個人用workspaceを照合する。組織に別のメンバーがいる場合、本人限定を別途確認し、組織全員へのアクセスは設定しない。
+2. Platform Tunnels画面の既存tunnelと関連organization/workspaceを確認し、適切なものを再利用する。Tunnels Read/Manage（作成者）、Read/Use（実行主体）を確認する。
+3. runtime keyは必要なRead/Useだけにする。管理用キーを常駐クライアントに渡さない。新規credentialの作成・入力は利用者が行い、キー値を会話・コマンド引数・設定・ログへ書かない。環境変数/OS保護された秘密参照を使う。
+4. 同じtunnel_idを使って公式CLIのinit/doctor --explainを行う。health listenerもloopbackのみ。許可されたOpenAI宛のoutbound HTTPSとローカルMCP宛だけを使う。
+5. 長期稼働は公式runtimes connect/status --jsonでprocess_running/healthy/readyを確認する。起動しただけを接続成功としない。
+6. ChatGPTの個人用custom MCP設定でConnection: Tunnelを選択し、同じtunnelを関連付ける。アプリの本人限定範囲とMCP側の認証/案件ACLを確認する。
+7. 最初は案件共有0件のlist_casesなど安全な読取をChatGPTから呼ぶ。ChatGPT画面の結果とローカル監査を照合し、本人以外に共有されていないことを確認する。案件登録・調査・停止の試験には隔離した試験案件を使う。
+
+## 認証の注意点
+
+Tunnelの接続認証とai-orgの認証は別。localhostのOAuth token endpointへOpenAIクラウドが直接到達できるとは扱わない。公式のOAuth metadata/shim仕様を確認し、既存の匿名拒否や案件ACLを外さずに構成する。未確認の認証方式へ自動切替しない。
+
+## 正式資料
+
+- https://developers.openai.com/api/docs/guides/secure-mcp-tunnels
+- https://github.com/openai/tunnel-client/blob/master/docs/onboarding.md
+- https://platform.openai.com/settings/organization/tunnels
+- https://chatgpt.com/plugins
+
+追加のモデルAPI課金は行わない。公開URLへの切替やWindows受信ポート開放は今回の範囲に含めない。

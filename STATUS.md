@@ -2,10 +2,12 @@
 
 更新: 2026-12-16
 
-状態: ChatGPT MCP拡張の検証版。OAuth/PKCE・project/scope/case ACL・案件下書き登録と確定・非同期Claude/Geminiプロファイル調査・進捗・成果物・停止/再開・監査を実装。既存225件と追加46件を検証。公開HTTPS経路とClaude CLIログインが未準備のためChatGPT本体/モデルliveは未検証。正式な公開運用は保留し、v0.3.0-rc.1として配置する。
+状態: ChatGPT MCP拡張v0.3.0-rc.1を配置済み。利用者指示により一般公開せず、個人用Secure MCP Tunnelで接続する。公式クライアントv0.0.23をSHA256照合して導入。Platform/ChatGPTへの本人ログイン待ちで、個人organization/workspace・権限・既存tunnel/keyの確認とChatGPT実呼出は未完了。ローカル限定待受けと既存の認証・ACLを維持。
 担当: Codex ai-org mcp-chatgpt（利用者の明示指示。ROLES.json未変更）
 
 ## MCP拡張（2026-12-16）
+
+- 非公開接続の準備と残作業はdocs/PRIVATE_MCP_TUNNEL.md。公開HTTPSを前提とする案内を訂正し、今回の接続には公開トンネル・ポート開放を使わない。
 
 - hubは変更せずextensions/mcpへ分離。専用SDK環境、依存固定、Windows ACL、ローカル接続承認、機微本文を含めないハッシュ監査と5000行自動退避を追加。
 - ローカル停止の遠隔解除を拒否し旧方針を保持。依頼client/停止世代を開始前に再検査、失効で待機取消と実行中協調停止。再起動後の自動再送やrecoverはしない。

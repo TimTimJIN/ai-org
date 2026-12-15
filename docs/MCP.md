@@ -4,6 +4,8 @@
 中核や従来の中継に依存ライブラリーを追加せず、専用 Python 環境で動かします。
 検証結果と配布状況は [MCP_VERIFICATION.md](MCP_VERIFICATION.md) を確認してください。
 
+このPCの接続方針は、利用者本人だけが使う **Secure MCP Tunnelによる非公開接続** です。[専用手順と準備状況](PRIVATE_MCP_TUNNEL.md)を参照してください。以下の公開HTTPS/Tunnelの例は一般的な公開構成の説明であり、今回の設定では使いません。ローカルに置くために一般公開URLが必須という意味ではありません。
+
 ## 設計
 
 ```mermaid
