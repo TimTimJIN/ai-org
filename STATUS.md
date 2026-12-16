@@ -13,7 +13,7 @@
 - MCP に `confirm_case(project_id, draft_id)` を追加（スコープ cases:write、既存の接続のまま使える）。自分のプロジェクトで登録した下書きだけを案件にし、そのプロジェクトに共有する。別プロジェクト・スコープなし・不正 ID は拒否。2回目は同じ結果を返す。作業は始めない。同意画面の表示を「案件の下書き登録と確定」に変更。
 - 検証：hub 104・dev 27・relay 98・MCP 50 件すべて成功（MCP は専用環境 mcp-venv で実行）。
 - 気づいたこと：このアプリの会話の一時フォルダー（`%TEMP%\claude\s\<短いID>\scratchpad`）が、編集前フック（dev.py claude_token_file）の探す `%TEMP%\claude\*\<会話ID>\scratchpad` と食い違う。今回は会話ID名のフォルダーにトークンを置いて対応。フック側は未対応。
-- 切り替え：v0.3.0-rc.4（33613a4）を配置し、使う版（6か所）と MCP サーバーを rc.4 に切り替えた（docs/MIGRATION.md）。共通指示の確定の手順も「AI が confirm-draft で確定」に変更。「AI社長の自動運転」の下書きを confirm-draft で確定し case-a76b96ae4a6846919492dc864158a171 になった。GitHub への push は未実施。
+- 切り替え：v0.3.0-rc.4（33613a4）を配置し、使う版（6か所）と MCP サーバーを rc.4 に切り替えた（docs/MIGRATION.md）。共通指示の確定の手順も「AI が confirm-draft で確定」に変更。「AI社長の自動運転」の下書きを confirm-draft で確定し case-a76b96ae4a6846919492dc864158a171 になった。main（1b3ac77）とタグ v0.3.0-rc.4 を GitHub に push 済み（利用者の承認「push して」）。
 - Gemini 実モデルレビュー（Gemini アプリ、未ログイン、差分の要点を提示）：重大2・中3・軽微1。同時確定で失敗する点（別経路が先に確定したら確定済みとして結び付ける）、draft_id の型検査、confirmed_by.via で CLI と MCP を区別、エラー文の文言を修正。所有権の指摘は requests テーブルで登録元プロジェクトを先に確かめているため当たらないと説明。再確認で「重大・中なし」。テスト2件を追加（MCP 50件）。
 - レビュー：Claude サブエージェントの読み取りレビュー（前段の指摘のうち中1件は利用者の方針で仕様とし、低3件は対応済み）。Codex のレビューは未実施。
 

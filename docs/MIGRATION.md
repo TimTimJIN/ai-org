@@ -124,7 +124,7 @@
 ## v0.3.0-rc.4 への切り替え（2026-12-16、利用者の承認「切り替えて」）
 
 - 内容：AI からの案件確定（`workspace_hub.py confirm-draft`、MCP の `confirm_case`）。利用者の方針「ai-org は主に Claude・ChatGPT から操作し、画面は主に一時停止に使う」による。Gemini 実モデルレビュー（重大2・中3・軽微1 → 対応後の再確認で重大・中なし）。
-- 配置：タグ v0.3.0-rc.4（33613a4）をローカルのリポジトリから利用者の端末（Claude アプリの外）で `%LOCALAPPDATA%\ai-org\v0.3.0-rc.4` に clone し、その場で `tools/check.py` が全件成功（hub 104・dev 27・relay 98・MCP 50）。GitHub への push はしていない。
+- 配置：タグ v0.3.0-rc.4（33613a4）をローカルのリポジトリから利用者の端末（Claude アプリの外）で `%LOCALAPPDATA%\ai-org\v0.3.0-rc.4` に clone し、その場で `tools/check.py` が全件成功（hub 104・dev 27・relay 98・MCP 50）。後に main（1b3ac77）とタグを GitHub に push した（利用者の承認「push して」）。
 - 切り替え（端末で `outputs/rc4-switch.ps1` を実行）：上の6か所を v0.2.5 から v0.3.0-rc.4 に書き換え。中継（legacy/forward.py）は v0.2.5 から変わっていないので置き直していない。`~/.claude/CLAUDE.md` と `~/.codex/AGENTS.md` の「利用者が案件画面で確定してから start」を「AI が confirm-draft で確定してから start（ChatGPT などは MCP の confirm_case）」に変更。変更前の写しは `%LOCALAPPDATA%\ai-org\backups\before-rc4-20261216-201644`。
 - MCP サーバーを rc.3 から rc.4 の server.py で起動し直した（同じ専用環境・設定。トンネルはそのまま）。`/health` が 200。
 - 切り替え後の確認：設定の JSON の読み込み、中継経由の `ai_org.py status` と `workspace_hub.py confirm-draft --help`、未登録の一時リポジトリでの git commit が止まる（確認後に消した）。実際に「AI社長の自動運転」の下書きを confirm-draft で確定できた。
