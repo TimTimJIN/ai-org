@@ -14,6 +14,8 @@
 - ChatGPT「プラグイン→追加→カスタム MCP サーバーを追加」でTunnel/OAuthを選択。metadata自動検出が成功し、token URLはTunnel shim、resourceはhttp://127.0.0.1:8766/mcpと完全一致。ユーザー定義client ai-org-default、シークレットなし、scope5件、PKCEで準備。最終アプリ作成とOAuthローカル承認は直前確認の返答待ち。専用callbackは旧固定callbackと異なるため、承認後に許可リストへ正確に登録する。
 - Git外Start-Tunnel.ps1はDPAPIキーを子プロセス環境へだけ復号し、公式managed runtimeを再利用/起動して要約状態を表示。profileは秘密の環境参照のみ。元の親環境はfinallyで復元する。PCの自動起動は未設定。ローカルMCPが稼働していることを先に確認する。
 
+- その後の終了チェックで同時認可コード交換の拒否応答500を検出。二重発行は既存の原子的消費で防止されていたが、SDK frozen例外とgenerator context managerが衝突していた。クラス式Transactionへ修正したv0.3.0-rc.3（0867bf2）をpush。確実な競合を通すbarrier試験とrollback試験を追加し、MCP48件成功、配置先の48件も成功後サーバーをrc.3へ切替。Claude/Geminiレビュー高/中0。rc.2の「全272件成功」は配置時点の結果であり、その後の終了チェック失敗を隠さずdocs/MCP_VERIFICATION.mdに記録した。
+
 ## 準備時点の記録
 
 - ai-orgは127.0.0.1:8766だけで待受け。公開Cloudflare/SSHトンネルのプロセスなし。有効なOAuth access/refresh tokenと共有案件は0件（準備時点）。
