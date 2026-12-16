@@ -1,10 +1,20 @@
 # ai-org 開発状況
 
-更新: 2026-12-16
+更新: 2026-12-16（Claude Code ai-org 87c30bca、自動運転 第1段階）
 
 状態: 本人限定Secure MCP Tunnel経由でChatGPTの実ツール呼び出しに成功。invalid_requestの原因は専用callback未登録で、作成済みアプリの正確なURLだけをローカル許可リストへ登録しMCPを再起動。OAuth承認・コード交換とlist_cases(default)が成功、結果cases=[]。ローカル監査seq10/11のattempt/okと画面結果を照合。一般公開なし、通常v0.2.5/ROLES.json維持。MCP稼働版はv0.3.0-rc.3。
 
 担当: Codex ai-org mcp-chatgpt（利用者の明示指示。ROLES.json未変更）
+
+## 自動運転 第1段階（2026-12-16）
+
+- 自動運転の案件（case-a76b96ae4a6846919492dc864158a171）の設計第3版に沿って実装。利用者の判断：利便性を優先し、普段の Codex・Claude の設定と対話で使う relay は変えない。制限は無人モードだけ。見守り／無人は予定の項目ごとに選ぶ。専用 Windows ユーザーは今後の選択肢。
+- relay：`--unattended`（cli だけ）。Claude は `--strict-mcp-config`＋空の MCP 設定、WebFetch・WebSearch を外す。Codex は `--ignore-user-config`・`--ignore-rules`（モデル・推論の強さ・Windows の sandbox だけ引き継ぐ）、network_access=false、承認なし。環境から `*_TOKEN`・`*_KEY`・`*_SECRET` などを外し（AI_ORG_* と CLAUDE_CODE_OAUTH_TOKEN は残す）、git の資格情報ヘルパー・SSH・端末入力を止める。`--result-file` で終わり方を JSON に書く。時間の上限と人の停止は例外の型（TimeLimit・UserStop）で分類。
+- extensions/autopilot（新規）：tick（時間帯・全体ロック・1日の上限・予定から1件を選んで relay を最後まで実行）、done・time_limit 以外は案件を保留（release-hold まで再開しない）、自分の実行の RUNNING と編集権だけを recover で片付け、落ちた tick の残りも次の tick で片付けて保留、全体の stop／resume、schedule・limits、doctor（`--live` でログイン確認）、task-command（`--install` は使う版からだけ）。tools/check.py に追加。
+- 検証：hub 104・dev 27・relay 104・autopilot 35・MCP 50 件すべて成功。実機：Codex は無人モードの指定で応答（git リポジトリ内）。Claude の CLI はログインの期限切れ（`claude.exe auth login --claudeai` が必要）。doctor で電源接続時のふたの動作「何もしない」を確認。tick --dry-run は時間帯の外で何もしない。
+- レビュー：Claude サブエージェント（実コード照合）中6・軽微10 → 対応、再確認で新規の中1（task-command の tick.cmd 上書き）→ 対応、「重大・中なし」。Gemini（アプリ、未ログイン、要部を抜粋）中2・軽微2（中1はコード上当たらないと説明、中2のパイプ待ちは対応）→ 新しいチャットで再確認「重大・中なし」。Codex のレビューは未実施。
+- 未実施：使う版への配置（新しい版）、タスクスケジューラーの登録、試験案件での夜間の実走（いずれも利用者の確認後）。承認待ち（段階 C）・報告・MCP からの操作は第2段階。
+- 気づいたこと（別件）：Codex の利用者の実行規則ファイルに GitHub のトークンが平文で入っている（値は表示していない）。利用者に失効と作り直しを勧める。
 
 ## 受信箱の下書きの確定を AI から（2026-12-16）
 

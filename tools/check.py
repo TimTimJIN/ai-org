@@ -1,4 +1,4 @@
-"""ai-org の自動テストをまとめて実行する（hub と extensions/dev・extensions/relay）。1つでも失敗したら終了コード 1。"""
+"""ai-org の自動テストをまとめて実行する（hub と extensions/dev・extensions/relay・extensions/autopilot）。1つでも失敗したら終了コード 1。"""
 from pathlib import Path
 import subprocess
 import sys
@@ -10,6 +10,7 @@ SUITES = [
     ("hub", ["-m", "unittest", "discover", "-p", "test_*.py"]),
     ("extensions/dev", ["-m", "unittest", "test_dev"]),
     ("extensions/relay", ["-m", "unittest", "test_relay", "test_router", "test_session_reply", "test_research", "test_api_adapter", "test_native_reply"]),
+    ("extensions/autopilot", ["-m", "unittest", "test_autopilot"]),
 ]
 
 # MCP dependencies are isolated so existing v0.2.5 users keep the stdlib-only checks.

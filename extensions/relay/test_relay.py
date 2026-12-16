@@ -317,6 +317,105 @@ class CliAdapterTests(unittest.TestCase):
         with self.assertRaisesRegex(RelayStopped, "model_not_found"):
             CliAdapter(CODEX, ".", [], runner=runner).send("x", "reviewer")
 
+    def test_unattended_claude_drops_mcp_web_and_tokens(self):
+        # 無人モード：コネクター・プラグインの MCP とウェブの道具を渡さず、トークンと git の資格情報を外す。
+        seen = {}
+
+        def runner(cmd, **kw):
+            self.calls.append(cmd)
+            seen.update(kw["env"])
+            return type("R", (), {"stdout": json.dumps({"result": f"ok\nRELAY: {READY}", "session_id": "s1"}),
+                                  "stderr": ""})()
+        with mock.patch.dict(relay.os.environ, {"GH_TOKEN": "x", "GITHUB_TOKEN": "x", "SLACK_API_KEY": "x",
+                                                 "AI_ORG_TOKEN_FILE": "keep", "AWS_SECRET_ACCESS_KEY": "x", "CLAUDE_CODE_OAUTH_TOKEN": "keep",
+                                                 "KEEP_ME": "1"}):
+            adapter = CliAdapter(CLAUDE, ".", ["C:/w"], runner=runner, unattended=True)
+            adapter.send("実装して", "implementer")
+            adapter.send("見て", "reviewer")
+        first, second = self.calls
+        for cmd in (first, second):
+            self.assertIn("--strict-mcp-config", cmd)
+            self.assertEqual(cmd[cmd.index("--mcp-config") + 1], '{"mcpServers":{}}')
+            self.assertEqual(cmd.count("--disallowedTools"), 1)
+            tail = cmd[cmd.index("--disallowedTools") + 1:]
+            self.assertIn("WebFetch", tail)
+            self.assertIn("WebSearch", tail)
+        self.assertIn("Edit", second[second.index("--disallowedTools") + 1:])
+        for name in ("GH_TOKEN", "GITHUB_TOKEN", "SLACK_API_KEY", "AWS_SECRET_ACCESS_KEY"):
+            self.assertNotIn(name, seen)
+        self.assertEqual(seen["AI_ORG_TOKEN_FILE"], "keep")
+        self.assertEqual(seen["CLAUDE_CODE_OAUTH_TOKEN"], "keep")
+        self.assertEqual(seen["KEEP_ME"], "1")
+        self.assertEqual((seen["GIT_SSH_COMMAND"], seen["GIT_CONFIG_KEY_0"], seen["GIT_CONFIG_VALUE_0"]),
+                         ("false", "credential.helper", ""))
+        self.assertEqual(seen["GIT_TERMINAL_PROMPT"], "0")
+
+    def test_attended_cli_is_unchanged(self):
+        # 利用者が対話で使う中継（--unattended なし）は、今までどおり MCP を外さない。
+        def runner(cmd, **kw):
+            self.calls.append(cmd)
+            return type("R", (), {"stdout": json.dumps({"result": f"ok\nRELAY: {READY}"}), "stderr": ""})()
+        CliAdapter(CLAUDE, ".", ["C:/w"], runner=runner).send("x", "implementer")
+        self.assertNotIn("--strict-mcp-config", self.calls[0])
+        self.assertNotIn("--disallowedTools", self.calls[0])
+
+    def test_unattended_codex_ignores_user_config_but_keeps_model(self):
+        def runner(cmd, **kw):
+            self.calls.append(cmd)
+            Path(cmd[cmd.index("-o") + 1]).write_text(f"ok\nRELAY: {APPROVED}", encoding="utf-8")
+            return type("R", (), {"stdout": '{"type":"thread.started","thread_id":"t1"}\n', "stderr": ""})()
+        with TemporaryDirectory() as home:
+            Path(home, "config.toml").write_text(
+                'model = "m-1"\nmodel_reasoning_effort = "high"\nsandbox_mode = "danger-full-access"\n'
+                '[windows]\nsandbox = "elevated"\n[mcp_servers.x]\ncommand = "y"\n', encoding="utf-8")
+            with mock.patch.dict(relay.os.environ, {"CODEX_HOME": home}):
+                adapter = CliAdapter(CODEX, ".", ["C:/w"], runner=runner, unattended=True)
+                adapter.send("見て", "reviewer")
+                adapter.send("実装して", "implementer")
+        first, second = self.calls
+        self.assertEqual(second[2:4], ["resume", "t1"])
+        for cmd in (first, second):
+            self.assertIn("--ignore-user-config", cmd)
+            self.assertIn("--ignore-rules", cmd)
+            for value in ('model="m-1"', 'model_reasoning_effort="high"', 'windows.sandbox="elevated"',
+                          'approval_policy="never"', "sandbox_workspace_write.network_access=false"):
+                self.assertIn(value, cmd)
+            self.assertFalse(any("danger-full-access" in part or "mcp_servers" in part for part in cmd))
+        self.assertIn('sandbox_mode="read-only"', first)
+        self.assertIn('sandbox_mode="workspace-write"', second)
+
+    def test_codex_user_choices_rejects_odd_values(self):
+        with TemporaryDirectory() as home:
+            Path(home, "config.toml").write_text('model = "a\\" ; x"\n', encoding="utf-8")
+            self.assertEqual(relay.codex_user_choices(home), [])
+            self.assertEqual(relay.codex_user_choices(str(Path(home) / "none")), [])
+
+    def test_classify_stop_reasons(self):
+        self.assertEqual(relay.classify(relay.TimeLimit("時間の上限（60 分）に達しました。")), "time_limit")
+        self.assertEqual(relay.classify(relay.UserStop("停止ファイル（relay stop）が置かれました。")), "user_stop")
+        cases = {"Claude がエラーを返しました：Claude AI usage limit reached": "usage_limit",
+                 "Codex が返答しませんでした：You've hit your usage limit": "usage_limit",
+                 "Claude がエラーを返しました：Invalid API key · Please run /login": "auth",
+                 f"Codex の返答が {BLOCKED} でした": "blocked",
+                 # AI・CLI の出力に「時間の上限」「停止ファイル」があっても、続けてよい種類にはしない
+                 "Claude がエラーを返しました：時間の上限に達しました": "error",
+                 "Codex が返答しませんでした：停止ファイル": "error",
+                 "その他": "error"}
+        for reason, kind in cases.items():
+            self.assertEqual(relay.classify(RelayStopped(reason)), kind, reason)
+
+    def test_unattended_needs_cli_and_result_file_is_written(self):
+        with TemporaryDirectory() as tmp:
+            result = Path(tmp) / "r.json"
+            with mock.patch("workspace_hub.CaseStore") as store:
+                store.return_value.folder.return_value = Path(tmp)
+                code = relay.main(["run", "--case", "c", "--project", tmp, "--task", "x", "--unattended",
+                                   "--result-file", str(result)])
+            self.assertEqual(code, 1)
+            data = json.loads(result.read_text(encoding="utf-8"))
+            self.assertEqual((data["outcome"], data["kind"], data["run_id"]), ("stopped", "error", None))
+            self.assertIn("--mode cli", data["reason"])
+
 
 if __name__ == "__main__":
     unittest.main()

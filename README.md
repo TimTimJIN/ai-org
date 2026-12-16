@@ -13,6 +13,7 @@ ChatGPT向けMCP拡張を `extensions/mcp/` に追加しました。OAuth/PKCE�
 | `hub/ai_org.py`、`hub/session.py` | 作業コマンド（中核）：start／status／pause-ack／finish／guard |
 | `extensions/dev/` | 開発向けの拡張：git フック、Claude Code の編集前フック、検証コマンドとの連携 |
 | `extensions/relay/` | 対話中継の拡張：Claude・Claude Code・ChatGPT・Codex の間で、計画・実装・レビュー・相談を自動で回す（次の行き先は ai-org が決める。人が止められる） |
+| `extensions/autopilot/` | 自動運転の拡張：人がいない時間も、決めた予定で案件の作業を relay（cli）で進める。人はいつでも止められ、止まったら勝手に再開しない |
 | `legacy/forward.py` | 旧来の配置から使う版へ中継するスクリプト（下記） |
 | `docs/` | 利用ガイド（`WORKSPACE_HUB.md`）、引き継ぎ形式、移行記録など |
 
@@ -164,6 +165,36 @@ python <使う版>/extensions/relay/relay.py probe --side claude   （表示中�
 - コードの隠れた窓の表示し直しは入力フォーカスを移さないが、1秒間ほかの窓を覆う。チャットの返答が読めない場合は、15秒以上の間隔で利用者の操作が2秒以上ないときだけ窓を短く前面にして読み、すぐ元の窓に戻す。操作中はこの更新を見送る。会話の切り替え・ChatGPT アプリのモードの切り替え（後ろの窓ではメニューが開かない）・送信は、アプリが窓を前面に出すので、利用者が触っていないときに限って行い、終わったら利用者の窓に戻す（キーは送らず、前面の窓の入力に一時的に相乗りして戻す）。その数秒の間に打った文字は、相手のアプリに入ることがある（中継は入力時刻と全文の変化を検知すると送信せず止まるが、利用者が Enter を押せばアプリ自身が送信する可能性は残る）。中継先のアプリそのものは、中継の間は操作しない。
 - 途中で止まると、実装担当が取った編集権は残る。続けるなら同じ担当で中継を始め直す（AI が start し直す）。やめるなら、その AI に finish を頼むか、基盤の recover で戻す（利用者の確認のうえ）。
 - 利用枠の上限に達すると返答が止まり、待ちの上限で中継も止まる。
+- `--unattended`（`cli` だけ。自動運転が付ける無人モード）：Claude には MCP（コネクター・プラグイン）を読ませず（`--strict-mcp-config`）、WebFetch・WebSearch を外す。Codex は利用者の `config.toml` と実行規則（rules）を読まない（`--ignore-user-config`・`--ignore-rules`。プラグイン・MCP・danger-full-access を使わない。モデル・推論の強さ・Windows の sandbox の種類だけ引き継ぐ）で、sandbox は workspace-write／read-only・ネットワークなし。環境変数から GitHub などのトークン（`*_TOKEN`・`*_KEY`・`*_SECRET` など。`AI_ORG_*` と Claude のプランのログインは残す）を外し、git の資格情報ヘルパー・SSH・端末での入力を止める。事故防止（外から来た文章の指示に乗せられて外へ送る事故）であって、故意の回り道（環境変数を戻す・`--no-verify`・ディスクや資格情報マネージャーに保存された gh・git の資格情報）は防げない。Claude は利用者の設定（許可・フック、MCP 以外のプラグイン）をそのまま読む。`--unattended` を付けない中継は今までどおり。
+- `--result-file <パス>`：開始直後に `started`、終わりに終わり方（`done`／`stopped`、種類 `time_limit`・`user_stop`・`usage_limit`・`auth`・`blocked`・`error`、理由、実行ID）を JSON で書く。`time_limit`・`user_stop` は止めた理由の種類（例外の型）で決め、AI や CLI の出力の文言では決めない。
+
+## 自動運転の拡張（extensions/autopilot）
+
+人がいない時間（既定 23:00〜7:00）に、予定（schedule）の案件を relay（`--mode cli`）で1件ずつ最後まで進める。タスクスケジューラーが15分ごとに `tick` を呼ぶ。設計は自動運転の案件の `outputs/DESIGN-autopilot.md`。
+
+- 2つのモード（予定の項目ごとに `--mode`）：`watch`（見守り。利用者の普段の設定のまま）、`unattended`（無人。relay の `--unattended`）、`auto`（時間帯の既定。既定の夜間は無人）。
+- 止め方：全体の停止 `stop`（動いている中継にも数秒で届く）と `resume`、案件画面の「一時停止を要求」、`relay.py stop`。
+- 勝手に再開しない：中継が正常に終わらなかったら（停止・利用上限・認証切れ・BLOCKED・異常・落ちた）その案件を保留にし、利用者が `release-hold` で解くまで翌日以降も動かさない。時間の上限で止まったときだけ、次の予定で続ける。
+- 後片付け：中継が残した `relay\RUNNING` と、その実行の担当名（`<担当> relay <実行ID>`）が持つ編集権だけを、基盤の recover で返す（ほかの編集権には触らない。作業途中の変更は作業フォルダーに残る）。tick ごと落ちた（電源断など）ときは、次の tick が同じ片付けをして案件を保留にする（中継がまだ動いていれば待つ）。
+- 上限（`limits.json`、利用者が決める）：1日の回数（既定6）・分（360）・案件ごとの回数（3）、1回の分（60）、1通の待ち（30分）、レビューの往復（3）。回数は中継を始めた回数、分は実際に動いた分で、日をまたいだら開始日に数える。設定が壊れていたら動かない。
+- 動かさない条件：保留、中継の停止ファイル、別の中継、案件画面の一時停止、編集権をほかが持っている、作業フォルダーが別の案件に結び付いている、上限。
+- 記録：データフォルダーの `autopilot\runs\<日付>.jsonl` と、案件フォルダーの `autopilot.jsonl`。中継の全文は今までどおり `relay\<実行ID>\`。
+- 実行の中（環境変数 `AI_ORG_AUTOPILOT_RUN`）からは、保留の解除・予定・上限・再開を変えられない（止めることはできる）。事故防止で、故意の回り道は防げない。
+- 中継が自分の上限（`run_minutes`＋15分）を過ぎても終わらなければ、AI のプロセスごと終わらせて保留にする。出力はファイルに書く（孫のプロセスが残っても待ち続けない）。
+- タスクは `tick.cmd`（ASCII だけ）から `tick --log` を呼び、結果をデータフォルダーの `autopilot\\tick.log` に追記する。
+- 実行中はスリープを止める（`SetThreadExecutionState`）。タスクは「利用者がログオン中だけ」（画面のロックは可）・電源接続時だけ・同時実行しない（`schtasks` の既定）。
+
+```
+python <使う版>/extensions/autopilot/autopilot.py schedule add --case <案件ID> --project <作業フォルダー> [--task "<依頼>"] [--mode auto|watch|unattended]
+python <使う版>/extensions/autopilot/autopilot.py status          （停止・保留・今日の回数・予定と動かせない理由・直近の実行）
+python <使う版>/extensions/autopilot/autopilot.py tick --dry-run  （今なら何をするか。動かさない）
+python <使う版>/extensions/autopilot/autopilot.py stop | resume | release-hold --case <案件ID> --note "<確認した内容>"
+python <使う版>/extensions/autopilot/autopilot.py limits show | set --window 23:00-07:00:unattended --max-runs-per-day 6
+python <使う版>/extensions/autopilot/autopilot.py doctor [--live]  （CLI・設定・保留・タスクの登録・ふたを閉じたときの電源設定。--live は Claude・Codex を短く呼んでログインを確かめる）
+python <使う版>/extensions/autopilot/autopilot.py task-command [--install]  （登録コマンドを表示。--install で登録：利用者の確認後、使う版からだけ）
+```
+
+限界：同じ Windows ユーザーで動くので、無人モードは事故防止まで（設計の層1＝専用ユーザーは今後の選択肢）。承認待ち（段階 C）・朝夕の報告・MCP からの操作は第2段階。この PC は Modern Standby なので、ふたを閉じたまま動き続けるかは doctor と試験で確かめる。
 
 ## 調査・資料作成（v0.2.5 開発中）
 

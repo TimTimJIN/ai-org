@@ -69,6 +69,14 @@ class RelayStopped(Exception):
     """人の停止・上限・AI の BLOCKED など、中継を止める理由。"""
 
 
+class TimeLimit(RelayStopped):
+    """全体の時間の上限（自動運転は、次の予定で続けてよい）。"""
+
+
+class UserStop(RelayStopped):
+    """人の停止（案件画面の一時停止・停止ファイル）。"""
+
+
 class UserBusy(Exception):
     """利用者が PC を操作中（か画面のロック中）で、窓を前面にする操作を待っている（まだ送っていない）。"""
 
@@ -140,15 +148,72 @@ def plan_only_env():
     return {key: value for key, value in os.environ.items() if key.upper() not in API_KEY_VARS}
 
 
+# 無人モード（--unattended、自動運転が付ける）：外に出る道具を渡さない（事故防止。故意の回り道は防げない）。
+# 利用者の普段の設定と、対話で使う中継（--unattended なし）は変えない。
+SECRET_SUFFIXES = ("_TOKEN", "_KEY", "_SECRET", "_PASSWORD", "_CREDENTIALS")
+# Claude Code の定額プランのログイン（claude setup-token）は残す。
+KEEP_VARS = {"CLAUDE_CODE_OAUTH_TOKEN"}
+
+
+def unattended_env():
+    """GitHub などのトークンを外し、git の資格情報ヘルパー・端末での入力・SSH を止めた環境。"""
+    env = {key: value for key, value in plan_only_env().items()
+           if key.upper().startswith("AI_ORG_") or key.upper() in KEEP_VARS
+           or not key.upper().endswith(SECRET_SUFFIXES)}
+    env.update({"GIT_TERMINAL_PROMPT": "0", "GCM_INTERACTIVE": "never", "GIT_SSH_COMMAND": "false",
+                "GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "credential.helper", "GIT_CONFIG_VALUE_0": ""})
+    return env
+
+
+def codex_user_choices(home=None):
+    """無人モードの Codex は利用者の config.toml を読まない（--ignore-user-config）。モデルと推論の強さ、
+    Windows の sandbox の種類だけを引き継ぐ（-c で渡す）。読めなければ Codex の既定に任せる。"""
+    import tomllib
+
+    path = Path(home or os.environ.get("CODEX_HOME") or Path.home() / ".codex") / "config.toml"
+    try:
+        config = tomllib.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return []
+    picks = [("model", config.get("model")), ("model_reasoning_effort", config.get("model_reasoning_effort")),
+             ("windows.sandbox", (config.get("windows") or {}).get("sandbox"))]
+    out = []
+    for key, value in picks:
+        if isinstance(value, str) and re.fullmatch(r"[0-9A-Za-z._-]{1,80}", value):
+            out += ["-c", f'{key}="{value}"']
+    return out
+
+
+def classify(error):
+    """止まった理由の種類（自動運転が、続けてよいか・保留にするかを決める）。
+    続けてよい time_limit と user_stop は例外の型で決める（AI・CLI の出力の文言では決めない）。
+    文言から推すのは、どれも保留になる種類（利用上限・認証・BLOCKED）だけ。"""
+    if isinstance(error, TimeLimit):
+        return "time_limit"
+    if isinstance(error, UserStop):
+        return "user_stop"
+    text = str(error)
+    if re.search(r"usage limit|rate limit|hit your|quota|too many requests|\b429\b|利用上限", text, re.IGNORECASE):
+        return "usage_limit"
+    if re.search(r"log ?in|authenticat|unauthori[sz]ed|\b401\b|credential|sign in|ログイン", text, re.IGNORECASE):
+        return "auth"
+    if BLOCKED in text:
+        return "blocked"
+    return "error"
+
+
 class CliAdapter:
     """1つの AI との会話（2通目以降は同じ会話の続き）。権限は役割ごとに毎回指定する。"""
 
-    def __init__(self, side, project, writable_dirs, timeout=3600, runner=subprocess.run):
+    def __init__(self, side, project, writable_dirs, timeout=3600, runner=subprocess.run, unattended=False):
         self.side, self.project, self.writable_dirs = side, Path(project), [str(d) for d in writable_dirs]
-        self.timeout, self.runner, self.session = timeout, runner, None
+        self.timeout, self.runner, self.session, self.unattended = timeout, runner, None, unattended
 
     def describe(self):
-        return f"{self.side}（CLI）"
+        return f"{self.side}（CLI{'・無人モード' if self.unattended else ''}）"
+
+    def env(self):
+        return unattended_env() if self.unattended else plan_only_env()
 
     def check(self):
         find_exe(self.side)
@@ -157,13 +222,21 @@ class CliAdapter:
         exe = str(find_exe(self.side))
         if self.side == CLAUDE:
             cmd = [exe, "-p", "--output-format", "json"]
+            disallowed = []
             if role == "implementer":
                 cmd += ["--add-dir", *self.writable_dirs, "--permission-mode", "acceptEdits",
                         "--allowedTools", "Read", "Edit", "Write", "Glob", "Grep", "Bash"]
             else:
                 # 読み取りの道具だけ。利用者の設定（settings.json）の許可も合わさるので、完全な強制ではない（README）。
                 cmd += ["--allowedTools", "Read", "Glob", "Grep", "Bash(git diff:*)", "Bash(git log:*)", "Bash(git show:*)",
-                        "Bash(git status:*)", "--disallowedTools", "Edit", "Write", "NotebookEdit"]
+                        "Bash(git status:*)"]
+                disallowed += ["Edit", "Write", "NotebookEdit"]
+            if self.unattended:
+                # コネクター・プラグインの MCP を読まない（空の設定だけ）。ウェブの取得・検索も渡さない。
+                cmd += ["--strict-mcp-config", "--mcp-config", '{"mcpServers":{}}']
+                disallowed += ["WebFetch", "WebSearch"]
+            if disallowed:
+                cmd += ["--disallowedTools", *disallowed]
             if self.session:
                 cmd += ["--resume", self.session]
             result = self.run(cmd, prompt, should_stop)
@@ -182,6 +255,11 @@ class CliAdapter:
         if role == "implementer":
             roots = ", ".join(json.dumps(d) for d in self.writable_dirs)
             config += ["-c", f"sandbox_workspace_write.writable_roots=[{roots}]"]
+        if self.unattended:
+            # 利用者の config.toml（プラグイン・MCP・danger-full-access）を読まない。ログインはそのまま使える。
+            # 利用者の実行規則（rules。sandbox の外でコマンドを許す）も読まない。
+            config = (["--ignore-user-config", "--ignore-rules"] + codex_user_choices() + config +
+                      ["-c", 'approval_policy="never"', "-c", "sandbox_workspace_write.network_access=false"])
         cmd = [exe, "exec"] + (["resume", self.session] if self.session else []) + config + ["--json", "-o", str(out), "-"]
         try:
             result = self.run(cmd, prompt, should_stop)
@@ -198,12 +276,12 @@ class CliAdapter:
     def run(self, cmd, prompt, should_stop=None):
         if self.runner is not subprocess.run:  # テスト用の差し替え
             return self.runner(cmd, input=prompt, cwd=self.project, capture_output=True, text=True,
-                               encoding="utf-8", errors="replace", timeout=self.timeout, env=plan_only_env())
+                               encoding="utf-8", errors="replace", timeout=self.timeout, env=self.env())
         # 返答を待つ間も数秒ごとに人の停止を確かめ、止まったら AI のプロセスを終わらせる。
         with tempfile.TemporaryFile("w+", encoding="utf-8", errors="replace") as out, \
                 tempfile.TemporaryFile("w+", encoding="utf-8", errors="replace") as err:
             proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=out, stderr=err, cwd=self.project,
-                                    text=True, encoding="utf-8", errors="replace", env=plan_only_env())
+                                    text=True, encoding="utf-8", errors="replace", env=self.env())
             try:
                 proc.stdin.write(prompt)
                 proc.stdin.close()
@@ -497,11 +575,11 @@ class Relay:
     def should_stop(self, waiting=False):
         control = self.editing.control_view()
         if control["state"] != "active":
-            raise RelayStopped("案件画面で一時停止が要求されました。" + ("相手の返答を待つのをやめました。" if waiting else ""))
+            raise UserStop("案件画面で一時停止が要求されました。" + ("相手の返答を待つのをやめました。" if waiting else ""))
         if self.stop_file().exists():
-            raise RelayStopped("停止ファイル（relay stop）が置かれました。")
+            raise UserStop("停止ファイル（relay stop）が置かれました。")
         if self.clock() - self.started > self.max_minutes * 60:
-            raise RelayStopped(f"時間の上限（{self.max_minutes} 分）に達しました。")
+            raise TimeLimit(f"時間の上限（{self.max_minutes} 分）に達しました。")
 
     # 1通 -------------------------------------------------------------------
     def endpoint_label(self, endpoint):
@@ -751,7 +829,7 @@ class Relay:
         lock = self.relay_dir / "RUNNING"
         self.relay_dir.mkdir(exist_ok=True)
         if self.stop_file().exists():
-            raise RelayStopped("停止ファイルがあります。再開してよければ relay.py clear-stop を実行してください。")
+            raise UserStop("停止ファイルがあります。再開してよければ relay.py clear-stop を実行してください。")
         try:
             with lock.open("x", encoding="utf-8") as stream:
                 stream.write(json.dumps({"run": self.run_id, "pid": os.getpid(), "at": now()}))
@@ -779,7 +857,8 @@ def build_adapters(args, store, case_id):
         tokens = Path(tempfile.gettempdir()) / "ai-org"
         tokens.mkdir(exist_ok=True)
         writable = [Path(args.project), store.folder(case_id), tokens]
-        return {side: CliAdapter(side, args.project, writable, timeout=args.turn_minutes * 60) for side in (CLAUDE, CODEX)}
+        return {side: CliAdapter(side, args.project, writable, timeout=args.turn_minutes * 60, unattended=args.unattended)
+                for side in (CLAUDE, CODEX)}
     wait = args.turn_minutes * 60
     switch = not args.no_switch
     adapters = {
@@ -822,6 +901,9 @@ def main(argv=None):
     run.add_argument("--max-reviews", type=int, default=4, help="1ラウンドのレビューの往復の上限")
     run.add_argument("--max-minutes", type=int, default=180)
     run.add_argument("--turn-minutes", type=int, default=60, help="1通の返答を待つ上限")
+    run.add_argument("--unattended", action="store_true",
+                     help="cli：無人モード（MCP・ウェブ・利用者の Codex 設定・トークンを渡さない。自動運転が付ける）")
+    run.add_argument("--result-file", help="終わり方を JSON で書く（自動運転が読む）")
     research = sub.add_parser("research", help="調査・資料を作成・レビューする（既定はアプリ、Git不要）")
     research.add_argument("--case", required=True)
     research.add_argument("--token-file", required=True, help="ai-org start で取得した編集権のトークンファイル")
@@ -847,6 +929,7 @@ def main(argv=None):
     probe = sub.add_parser("probe")
     probe.add_argument("--side", choices=("claude", "codex"), required=True)
     args = parser.parse_args(argv)
+    started = None
     try:
         if args.command == "probe":
             side = CLAUDE if args.side == "claude" else CODEX
@@ -887,6 +970,8 @@ def main(argv=None):
             return 0
         if not 1 <= args.rounds <= 20 or not 1 <= args.max_reviews <= 10:
             raise RelayStopped("--rounds は1〜20、--max-reviews は1〜10 で指定してください。")
+        if args.unattended and args.mode != "cli":
+            raise RelayStopped("--unattended は --mode cli のときだけ使えます。")
         task = (NEXT_TASK if args.next else
                 Path(args.task_file).read_text(encoding="utf-8-sig") if args.task_file else args.task).strip()
         if not task:
@@ -896,17 +981,35 @@ def main(argv=None):
             adapter.check()
         relay = Relay(store, args.case, args.project, adapters, max_reviews=args.max_reviews, max_minutes=args.max_minutes,
                       plan_first=not args.no_plan)
+        started = relay
+        write_result(args, relay, "started", "", "")
         print(f"[ai-org relay] 開始：{relay.run_id}　記録：{relay.run_dir}")
         print("[ai-org relay] 止めるとき：案件画面の「一時停止を要求」、または relay.py stop --case …")
         relay.run(task, args.rounds)
+        write_result(args, relay, "done", "done", "")
         print(f"[ai-org relay] 終了しました。記録：{relay.run_dir}")
         return 0
     except (RelayStopped, OSError, ValueError) as error:
+        write_result(args, started, "stopped", classify(error), str(error))
         print(f"[ai-org relay] 止まりました：{error}", file=sys.stderr)
         return 1
     except KeyboardInterrupt:
+        write_result(args, started, "stopped", "user_stop", "利用者の操作で止めました。")
         print("[ai-org relay] 利用者の操作で止めました。", file=sys.stderr)
         return 1
+
+
+def write_result(args, relay, outcome, kind, reason):
+    """自動運転のための結果ファイル（--result-file）。書けなくても中継は止めない。"""
+    path = getattr(args, "result_file", None)
+    if not path:
+        return
+    data = {"outcome": outcome, "kind": kind, "reason": reason[:2000], "at": now(),
+            "run_id": relay.run_id if relay else None, "run_dir": str(relay.run_dir) if relay else None}
+    try:
+        Path(path).write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+    except OSError:
+        pass
 
 
 if __name__ == "__main__":
