@@ -2,7 +2,7 @@
 
 更新: 2026-12-16
 
-状態: 本人限定Secure MCP TunnelをRead/Use専用キーで起動。APIで本人組織・個人workspaceのみの関連付けを照合、doctorとruntime ready成功。OAuth metadata末尾/の307がHarpoon exact-targetで拒否される問題に、同一SDK handlerへの別名routeで対応。実HTTP試験とClaude/Gemini差分レビュー成功。修正版配置・ChatGPT実呼出の検証を継続中。一般公開なし。
+状態: 本人限定Secure MCP TunnelをRead/Use専用キーで起動。APIで本人組織・個人workspaceのみの関連付けを照合、doctorとruntime ready成功。OAuth metadata末尾/の307がHarpoon exact-targetで拒否される問題に、同一SDK handlerへの別名routeで対応。実HTTP試験とClaude/Gemini差分レビュー成功。修正版v0.3.0-rc.2をcommit/push・独立配置し全272件成功。ChatGPT画面のOAuth検出も成功し、token URLはTunnel shim、resourceはローカル設定と完全一致。本人用アプリの作成・専用redirect登録・OAuth承認は直前確認の返答待ちで、tool callはまだ未完了。一般公開なし。
 
 担当: Codex ai-org mcp-chatgpt（利用者の明示指示。ROLES.json未変更）
 

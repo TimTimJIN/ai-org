@@ -10,6 +10,10 @@
 - ローカルHTTPのOAuth経路登録には公式設定HARPOON_ALLOW_PLAINTEXT_HTTP=trueが必要。これはclient全体の設定なので、登録された7経路がすべて127.0.0.1:8766だけであることを確認。外向きcontrol planeはHTTPS、公開cloudflaredは無効。
 - OAuth metadata末尾/の307をHarpoonが拒否するため、ai-org側に同じSDK handlerの末尾/別名を追加。転送先の制限や認証を緩めない。ChatGPT実認証・tool callはまだ未完了。
 
+- 修正版v0.3.0-rc.2（75294fd）をGitHubへpushして独立clone。配置先で全272件成功、pip check成功。使う版v0.2.5は維持し、MCPサーバーだけrc.2へ切替。旧待受けプロセスの実コマンドを照合して停止し、待受けは引き続きloopbackのみ。
+- ChatGPT「プラグイン→追加→カスタム MCP サーバーを追加」でTunnel/OAuthを選択。metadata自動検出が成功し、token URLはTunnel shim、resourceはhttp://127.0.0.1:8766/mcpと完全一致。ユーザー定義client ai-org-default、シークレットなし、scope5件、PKCEで準備。最終アプリ作成とOAuthローカル承認は直前確認の返答待ち。専用callbackは旧固定callbackと異なるため、承認後に許可リストへ正確に登録する。
+- Git外Start-Tunnel.ps1はDPAPIキーを子プロセス環境へだけ復号し、公式managed runtimeを再利用/起動して要約状態を表示。profileは秘密の環境参照のみ。元の親環境はfinallyで復元する。PCの自動起動は未設定。ローカルMCPが稼働していることを先に確認する。
+
 ## 準備時点の記録
 
 - ai-orgは127.0.0.1:8766だけで待受け。公開Cloudflare/SSHトンネルのプロセスなし。有効なOAuth access/refresh tokenと共有案件は0件（準備時点）。
