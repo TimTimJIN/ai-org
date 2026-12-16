@@ -490,8 +490,14 @@ class HTTPTests(Fixture):
 
     def test_unauthenticated_flood_does_not_consume_authorized_quota(self):
         token = self.http.post("/token", data=self.grant()).json()["access_token"]
+        denied = []
         for _ in range(65):
-            self.http.post("/mcp", json={"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
+            # This test isolates quota separation. On Windows, sending a body
+            # after an early Connection: close denial can cause TCP RST instead
+            # of delivering the response; slow/oversized bodies are tested above.
+            denied.append(self.http.post("/mcp", content=b"").status_code)
+        self.assertEqual(denied.count(401), 60)
+        self.assertEqual(denied.count(429), 5)
         self.assertEqual(self.http.post("/mcp", json={}, headers={"Authorization": "Bearer " + token,
             "Accept": "application/json, text/event-stream"}).status_code, 400)
         # Malformed JSON-RPC is 400, not the unauthenticated lane's 429.
