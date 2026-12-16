@@ -48,3 +48,7 @@ Claude Pro Opus 5.5（https://claude.ai/chat/8febb419-5931-4226-88d1-ece373e9f84
 終了時の総合試験で[200,400]期待が[200,500]となる競合を検出。SDKのfrozen TokenErrorをgenerator context managerが再送出する際の__traceback__代入がFrozenInstanceErrorを起こしていた。State.connectをクラス式Transactionへ置換し、BEGIN IMMEDIATE、commit/rollback/close、元の例外の伝播を維持。二重発行の防止は既存のDELETE件数検査で成立していた。
 
 INSERT後の同じTokenError伝播とrollbackを検査。実HTTP同時交換には両要求のコード検証後に進むbarrierを追加し、必ず消費競合を通して[200,400]・access/refresh各1行を照合。MCP全48件成功。上記と同じClaude Pro/Geminiのチャットで実差分を再レビューし、高・中0、修正不要。初回の総合チェックは失敗として記録し、修正後の終了チェックを別途実施する。
+
+## ChatGPT実接続（2026-12-16）
+
+作成済み本人用アプリの専用callbackをローカル許可リストへ登録し、invalid_request（Redirect URI not registered）を解消。OAuth要求のproject/scopes/code照合→ローカル承認→Tunnel shimでコード交換→ChatGPT list_cases(default)の実呼出が成功しcases=[]。監査seq10/11のattempt/okと画面を照合、チェーン11件の検証成功。確認チャットと残るlive範囲はPRIVATE_MCP_TUNNEL.md。製品コード変更なし、設定と実接続の検証。

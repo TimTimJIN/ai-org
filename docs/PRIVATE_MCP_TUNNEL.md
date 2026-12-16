@@ -4,6 +4,22 @@
 
 利用者指示：外部へ一般公開せず、本人だけが使える非公開接続にする。ChatGPTで実際にツールを呼べるまで設定完了と扱わない。
 
+## ChatGPT実呼び出しの結果（2026-12-16）
+
+接続成功。利用者が作成したai-org personalのOAuth開始でinvalid_requestが表示された原因は、ChatGPT専用callbackがローカルclientの許可リストに未登録だったこと。作成済みアプリの専用callbackだけを登録し、設定検証・原子的置換後、実プロセスを照合してMCPを再起動した。ワイルドカード、任意callback、認証省略は追加していない。
+
+ChatGPTから改めて接続開始し、default/5 scopes/ブラウザー本人確認コードとpending要求を照合してローカルCLIで承認。Tunnel shim経由のコード交換が成功し、ChatGPT画面の「アプリの接続を続行する」が解消した。
+
+「チャットで試す」からlist_cases(project_id="default")を1回実行し、`{"cases":[]}`を確認。ローカル監査もai-org-default/default/list_casesのattempt(seq10)とok(seq11)が一致し、監査チェーン検証成功。試験で業務書き込みは0件。空配列は確認済み共有案件が0件という意味で、接続失敗ではない。
+
+確認チャット：https://chatgpt.com/c/6b21e9d0-ea80-83e8-88c6-07b6fff3f965
+
+案件outputs/mcp-chatgpt-live-evidence.jsonに秘密値を含めない証跡を保存。Git外connection.jsonのchatgpt_tool_call_verified=trueを設定。今回の修正はローカル設定のみで、製品コードはrc.3のまま。全273件の自動試験は前回finishで成功済み、今回の終了時にも実施する。
+
+残る確認範囲：15分経過後のrefresh、接続解除時のrevoke、登録/調査/停止再開/成果物のChatGPT live一連試験は今回未実施。各機能の隔離自動試験とは区別する。PC再起動後の自動起動は未設定で、MCPサーバーとTunnelクライアントの稼働が必要。
+
+利用時はChatGPTでai-org personalを指定し、project_idは現在defaultを使う。既存案件を見せるにはローカルでその案件だけをbind-caseし、成果物はpublishしたものだけを取得する。案件は自動で全共有されない。追加プロジェクトの分離には別client/projectの設定が必要。
+
 ## 現在の接続検証（2026-12-16）
 
 - 本人がキーをDPAPI保存し、Read/Useキーで公式API認証成功。組織・workspaceが各1件で本人限定の設定と一致。doctorの必須項目はすべて成功、managed runtimeはprocess_running/healthy/ready=true。
