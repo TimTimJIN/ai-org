@@ -36,3 +36,9 @@ ROLES.jsonと中核hubの実装は変更していない。ユーザー指示に�
 - ChatGPT Projectの名前や引数を認証に使わず、静的OAuth clientにai-org projectを固定。ChatGPT内Project IDの証明は行わない。
 
 運用と再現コマンドは[MCPガイド](MCP.md)を参照。常用公開はHTTPS到達と実モデル試験を終えてから行う。
+
+## Secure MCP Tunnel互換修正（2026-12-16）
+
+OAuthメタデータの末尾/付きURLを同じSDK handlerで直接処理する別名routeを追加。トンネルのexact-target制限は緩めず、既存Security境界・OAuth/PKCE/ACLを維持。follow_redirects=Falseの実HTTPで200/JSON一致/Locationなし/no-store/偽Host403を確認。test_mcp.pyは42件成功（別ファイル5件は総合検証で実施）。
+
+Claude Pro Opus 5.5（https://claude.ai/chat/8febb419-5931-4226-88d1-ece373e9f84d）とGemini（https://gemini.google.com/u/1/app/d004b014b54a25ad）が提示実差分を読み取りレビューし、高・中0。Tunnel/SDKの動作は説明に基づく範囲で、製品実呼出の代替ではない。Claudeの運用確認事項は、登録転送先が127.0.0.1:8766だけであること、resource/redirect一致、更新・失効を実接続で確認すること。

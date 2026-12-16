@@ -4,7 +4,13 @@
 
 利用者指示：外部へ一般公開せず、本人だけが使える非公開接続にする。ChatGPTで実際にツールを呼べるまで設定完了と扱わない。
 
-## 現在の状態
+## 現在の接続検証（2026-12-16）
+
+- 本人がキーをDPAPI保存し、Read/Useキーで公式API認証成功。組織・workspaceが各1件で本人限定の設定と一致。doctorの必須項目はすべて成功、managed runtimeはprocess_running/healthy/ready=true。
+- ローカルHTTPのOAuth経路登録には公式設定HARPOON_ALLOW_PLAINTEXT_HTTP=trueが必要。これはclient全体の設定なので、登録された7経路がすべて127.0.0.1:8766だけであることを確認。外向きcontrol planeはHTTPS、公開cloudflaredは無効。
+- OAuth metadata末尾/の307をHarpoonが拒否するため、ai-org側に同じSDK handlerの末尾/別名を追加。転送先の制限や認証を緩めない。ChatGPT実認証・tool callはまだ未完了。
+
+## 準備時点の記録
 
 - ai-orgは127.0.0.1:8766だけで待受け。公開Cloudflare/SSHトンネルのプロセスなし。有効なOAuth access/refresh tokenと共有案件は0件（準備時点）。
 - config/private状態はWindows利用者とSYSTEMだけのNTFS ACL。管理者や同一利用者権限の悪意あるソフトまで排除する境界ではない。

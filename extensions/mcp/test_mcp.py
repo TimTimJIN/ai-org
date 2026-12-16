@@ -369,6 +369,16 @@ class HTTPTests(Fixture):
         self.assertEqual(response.json()["resource"], self.auth.resource)
         self.assertEqual(self.http.get("/.well-known/oauth-authorization-server").status_code, 200)
 
+    def test_metadata_trailing_slash_needs_no_redirect_for_tunnel(self):
+        path = "/.well-known/oauth-authorization-server"
+        canonical = self.http.get(path)
+        alias = self.http.get(path + "/")
+        self.assertEqual(alias.status_code, 200)
+        self.assertNotIn("location", alias.headers)
+        self.assertEqual(alias.json(), canonical.json())
+        self.assertIn("no-store", alias.headers["cache-control"])
+        self.assertEqual(self.http.get(path + "/", headers={"Host": "attacker.example"}).status_code, 403)
+
     def test_host_origin_body_limits(self):
         self.assertEqual(self.http.get("/health", headers={"Host": "attacker.example"}).status_code, 403)
         self.assertEqual(self.http.get("/health", headers={"Origin": "https://attacker.example"}).status_code, 403)

@@ -330,6 +330,14 @@ h1{{font-size:24px}}strong{{color:#8a4b00}}a{{color:#0b5cad}}code{{overflow-wrap
 <p>有効期限は5分です。身に覚えがなければ、このページを閉じてください。</p></article></html>''')
 
     app = mcp.streamable_http_app()
+    # Issuer URLs are normalized to a trailing slash. Tunnel's exact-target
+    # OAuth forwarding may request this spelling and correctly reject a redirect
+    # to a different path. Serve the same SDK metadata handler at both spellings.
+    from starlette.routing import Route
+    metadata_path = "/.well-known/oauth-authorization-server"
+    metadata_route = next(route for route in app.routes if route.path == metadata_path)
+    app.router.routes.append(Route(metadata_path + "/", endpoint=metadata_route.endpoint,
+                                   methods=metadata_route.methods))
     original_lifespan = app.router.lifespan_context
 
     @asynccontextmanager

@@ -2,9 +2,8 @@
 
 更新: 2026-12-16
 
-状態: ChatGPT MCP拡張v0.3.0-rc.1を配置済み。本人1名のPersonal組織と同じ個人用ChatGPTアカウントをCometで確認し、利用者の直前承認を受けSecure MCP Tunnel「ai-org-personal」を作成。ローカルprofileとDPAPIキー保存補助を準備。実行用キーの本人作成・安全入力待ちでdaemon/ChatGPT実呼出は未完了。一般公開せず既存の認証・ACLを維持。
+状態: 本人限定Secure MCP TunnelをRead/Use専用キーで起動。APIで本人組織・個人workspaceのみの関連付けを照合、doctorとruntime ready成功。OAuth metadata末尾/の307がHarpoon exact-targetで拒否される問題に、同一SDK handlerへの別名routeで対応。実HTTP試験とClaude/Gemini差分レビュー成功。修正版配置・ChatGPT実呼出の検証を継続中。一般公開なし。
 
-キー保存補助の起動環境の不具合を修正。Securityモジュールの自動解決を使わず、ホスト付属モジュールを指定して入力前にDPAPI自己試験を行う。実際と同じ別プロセス起動で5.1/7の両方が成功。キー保存ファイルは未作成で、本人の再入力を待つ。MCP製品コードと権限は変更していない。
 担当: Codex ai-org mcp-chatgpt（利用者の明示指示。ROLES.json未変更）
 
 ## MCP拡張（2026-12-16）
