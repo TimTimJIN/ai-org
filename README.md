@@ -90,7 +90,8 @@ ChatGPT向けMCP拡張を `extensions/mcp/` に追加しました。OAuth/PKCE�
 ```
 
 - `dev_roots` の下で、案件と結び付いていない（`.ai-org.json` がない）リポジトリへの書き込み（Claude Code）とコミット・push（git フック）を止める。`exclude` の下と、`dev_roots` の外には効かない。
-- 新しい開発の始め方：下書きを受信箱に置く → 利用者が案件画面で確定 → `ai_org.py start` → `python <使う版>/extensions/dev/dev.py register --project <リポジトリ> --case <案件ID> --token-file <パス> [--status-file STATUS.md] [--check-json "[…]"]`。register は、その案件の編集権を持つ会話だけが行え、既存の `.ai-org.json` は上書きしない。
+- 案件の確定（画面なし）：`python <使う版>/hub/workspace_hub.py confirm-draft --draft <下書きID> --agent "<担当名>" [--plan claude-implements|codex-implements] [--no-alternate]`。受信箱の下書きを、内容を変えずにそのまま案件にする（担当予定の既定は画面と同じ）。確定できるのは、このPCの `queue-draft` で置き、その後に変更されていない下書きだけ（`queue-draft` が `inbox\local\<下書きID>.json` に内容のハッシュを残す）。MCP など外部から登録された下書き、この印がない以前の下書きは断るので、案件画面（MCP は `manage.py confirm-case`）で確定する。確定した担当名は TASK.json の `confirmed_by` に残る（ROLES.json の `changed_by` は担当予定の保存や交互の入れ替えで上書きされる）。利用者が AI に確定を任せたときに使う。ローカルのコマンドだけで、MCP（リモート）には出さない。同じ Windows ユーザーで動く AI は印のファイルも書けるので、故意の偽装は防げない。
+- 新しい開発の始め方：下書きを受信箱に置く → 利用者が案件画面で確定（任された場合は AI が confirm-draft） → `ai_org.py start` → `python <使う版>/extensions/dev/dev.py register --project <リポジトリ> --case <案件ID> --token-file <パス> [--status-file STATUS.md] [--check-json "[…]"]`。register は、その案件の編集権を持つ会話だけが行え、既存の `.ai-org.json` は上書きしない。
 - 全リポジトリに効かせるには、git の共通設定 `core.hooksPath` を `<使う版>/extensions/dev/githooks` に、Claude Code のユーザー設定に編集前フックを入れる。いずれも利用者の設定の変更なので、項目ごとに利用者の確認を得る（`docs/MIGRATION.md` の段階3）。
 
 ### 防げない範囲

@@ -6,6 +6,7 @@ from pathlib import Path
 import re
 from tempfile import TemporaryDirectory
 import time
+import unicodedata
 import uuid
 from hashlib import sha256
 
@@ -21,6 +22,21 @@ MAX_BYTES = 200000
 
 def now():
     return datetime.now(timezone.utc).isoformat()
+
+
+def draft_digest(draft):
+    canonical = json.dumps(draft, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    return sha256(canonical.encode("utf-8")).hexdigest()
+
+
+def valid_agent_name(agent):
+    if not isinstance(agent, str):
+        return None
+    agent = agent.strip()
+    if not agent or len(agent) > 200 or any(ord(c) < 32 or ord(c) == 127 or unicodedata.category(c) in ("Cc", "Cf")
+                                            for c in agent):
+        return None
+    return agent
 
 
 def write_new_json(path, value):
@@ -121,6 +137,11 @@ class CaseStore:
         draft_id = uuid.uuid4().hex
         self.inside(self.root.parent, self.inbox)
         self.inbox.mkdir(exist_ok=True)
+        # Origin mark for confirm-draft: only drafts queued by this local command
+        # (not remote intake such as MCP register_case) may be confirmed without the window.
+        marks = self.inbox / "local"
+        marks.mkdir(exist_ok=True)
+        write_new_json(marks / (draft_id + ".json"), {"draft_id": draft_id, "sha256": draft_digest(draft)})
         write_new_json(self.inbox / (draft_id + ".json"), draft)
         return draft_id
 
@@ -174,7 +195,7 @@ class CaseStore:
                 "reviewer": reviewer, "work_phase": work["phase"]}
 
     def create(self, title, objective, acceptance="", plan=DEFAULT_PLAN, *, draft_id=None,
-               alternate=DEFAULT_ALTERNATE):
+               alternate=DEFAULT_ALTERNATE, confirmed_by=None):
         title, objective, acceptance = validate_case_fields(title, objective, acceptance)
         require_plan(plan)
         if not isinstance(alternate, bool):
@@ -186,27 +207,56 @@ class CaseStore:
         if draft_id is not None:
             with TemporaryDirectory(prefix=".draft-", dir=self.root) as temporary:
                 staged = Path(temporary) / case_id
-                task = self.write_case(staged, case_id, title, objective, acceptance, plan, alternate)
+                task = self.write_case(staged, case_id, title, objective, acceptance, plan, alternate,
+                                       confirmed_by)
                 try:
                     os.rename(staged, path)
                 except FileExistsError as error:
                     raise ValueError("この下書きから案件がすでに作成されています。") from error
                 return task
-        return self.write_case(path, case_id, title, objective, acceptance, plan, alternate)
+        return self.write_case(path, case_id, title, objective, acceptance, plan, alternate, confirmed_by)
 
-    def write_case(self, path, case_id, title, objective, acceptance, plan, alternate=DEFAULT_ALTERNATE):
+    def confirm_draft(self, draft_id, agent, plan=DEFAULT_PLAN, alternate=DEFAULT_ALTERNATE):
+        """Create the case from an inbox draft without the window (local command only).
+
+        The draft is used as queued. Only drafts carrying the local origin mark
+        written by queue_draft, with an unchanged digest, are accepted; remote
+        intake (MCP) stays for the window or its own operator command. The
+        confirming agent is recorded in TASK.json (confirmed_by).
+        """
+        name = valid_agent_name(agent)
+        if name is None:
+            raise ValueError("--agent に担当名を1行（200文字以内、制御文字なし）で指定してください。")
+        draft = self.inbox_draft(draft_id)
+        mark = self.inbox / "local" / (draft_id + ".json")
+        self.inside(self.inbox, mark)
+        try:
+            recorded = json.loads(bounded_text(mark)) if mark.is_file() else None
+        except (OSError, ValueError):
+            recorded = None
+        if (not isinstance(recorded, dict) or recorded.get("draft_id") != draft_id
+                or recorded.get("sha256") != draft_digest(draft)):
+            raise ValueError("この下書きはこのPCの queue-draft で置かれたものと確認できません"
+                             "（外部からの登録か、置いた後に変更された可能性があります）。案件画面で確認して確定してください。")
+        return self.create(draft["title"], draft["objective"], draft["acceptance"], plan,
+                           draft_id=draft_id, alternate=alternate, confirmed_by=name)
+
+    def write_case(self, path, case_id, title, objective, acceptance, plan, alternate=DEFAULT_ALTERNATE,
+                   confirmed_by=None):
         path.mkdir()
         (path / "outputs").mkdir()
         (path / "feedback").mkdir()
         task = {"id": case_id, "title": title, "objective": objective,
                 "acceptance": acceptance, "created_at": now(), "schema_version": 1}
+        if confirmed_by:
+            task["confirmed_by"] = {"agent": confirmed_by, "via": "confirm-draft"}
         (path / "AGENTS.md").write_text(CASE_INSTRUCTIONS, encoding="utf-8")
         (path / "CLAUDE.md").write_text("# 案件の共通指示\n\n@AGENTS.md\n", encoding="utf-8")
         (path / "STATUS.md").write_text(
             "# 作業状況\n\n状態: 未着手（案件を準備済み・AI未起動）\n担当: 未設定\n"
             "\n## 成果物\n未作成\n\n## 検証・レビュー\n未実施\n\n## 反映済みコメント\nなし\n"
             "\n## 次の作業\nTASK.jsonを読み、目的と受け入れ条件を確認する。\n", encoding="utf-8")
-        write_new_json(path / "ROLES.json", self.role_record(case_id, plan, alternate))
+        write_new_json(path / "ROLES.json", self.role_record(case_id, plan, alternate, changed_by=confirmed_by))
         # Manifest is published last; incomplete case setup never appears in the list.
         write_new_json(path / "TASK.json", task)
         return task
@@ -456,6 +506,11 @@ if __name__ == "__main__":
     queued.add_argument("--file", help="UTF-8 JSONファイル。省略時は標準入力")
     status = sub.add_parser("draft-status", help="元の会話で下書きの案件作成状況を確認する")
     status.add_argument("--draft", required=True)
+    confirm = sub.add_parser("confirm-draft", help="受信箱の下書きを、画面を開かずにそのまま案件として確定する")
+    confirm.add_argument("--draft", required=True)
+    confirm.add_argument("--agent", required=True, help="確定した担当名（TASK.json・ROLES.json に記録）")
+    confirm.add_argument("--plan", choices=sorted(ROLE_PLANS), default=DEFAULT_PLAN, help="担当予定")
+    confirm.add_argument("--no-alternate", action="store_true", help="実装とレビューを交互にしない")
     ack = sub.add_parser("acknowledge")
     for name in ("case", "comment", "agent", "note"):
         ack.add_argument("--" + name, required=True)
@@ -489,6 +544,14 @@ if __name__ == "__main__":
     elif args.command == "draft-status":
         try:
             print(json.dumps(CaseStore().draft_status(args.draft), ensure_ascii=False))
+        except (OSError, ValueError) as error:
+            parser.exit(1, str(error) + "\n")
+    elif args.command == "confirm-draft":
+        try:
+            store = CaseStore()
+            task = store.confirm_draft(args.draft, args.agent, args.plan, not args.no_alternate)
+            print(json.dumps({"case_id": task["id"], "folder": str(store.folder(task["id"])),
+                              "title": task["title"], "status": "created"}, ensure_ascii=False))
         except (OSError, ValueError) as error:
             parser.exit(1, str(error) + "\n")
     elif args.command == "acknowledge":
