@@ -16,6 +16,7 @@
 - 公式CLI initでai-org-personal profileを保護ディレクトリーへ作成。MCP/healthともloopbackのみ。キー参照はenv:AI_ORG_TUNNEL_CONTROL_KEY。daemonは未起動。
 - Runtime API keyは既存0件。作成フォームをOwned by You、Default project、名前ai-org-tunnel-runtime、Restricted/Tunnels Read+Useの2権限だけに準備し、Create secret keyは押していない。
 - キーの作成と入力は本人の操作を待つ。Git外のSave-Control-Key.ps1がRead-Host -AsSecureStringで受け取り、Windows DPAPIで暗号化したcontrol-plane-key.dpapiだけを保存する。親ディレクトリーのACLは本人/SYSTEMのみ。キー値を会話に貼らない。
+- キー入力補助は、起動するホスト自身の `$PSHOME/Modules/Microsoft.PowerShell.Security` を明示読み込みし、入力前にDPAPI暗号化/復号の自己試験を行う。PowerShell 7からStart-Processで5.1を起動すると、継承したモジュール検索パスによってSecurityの自動読込が失敗する事例を再現したため。`-CheckOnly` は秘密値を要求せず自己試験だけを行い、同じStart-Process経路のWindows PowerShell 5.1とPowerShell 7で成功を確認。既存の保存ファイルは上書きしない。
 
 ## 接続後までの確認
 
