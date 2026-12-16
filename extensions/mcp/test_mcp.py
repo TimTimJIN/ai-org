@@ -10,6 +10,7 @@ import tempfile
 import threading
 import time
 import unittest
+from unittest.mock import patch
 from urllib.parse import parse_qs, urlsplit
 
 import httpx
@@ -289,12 +290,34 @@ class ServiceTests(Fixture):
         task = self.service.store.read(result["case_id"])
         self.assertEqual((task["title"], task["objective"], task["acceptance"]), ("Remote", "Plan", "Done"))
         self.assertTrue(task["confirmed_by"]["agent"].startswith("MCP alpha"))
+        self.assertEqual(task["confirmed_by"]["via"], "mcp confirm_case")
+        for bad in (None, 12345, ["x"]):
+            with self.assertRaises(ValueError):
+                self.call("confirm_case", draft_id=bad)
         self.assertEqual(self.call("get_registration", draft_id=draft["draft_id"])["status"], "confirmed")
         self.assertIn(result["case_id"], str(self.call("list_cases")))
         self.assertEqual(self.service.call(beta, "beta", "list_cases", {})["cases"], [])
         no_write = self.token.model_copy(update={"scopes": ["cases:read"]})
         with self.assertRaises(Denied):
             self.service.call(no_write, "alpha", "confirm_case", {"draft_id": draft["draft_id"]})
+
+    def test_confirm_case_after_local_or_concurrent_confirm_binds_once(self):
+        draft = self.call("register_case", title="Raced", objective="Plan", acceptance="", request_key="race")
+        # Local confirm (CLI/window) wins first; the remote confirm then binds the same case.
+        self.service.store.confirm_draft(draft["draft_id"], "Claude Code local")
+        result = self.call("confirm_case", draft_id=draft["draft_id"])
+        self.assertEqual(result["case_id"], "case-" + draft["draft_id"])
+        self.assertEqual(self.service.store.read(result["case_id"])["confirmed_by"]["agent"], "Claude Code local")
+        # Lost rename race: folder appears between the existence check and the rename.
+        raced = self.call("register_case", title="Raced2", objective="Plan", acceptance="", request_key="race2")
+        real = self.service.store.confirm_draft
+
+        def lose(draft_id, agent, **kwargs):
+            real(draft_id, "Claude Code other")
+            return real(draft_id, agent, **kwargs)
+        with patch.object(self.service.store, "confirm_draft", side_effect=lose):
+            self.assertEqual(self.call("confirm_case", draft_id=raced["draft_id"])["status"], "confirmed")
+        self.assertIn("case-" + raced["draft_id"], str(self.call("list_cases")))
 
     def test_cross_project_jobs_and_artifacts(self):
         job = self.call("request_research", case_id=self.case, task="Compare", profile="claude", request_key="x")

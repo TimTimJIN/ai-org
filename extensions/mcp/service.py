@@ -80,19 +80,28 @@ class Service:
         if action == "confirm_case":
             # The user operates ai-org from Claude/ChatGPT, so a project may confirm its own
             # registered draft without the local window (same result as manage.py confirm-case).
-            if not re.fullmatch(r"[0-9a-f]{32}", args["draft_id"]):
+            draft_id = args.get("draft_id")
+            if not isinstance(draft_id, str) or not re.fullmatch(r"[0-9a-f]{32}", draft_id):
                 raise ValueError("Invalid draft")
-            if not db.execute("SELECT 1 FROM requests WHERE project=? AND json_extract(result,'$.draft_id')=?", (project, args["draft_id"])).fetchone():
+            # Only the project that registered this draft may confirm or bind it.
+            if not db.execute("SELECT 1 FROM requests WHERE project=? AND json_extract(result,'$.draft_id')=?", (project, draft_id)).fetchone():
                 raise Denied("Draft unavailable")
-            case_id = "case-" + args["draft_id"]
+            case_id = "case-" + draft_id
             owner = db.execute("SELECT project FROM cases WHERE case_id=?", (case_id,)).fetchone()
             if owner and owner[0] != project:
                 raise Denied("Case unavailable")
             if not self.store.folder(case_id).exists():
-                self.store.confirm_draft(args["draft_id"], f"MCP {project} ({actor or 'unknown'})"[:200])
+                try:
+                    self.store.confirm_draft(draft_id, f"MCP {project} ({actor or 'unknown'})"[:200], via="mcp confirm_case")
+                except ValueError:
+                    # A concurrent confirm (CLI, window or another call) may have won the rename;
+                    # the case it published is the same draft, so treat that as confirmed.
+                    if not self.store.folder(case_id).exists():
+                        raise
+            # Files are not rolled back with the transaction; a retry re-reads and re-binds.
             self.store.read(case_id)
             db.execute("INSERT OR IGNORE INTO cases VALUES(?,?)", (case_id, project))
-            return {"draft_id": args["draft_id"], "case_id": case_id, "status": "confirmed"}
+            return {"draft_id": draft_id, "case_id": case_id, "status": "confirmed"}
         if action == "list_cases":
             rows = db.execute("SELECT case_id FROM cases WHERE project=? ORDER BY case_id LIMIT 200", (project,))
             return {"cases": [{"case_id": r[0], "title": self.store.read(r[0])["title"]} for r in rows]}

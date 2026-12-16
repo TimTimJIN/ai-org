@@ -206,7 +206,7 @@ class CaseStore:
                 return task
         return self.write_case(path, case_id, title, objective, acceptance, plan, alternate, confirmed_by)
 
-    def confirm_draft(self, draft_id, agent, plan=DEFAULT_PLAN, alternate=DEFAULT_ALTERNATE):
+    def confirm_draft(self, draft_id, agent, plan=DEFAULT_PLAN, alternate=DEFAULT_ALTERNATE, via="confirm-draft"):
         """Create the case from an inbox draft without the window (CLI and MCP confirm_case).
 
         By design any inbox draft (local queue-draft or remote intake such as
@@ -217,10 +217,12 @@ class CaseStore:
         """
         name = valid_agent_name(agent)
         if name is None:
-            raise ValueError("--agent に担当名を1行（200文字以内、制御文字なし）で指定してください。")
+            raise ValueError("確定した担当名を1行（200文字以内、制御文字なし）で指定してください。")
+        if via not in ("confirm-draft", "mcp confirm_case"):
+            raise ValueError("確定の経路が不正です。")
         draft = self.inbox_draft(draft_id)
         return self.create(draft["title"], draft["objective"], draft["acceptance"], plan,
-                           draft_id=draft_id, alternate=alternate, confirmed_by=name)
+                           draft_id=draft_id, alternate=alternate, confirmed_by=(name, via))
 
     def write_case(self, path, case_id, title, objective, acceptance, plan, alternate=DEFAULT_ALTERNATE,
                    confirmed_by=None):
@@ -230,14 +232,15 @@ class CaseStore:
         task = {"id": case_id, "title": title, "objective": objective,
                 "acceptance": acceptance, "created_at": now(), "schema_version": 1}
         if confirmed_by:
-            task["confirmed_by"] = {"agent": confirmed_by, "via": "confirm-draft"}
+            task["confirmed_by"] = {"agent": confirmed_by[0], "via": confirmed_by[1]}
         (path / "AGENTS.md").write_text(CASE_INSTRUCTIONS, encoding="utf-8")
         (path / "CLAUDE.md").write_text("# 案件の共通指示\n\n@AGENTS.md\n", encoding="utf-8")
         (path / "STATUS.md").write_text(
             "# 作業状況\n\n状態: 未着手（案件を準備済み・AI未起動）\n担当: 未設定\n"
             "\n## 成果物\n未作成\n\n## 検証・レビュー\n未実施\n\n## 反映済みコメント\nなし\n"
             "\n## 次の作業\nTASK.jsonを読み、目的と受け入れ条件を確認する。\n", encoding="utf-8")
-        write_new_json(path / "ROLES.json", self.role_record(case_id, plan, alternate, changed_by=confirmed_by))
+        write_new_json(path / "ROLES.json", self.role_record(case_id, plan, alternate,
+                                                                 changed_by=confirmed_by[0] if confirmed_by else None))
         # Manifest is published last; incomplete case setup never appears in the list.
         write_new_json(path / "TASK.json", task)
         return task
