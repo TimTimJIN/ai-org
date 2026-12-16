@@ -52,6 +52,16 @@ class Fixture(unittest.TestCase):
 
 
 class ServiceTests(Fixture):
+    def test_transaction_preserves_frozen_oauth_error_and_rolls_back(self):
+        error = TokenError("invalid_grant", "Already consumed")
+        with self.assertRaises(TokenError) as caught:
+            with self.state.connect() as db:
+                db.execute("INSERT INTO cases VALUES(?,?)", ("rollback-test", "alpha"))
+                raise error
+        self.assertIs(caught.exception, error)
+        with self.state.connect() as db:
+            self.assertIsNone(db.execute("SELECT 1 FROM cases WHERE case_id='rollback-test'").fetchone())
+
     def test_local_stop_cannot_be_resumed_remotely(self):
         from case_editing import CaseEditing
         editing = CaseEditing(self.service.store, self.case)
@@ -517,11 +527,30 @@ class HTTPTests(Fixture):
     def test_concurrent_code_exchange_one_winner(self):
         from concurrent.futures import ThreadPoolExecutor
         data = self.grant()
+        # Force both requests to validate the code before either consumes it.
+        # Otherwise scheduling can miss the provider's already-consumed branch.
+        original_load = self.auth.load_authorization_code
+        both_loaded = asyncio.Event()
+        loaded = 0
+
+        async def load_together(*args):
+            nonlocal loaded
+            code = await original_load(*args)
+            loaded += 1
+            if loaded == 2:
+                both_loaded.set()
+            await asyncio.wait_for(both_loaded.wait(), 5)
+            return code
+
+        self.auth.load_authorization_code = load_together
         def exchange(_):
             with httpx.Client(trust_env=False) as client:
                 return client.post(self.base + "/token", data=data).status_code
         with ThreadPoolExecutor(max_workers=2) as pool:
             self.assertEqual(sorted(pool.map(exchange, range(2))), [200, 400])
+        with self.state.connect() as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM oauth WHERE kind='access'").fetchone()[0], 1)
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM oauth WHERE kind='refresh'").fetchone()[0], 1)
 
     def test_real_sdk_initialize_tools_and_project_acl(self):
         data = self.grant()

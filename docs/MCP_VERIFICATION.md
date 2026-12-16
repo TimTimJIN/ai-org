@@ -42,3 +42,9 @@ ROLES.jsonと中核hubの実装は変更していない。ユーザー指示に�
 OAuthメタデータの末尾/付きURLを同じSDK handlerで直接処理する別名routeを追加。トンネルのexact-target制限は緩めず、既存Security境界・OAuth/PKCE/ACLを維持。follow_redirects=Falseの実HTTPで200/JSON一致/Locationなし/no-store/偽Host403を確認。test_mcp.pyは42件成功（別ファイル5件は総合検証で実施）。
 
 Claude Pro Opus 5.5（https://claude.ai/chat/8febb419-5931-4226-88d1-ece373e9f84d）とGemini（https://gemini.google.com/u/1/app/d004b014b54a25ad）が提示実差分を読み取りレビューし、高・中0。Tunnel/SDKの動作は説明に基づく範囲で、製品実呼出の代替ではない。Claudeの運用確認事項は、登録転送先が127.0.0.1:8766だけであること、resource/redirect一致、更新・失効を実接続で確認すること。
+
+### 同時認可コード交換の拒否応答（2026-12-16）
+
+終了時の総合試験で[200,400]期待が[200,500]となる競合を検出。SDKのfrozen TokenErrorをgenerator context managerが再送出する際の__traceback__代入がFrozenInstanceErrorを起こしていた。State.connectをクラス式Transactionへ置換し、BEGIN IMMEDIATE、commit/rollback/close、元の例外の伝播を維持。二重発行の防止は既存のDELETE件数検査で成立していた。
+
+INSERT後の同じTokenError伝播とrollbackを検査。実HTTP同時交換には両要求のコード検証後に進むbarrierを追加し、必ず消費競合を通して[200,400]・access/refresh各1行を照合。MCP全48件成功。上記と同じClaude Pro/Geminiのチャットで実差分を再レビューし、高・中0、修正不要。初回の総合チェックは失敗として記録し、修正後の終了チェックを別途実施する。

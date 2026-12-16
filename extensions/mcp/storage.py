@@ -1,5 +1,5 @@
 """Private MCP state. No model text or credentials are written to the audit trail."""
-from contextlib import contextmanager, closing
+from contextlib import closing
 from hashlib import sha256
 import json
 import os
@@ -11,6 +11,33 @@ import uuid
 
 def digest(value):
     return sha256(value.encode()).hexdigest()
+
+
+class Transaction:
+    """Avoid generator context managers mutating frozen SDK error tracebacks."""
+    def __init__(self, path):
+        self.path = path
+
+    def __enter__(self):
+        self.db = sqlite3.connect(self.path, timeout=15)
+        self.db.row_factory = sqlite3.Row
+        try:
+            self.db.execute("PRAGMA foreign_keys=ON")
+            self.db.execute("BEGIN IMMEDIATE")
+        except BaseException:
+            self.db.close()
+            raise
+        return self.db
+
+    def __exit__(self, exc_type, exc_value, traceback):
+        try:
+            if exc_type is None:
+                self.db.commit()
+            else:
+                self.db.rollback()
+        finally:
+            self.db.close()
+        return False
 
 
 class State:
@@ -53,20 +80,8 @@ class State:
                     BEGIN SELECT RAISE(ABORT, 'append only'); END;
             """)
 
-    @contextmanager
     def connect(self):
-        db = sqlite3.connect(self.path, timeout=15)
-        db.row_factory = sqlite3.Row
-        try:
-            db.execute("PRAGMA foreign_keys=ON")
-            db.execute("BEGIN IMMEDIATE")
-            yield db
-            db.commit()
-        except BaseException:
-            db.rollback()
-            raise
-        finally:
-            db.close()
+        return Transaction(self.path)
 
     def event(self, db, actor, project, action, target, outcome):
         last = db.execute("SELECT seq,hash FROM audit ORDER BY seq DESC LIMIT 1").fetchone()
