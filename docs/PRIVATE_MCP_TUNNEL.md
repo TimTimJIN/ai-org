@@ -11,7 +11,11 @@
 - 公式openai/tunnel-clientのv0.0.23 Windows amd64版をLOCALAPPDATA/ai-org/tools/tunnel-client-v0.0.23へ導入。GitHub release asset digestとダウンロードZIPのSHA256を照合。
 - ZIP SHA256：9a6916c05318ec1eca4caeb2b1706e6f888560476633784aa93b887519bc5e36。
 - --version、help quickstart、help oauth、runtimes list、profiles listを実行。既存のローカルmanaged runtime/alias/profileなし。トンネルはまだ起動していない。
-- 作業用ブラウザーのPlatformとChatGPTは未ログイン。本人のアカウントを利用者が選んでログインしてから、既存資源・アクセス範囲を確認する。
+- 利用者がCometへログイン。PlatformのPersonal組織は本人Owner1名、ChatGPTも同じアカウント/Proであることを画面で確認。作業用IABの未ログイン画面とは別なので、ログインのやり直しを求めない。
+- 利用者の直前承認を受けai-org-personalを作成し、Personal組織と個人用ChatGPT workspaceの1件だけを関連付けた。IDの正本はGit外のLOCALAPPDATA/ai-org/mcp/secure-tunnel/connection.json。
+- 公式CLI initでai-org-personal profileを保護ディレクトリーへ作成。MCP/healthともloopbackのみ。キー参照はenv:AI_ORG_TUNNEL_CONTROL_KEY。daemonは未起動。
+- Runtime API keyは既存0件。作成フォームをOwned by You、Default project、名前ai-org-tunnel-runtime、Restricted/Tunnels Read+Useの2権限だけに準備し、Create secret keyは押していない。
+- キーの作成と入力は本人の操作を待つ。Git外のSave-Control-Key.ps1がRead-Host -AsSecureStringで受け取り、Windows DPAPIで暗号化したcontrol-plane-key.dpapiだけを保存する。親ディレクトリーのACLは本人/SYSTEMのみ。キー値を会話に貼らない。
 
 ## 接続後までの確認
 

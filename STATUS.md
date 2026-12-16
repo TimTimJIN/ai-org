@@ -2,7 +2,7 @@
 
 更新: 2026-12-16
 
-状態: ChatGPT MCP拡張v0.3.0-rc.1を配置済み。利用者指示により一般公開せず、個人用Secure MCP Tunnelで接続する。公式クライアントv0.0.23をSHA256照合して導入。Platform/ChatGPTへの本人ログイン待ちで、個人organization/workspace・権限・既存tunnel/keyの確認とChatGPT実呼出は未完了。ローカル限定待受けと既存の認証・ACLを維持。
+状態: ChatGPT MCP拡張v0.3.0-rc.1を配置済み。本人1名のPersonal組織と同じ個人用ChatGPTアカウントをCometで確認し、利用者の直前承認を受けSecure MCP Tunnel「ai-org-personal」を作成。ローカルprofileとDPAPIキー保存補助を準備。実行用キーの本人作成・安全入力待ちでdaemon/ChatGPT実呼出は未完了。一般公開せず既存の認証・ACLを維持。
 担当: Codex ai-org mcp-chatgpt（利用者の明示指示。ROLES.json未変更）
 
 ## MCP拡張（2026-12-16）
