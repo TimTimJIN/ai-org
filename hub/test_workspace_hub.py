@@ -50,23 +50,14 @@ class CaseTests(unittest.TestCase):
         self.assertEqual(self.store.draft_status(draft_id)["status"], "pending")
         self.assertEqual(self.store.list()[0], [])
 
-    def test_confirm_draft_refuses_remote_or_changed_drafts(self):
-        # Remote intake (e.g. MCP register_case) writes into the inbox without the local mark.
+    def test_confirm_draft_accepts_remote_intake_drafts(self):
+        # Drafts written by remote intake (e.g. MCP register_case) are confirmable by design.
         remote_id = "ab" * 16
         self.store.inbox.mkdir(exist_ok=True)
         write_new_json(self.store.inbox / (remote_id + ".json"), {"title": "外部", "objective": "o", "acceptance": ""})
-        with self.assertRaises(ValueError):
-            self.store.confirm_draft(remote_id, "Claude Code test")
-        self.assertEqual(self.store.draft_status(remote_id)["status"], "pending")
-        # A locally queued draft changed after queueing is refused too.
-        local_id = self.store.queue_draft(b'{"title":"t","objective":"o"}')
-        path = self.store.inbox / (local_id + ".json")
-        path.write_text(json.dumps({"title": "t", "objective": "changed", "acceptance": ""}), encoding="utf-8")
-        with self.assertRaises(ValueError):
-            self.store.confirm_draft(local_id, "Claude Code test")
-        self.assertEqual(self.store.list()[0], [])
-        # The window still lists both drafts for a human to confirm.
-        self.assertEqual({d for d, _ in self.store.pending_drafts()[0]}, {remote_id, local_id})
+        task = self.store.confirm_draft(remote_id, "ChatGPT test")
+        self.assertEqual((task["id"], task["title"]), ("case-" + remote_id, "外部"))
+        self.assertEqual(self.store.pending_drafts()[0], [])
 
     def test_ui_create_does_not_record_confirmed_by(self):
         task = self.store.create("画面", "作る")

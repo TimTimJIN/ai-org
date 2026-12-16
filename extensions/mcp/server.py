@@ -249,8 +249,13 @@ def build_app(config, start_worker=True):
 
     @mcp.tool(annotations=write)
     async def register_case(project_id: str, title: str, objective: str, request_key: str, acceptance: str = "") -> dict:
-        """Register a case draft in the ai-org inbox. Local confirmation is required before work starts."""
+        """Register a case draft in the ai-org inbox. Confirm it with confirm_case (or locally) before work starts."""
         return await call(project_id, "register_case", title=title, objective=objective, acceptance=acceptance, request_key=request_key)
+
+    @mcp.tool(annotations=write)
+    async def confirm_case(project_id: str, draft_id: str) -> dict:
+        """Confirm a draft this project registered, turning it into a case as written. Returns case_id. Does not start work."""
+        return await call(project_id, "confirm_case", draft_id=draft_id)
 
     @mcp.tool(annotations=read)
     async def list_cases(project_id: str) -> dict:
@@ -313,7 +318,7 @@ def build_app(config, start_worker=True):
         if not data:
             return HTMLResponse("接続要求の期限が切れました。ChatGPTから接続し直してください。", status_code=404)
         project = html.escape(data["project"])
-        labels = {"cases:read": "案件・進捗の参照", "cases:write": "案件の下書き登録", "research:run": "調査の依頼",
+        labels = {"cases:read": "案件・進捗の参照", "cases:write": "案件の下書き登録と確定", "research:run": "調査の依頼",
                   "artifacts:read": "公開済み成果物の取得", "cases:control": "停止と再開"}
         scopes = html.escape(" / ".join(labels[s] for s in data["scopes"]))
         return HTMLResponse(f'''<!doctype html><html lang="ja"><meta charset="utf-8">

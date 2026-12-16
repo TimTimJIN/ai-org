@@ -6,14 +6,15 @@
 
 担当: Codex ai-org mcp-chatgpt（利用者の明示指示。ROLES.json未変更）
 
-## 受信箱の下書きの画面なし確定（2026-12-16）
+## 受信箱の下書きの確定を AI から（2026-12-16）
 
-- 利用者の指示「確定のコマンドをつくって、私の手が不要になるように」により、`workspace_hub.py confirm-draft --draft <ID> --agent <担当名> [--plan] [--no-alternate]` を追加。画面と同じ CaseStore.create（検証・一時フォルダーからの原子的な名前変更・二重確定の拒否）を通し、下書きの内容は変えない。確定した担当名を TASK.json の confirmed_by に残す。ローカルのコマンドだけで、MCP には出していない。
-- Claude サブエージェントのレビュー指摘（中1：MCP 経由の下書きも確認なしで確定できる）に対応。queue-draft が inbox\local\<ID>.json に内容のハッシュを残し、confirm-draft は印があり内容が変わっていない下書きだけを確定する。外部登録・印のない以前の下書き（例：a76b96…）は断り、画面か manage.py confirm-case で確定する。低3件（--agent の制御文字、ROLES.json の changed_by が上書きされる旨の文書化、確定後の状態取得失敗で終了コード1になる点）も修正。
-- テスト4件を追加（hub 104件すべて成功）。一時データフォルダーで CLI の正常終了・二重確定の拒否（終了コード1）・--agent 省略の拒否（終了コード2）を確認。
-- 使う版 v0.2.5 にはまだ入っていない。使うには新しいタグと使う版の切り替えが必要（利用者の確認待ち）。
-- 気づいたこと：このアプリの会話の一時フォルダーが `%TEMP%\claude\s\<短いID>\scratchpad` になり、編集前フック（dev.py claude_token_file）が探す `%TEMP%\claude\*\<会話ID>\scratchpad` と食い違う。今回はトークンを会話ID名のフォルダーへ移して対応。フック側の対応は未実施。
-- レビュー：Claude（サブエージェント）の読み取りレビューを実施し、指摘に対応（再確認は未実施）。Gemini の実モデルレビューと Codex のレビューは未実施。
+- 利用者の方針：ai-org は主に Claude・ChatGPT から操作し、画面は主に一時停止に使う。確定ボタンに頼らず AI から確定できるようにする。MCP 経由の下書きを AI が確定できることも仕様として了承済み。
+- `workspace_hub.py confirm-draft --draft <ID> --agent <担当名> [--plan] [--no-alternate]`（3f5f7b5 で追加）から、ローカルで置いた下書きだけに限る印の確認を外した。画面と同じ CaseStore.create を通し、下書きの内容は変えず、確定した担当名を TASK.json の confirmed_by に残す。--agent は制御文字を拒否。
+- MCP に `confirm_case(project_id, draft_id)` を追加（スコープ cases:write、既存の接続のまま使える）。自分のプロジェクトで登録した下書きだけを案件にし、そのプロジェクトに共有する。別プロジェクト・スコープなし・不正 ID は拒否。2回目は同じ結果を返す。作業は始めない。同意画面の表示を「案件の下書き登録と確定」に変更。
+- 検証：hub 104・dev 27・relay 98・MCP 49 件すべて成功（MCP は専用環境 mcp-venv で実行）。
+- 使う版 v0.2.5 と MCP 稼働版 v0.3.0-rc.3 にはまだ入っていない。使うには新しいタグ・配置・切り替えが必要（利用者の確認待ち）。
+- 気づいたこと：このアプリの会話の一時フォルダー（`%TEMP%\claude\s\<短いID>\scratchpad`）が、編集前フック（dev.py claude_token_file）の探す `%TEMP%\claude\*\<会話ID>\scratchpad` と食い違う。今回は会話ID名のフォルダーにトークンを置いて対応。フック側は未対応。
+- レビュー：Claude サブエージェントの読み取りレビュー（前段の指摘のうち中1件は利用者の方針で仕様とし、低3件は対応済み）。Gemini の実モデルレビュー・Codex のレビューは未実施。
 
 ## MCP拡張（2026-12-16）
 

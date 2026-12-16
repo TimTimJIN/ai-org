@@ -43,7 +43,8 @@ class Service:
         return self.store.folder(case_id)
 
     def call(self, token, project, action, args):
-        scopes = {"register_case": "cases:write", "list_cases": "cases:read", "get_progress": "cases:read",
+        scopes = {"register_case": "cases:write", "confirm_case": "cases:write",
+                  "list_cases": "cases:read", "get_progress": "cases:read",
                   "get_registration": "cases:read",
                   "request_research": "research:run", "get_job": "cases:read",
                   "list_artifacts": "artifacts:read", "get_artifact": "artifacts:read",
@@ -76,6 +77,22 @@ class Service:
             if db.execute("SELECT 1 FROM cases WHERE project=? AND case_id=?", (project, case_id)).fetchone():
                 return {"draft_id": args["draft_id"], "case_id": case_id, "status": "confirmed"}
             return {"draft_id": args["draft_id"], "status": "pending_local_confirmation"}
+        if action == "confirm_case":
+            # The user operates ai-org from Claude/ChatGPT, so a project may confirm its own
+            # registered draft without the local window (same result as manage.py confirm-case).
+            if not re.fullmatch(r"[0-9a-f]{32}", args["draft_id"]):
+                raise ValueError("Invalid draft")
+            if not db.execute("SELECT 1 FROM requests WHERE project=? AND json_extract(result,'$.draft_id')=?", (project, args["draft_id"])).fetchone():
+                raise Denied("Draft unavailable")
+            case_id = "case-" + args["draft_id"]
+            owner = db.execute("SELECT project FROM cases WHERE case_id=?", (case_id,)).fetchone()
+            if owner and owner[0] != project:
+                raise Denied("Case unavailable")
+            if not self.store.folder(case_id).exists():
+                self.store.confirm_draft(args["draft_id"], f"MCP {project} ({actor or 'unknown'})"[:200])
+            self.store.read(case_id)
+            db.execute("INSERT OR IGNORE INTO cases VALUES(?,?)", (case_id, project))
+            return {"draft_id": args["draft_id"], "case_id": case_id, "status": "confirmed"}
         if action == "list_cases":
             rows = db.execute("SELECT case_id FROM cases WHERE project=? ORDER BY case_id LIMIT 200", (project,))
             return {"cases": [{"case_id": r[0], "title": self.store.read(r[0])["title"]} for r in rows]}

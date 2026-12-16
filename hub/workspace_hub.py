@@ -24,11 +24,6 @@ def now():
     return datetime.now(timezone.utc).isoformat()
 
 
-def draft_digest(draft):
-    canonical = json.dumps(draft, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
-    return sha256(canonical.encode("utf-8")).hexdigest()
-
-
 def valid_agent_name(agent):
     if not isinstance(agent, str):
         return None
@@ -137,11 +132,6 @@ class CaseStore:
         draft_id = uuid.uuid4().hex
         self.inside(self.root.parent, self.inbox)
         self.inbox.mkdir(exist_ok=True)
-        # Origin mark for confirm-draft: only drafts queued by this local command
-        # (not remote intake such as MCP register_case) may be confirmed without the window.
-        marks = self.inbox / "local"
-        marks.mkdir(exist_ok=True)
-        write_new_json(marks / (draft_id + ".json"), {"draft_id": draft_id, "sha256": draft_digest(draft)})
         write_new_json(self.inbox / (draft_id + ".json"), draft)
         return draft_id
 
@@ -217,27 +207,18 @@ class CaseStore:
         return self.write_case(path, case_id, title, objective, acceptance, plan, alternate, confirmed_by)
 
     def confirm_draft(self, draft_id, agent, plan=DEFAULT_PLAN, alternate=DEFAULT_ALTERNATE):
-        """Create the case from an inbox draft without the window (local command only).
+        """Create the case from an inbox draft without the window (CLI and MCP confirm_case).
 
-        The draft is used as queued. Only drafts carrying the local origin mark
-        written by queue_draft, with an unchanged digest, are accepted; remote
-        intake (MCP) stays for the window or its own operator command. The
-        confirming agent is recorded in TASK.json (confirmed_by).
+        By design any inbox draft (local queue-draft or remote intake such as
+        MCP register_case) can be confirmed by an AI: the user operates ai-org
+        from Claude/ChatGPT and uses the window mainly to pause. The draft is
+        used as queued, and the confirming agent is recorded in TASK.json
+        (confirmed_by).
         """
         name = valid_agent_name(agent)
         if name is None:
             raise ValueError("--agent に担当名を1行（200文字以内、制御文字なし）で指定してください。")
         draft = self.inbox_draft(draft_id)
-        mark = self.inbox / "local" / (draft_id + ".json")
-        self.inside(self.inbox, mark)
-        try:
-            recorded = json.loads(bounded_text(mark)) if mark.is_file() else None
-        except (OSError, ValueError):
-            recorded = None
-        if (not isinstance(recorded, dict) or recorded.get("draft_id") != draft_id
-                or recorded.get("sha256") != draft_digest(draft)):
-            raise ValueError("この下書きはこのPCの queue-draft で置かれたものと確認できません"
-                             "（外部からの登録か、置いた後に変更された可能性があります）。案件画面で確認して確定してください。")
         return self.create(draft["title"], draft["objective"], draft["acceptance"], plan,
                            draft_id=draft_id, alternate=alternate, confirmed_by=name)
 

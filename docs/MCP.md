@@ -29,6 +29,7 @@ ChatGPT 自身の Project ID を検証する仕組みではありません。同
 | 操作 | MCP ツール | 必要スコープ |
 | --- | --- | --- |
 | 受信箱に案件を登録 | `register_case` | `cases:write` |
+| 登録した下書きを案件として確定 | `confirm_case` | `cases:write` |
 | 登録の確定状況を確認 | `get_registration` | `cases:read` |
 | 共有された案件の一覧・進捗 | `list_cases`, `get_progress` | `cases:read` |
 | 非同期調査を依頼 | `request_research` | `research:run` |
@@ -37,7 +38,7 @@ ChatGPT 自身の Project ID を検証する仕組みではありません。同
 | 停止要求・方針付き再開 | `pause_case`, `resume_case` | `cases:control` |
 
 案件登録は既存の受信箱に下書きを作ります。案件の自動実行や開発リポジトリの登録はしません。
-ローカル管理コマンドで内容を確認し確定すると、元の会話から `get_registration` で案件 ID を取得できます。
+確定は ChatGPT・Claude から `confirm_case` で行えます（利用者は ai-org を主に AI から操作し、画面は主に一時停止に使う方針のため）。自分のプロジェクトで登録した下書きだけを、内容を変えずに案件にし、そのプロジェクトに共有します。確定した接続は TASK.json の `confirmed_by` に残ります。作業は始めません。ローカル管理コマンド（`manage.py confirm-case`）や案件画面での確定も従来どおり使え、確定後は `get_registration` で案件 ID を取得できます。
 既存案件は管理者が `bind-case` したものだけが見えます。最初は既存案件を1つも共有しません。
 
 ## インストールと起動

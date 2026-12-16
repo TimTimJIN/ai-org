@@ -276,6 +276,26 @@ class ServiceTests(Fixture):
         self.assertEqual(result["status"], "confirmed")
         self.assertIn(result["case_id"], str(self.call("list_cases")))
 
+    def test_remote_confirm_case_creates_case_and_is_idempotent(self):
+        draft = self.call("register_case", title="Remote", objective="Plan", acceptance="Done", request_key="rc")
+        beta = self.token.model_copy(update={"subject": "beta", "client_id": "beta"})
+        with self.assertRaises(ValueError):
+            self.service.call(beta, "beta", "confirm_case", {"draft_id": draft["draft_id"]})
+        with self.assertRaises(ValueError):
+            self.call("confirm_case", draft_id="../" + draft["draft_id"])
+        result = self.call("confirm_case", draft_id=draft["draft_id"])
+        self.assertEqual(result, {"draft_id": draft["draft_id"], "case_id": "case-" + draft["draft_id"], "status": "confirmed"})
+        self.assertEqual(self.call("confirm_case", draft_id=draft["draft_id"]), result)
+        task = self.service.store.read(result["case_id"])
+        self.assertEqual((task["title"], task["objective"], task["acceptance"]), ("Remote", "Plan", "Done"))
+        self.assertTrue(task["confirmed_by"]["agent"].startswith("MCP alpha"))
+        self.assertEqual(self.call("get_registration", draft_id=draft["draft_id"])["status"], "confirmed")
+        self.assertIn(result["case_id"], str(self.call("list_cases")))
+        self.assertEqual(self.service.call(beta, "beta", "list_cases", {})["cases"], [])
+        no_write = self.token.model_copy(update={"scopes": ["cases:read"]})
+        with self.assertRaises(Denied):
+            self.service.call(no_write, "alpha", "confirm_case", {"draft_id": draft["draft_id"]})
+
     def test_cross_project_jobs_and_artifacts(self):
         job = self.call("request_research", case_id=self.case, task="Compare", profile="claude", request_key="x")
         beta = self.token.model_copy(update={"subject": "beta", "client_id": "beta"})
@@ -563,7 +583,7 @@ class HTTPTests(Fixture):
                         initialized = await session.initialize()
                         self.assertEqual(initialized.serverInfo.name, "ai-org")
                         tools = await session.list_tools()
-                        self.assertEqual(len(tools.tools), 10)
+                        self.assertEqual(len(tools.tools), 11)
                         result = await session.call_tool("list_cases", {"project_id": "alpha"})
                         self.assertFalse(result.isError)
                         self.assertIn(self.case, str(result))
