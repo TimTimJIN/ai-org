@@ -121,6 +121,15 @@
 
 実際の配布commit/tag/pushと切り替え結果・戻す場所は、開発案件のSTATUS.mdとoutputs/v025-release.jsonへ記録する。
 
+## v0.3.0-rc.5 への切り替え（2026-12-17、利用者の承認「切り替えて」）
+
+- 内容：自動運転の第1段階（extensions/autopilot）と relay の無人モード（`--unattended`・`--result-file`）。Claude・Gemini の実モデルレビュー（どちらも対応後の再確認で重大・中なし）。
+- 配置：タグ v0.3.0-rc.5（26d9058、注釈付き）をローカルのリポジトリから利用者の端末（Claude アプリの外）で `%LOCALAPPDATA%\ai-org\v0.3.0-rc.5` に clone し、その場で `tools/check.py` が全件成功（hub 104・dev 27・relay 104・autopilot 35・MCP 50）。GitHub への push はまだ。
+- 切り替え（端末で基盤の案件の `outputs/rc5-switch.ps1`）：6か所を v0.3.0-rc.4 から v0.3.0-rc.5 に書き換え（文言の変更なし）。変更前の写しは `%LOCALAPPDATA%\ai-org\backups\before-rc5-20261217-122615`。MCP サーバーを rc.5 の server.py で起動し直した（`/health` 200、トンネルはそのまま）。
+- 切り替え後の確認：設定に rc.4 の参照が残っていない、中継経由の `ai_org.py status`、rc.5 の `autopilot.py status`・`task-command`（使う版からの実行と判定）。
+- 戻すとき：控えの5ファイルを元の場所に戻し、`core.hooksPath` を rc.4 の githooks に戻し、MCP サーバーを rc.4 の server.py で起動し直す。rc.4 のフォルダーは残している。
+- 未実施：タスクスケジューラーへの登録（`task-command --install`）、Claude の CLI のログインし直し、試験案件での夜間の実走。
+
 ## v0.3.0-rc.4 への切り替え（2026-12-16、利用者の承認「切り替えて」）
 
 - 内容：AI からの案件確定（`workspace_hub.py confirm-draft`、MCP の `confirm_case`）。利用者の方針「ai-org は主に Claude・ChatGPT から操作し、画面は主に一時停止に使う」による。Gemini 実モデルレビュー（重大2・中3・軽微1 → 対応後の再確認で重大・中なし）。

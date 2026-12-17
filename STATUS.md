@@ -1,6 +1,6 @@
 # ai-org 開発状況
 
-更新: 2026-12-16（Claude Code ai-org 87c30bca、自動運転 第1段階）
+更新: 2026-12-17（Claude Code ai-org 87c30bca、rc.5 への切り替え）
 
 状態: 本人限定Secure MCP Tunnel経由でChatGPTの実ツール呼び出しに成功。invalid_requestの原因は専用callback未登録で、作成済みアプリの正確なURLだけをローカル許可リストへ登録しMCPを再起動。OAuth承認・コード交換とlist_cases(default)が成功、結果cases=[]。ローカル監査seq10/11のattempt/okと画面結果を照合。一般公開なし、通常v0.2.5/ROLES.json維持。MCP稼働版はv0.3.0-rc.3。
 
@@ -8,6 +8,7 @@
 
 ## 自動運転 第1段階（2026-12-16）
 
+- 2026-12-17：v0.3.0-rc.5（26d9058）を配置し、使う版（6か所）と MCP サーバーを rc.5 に切り替えた（利用者の承認「切り替えて」、docs/MIGRATION.md）。端末での検証は全件成功。push・タスクの登録・夜間の実走はまだ。利用者から「Claude の CLI のログインし直しも自動化できるか」→ `claude setup-token`（長期トークン、初回だけ利用者がブラウザーで同意）を自動運転が夜の実行のときだけ渡す仕組みを次の版の候補として提案。
 - 自動運転の案件（case-a76b96ae4a6846919492dc864158a171）の設計第3版に沿って実装。利用者の判断：利便性を優先し、普段の Codex・Claude の設定と対話で使う relay は変えない。制限は無人モードだけ。見守り／無人は予定の項目ごとに選ぶ。専用 Windows ユーザーは今後の選択肢。
 - relay：`--unattended`（cli だけ）。Claude は `--strict-mcp-config`＋空の MCP 設定、WebFetch・WebSearch を外す。Codex は `--ignore-user-config`・`--ignore-rules`（モデル・推論の強さ・Windows の sandbox だけ引き継ぐ）、network_access=false、承認なし。環境から `*_TOKEN`・`*_KEY`・`*_SECRET` などを外し（AI_ORG_* と CLAUDE_CODE_OAUTH_TOKEN は残す）、git の資格情報ヘルパー・SSH・端末入力を止める。`--result-file` で終わり方を JSON に書く。時間の上限と人の停止は例外の型（TimeLimit・UserStop）で分類。
 - extensions/autopilot（新規）：tick（時間帯・全体ロック・1日の上限・予定から1件を選んで relay を最後まで実行）、done・time_limit 以外は案件を保留（release-hold まで再開しない）、自分の実行の RUNNING と編集権だけを recover で片付け、落ちた tick の残りも次の tick で片付けて保留、全体の stop／resume、schedule・limits、doctor（`--live` でログイン確認）、task-command（`--install` は使う版からだけ）。tools/check.py に追加。
