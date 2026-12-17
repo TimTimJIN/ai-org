@@ -182,6 +182,12 @@ python <使う版>/extensions/relay/relay.py probe --side claude   （表示中�
 - 実行の中（環境変数 `AI_ORG_AUTOPILOT_RUN`）からは、保留の解除・予定・上限・再開を変えられない（止めることはできる）。事故防止で、故意の回り道は防げない。
 - 中継が自分の上限（`run_minutes`＋15分）を過ぎても終わらなければ、AI のプロセスごと終わらせて保留にする。出力はファイルに書く（孫のプロセスが残っても待ち続けない）。
 - タスクは `tick.cmd`（ASCII だけ）から `tick --log` を呼び、結果をデータフォルダーの `autopilot\\tick.log` に追記する。
+- Claude のログイン：Claude の CLI はデスクトップアプリのサインインを引き継がず、`auth login` のログインは期限が切れることがある。夜に止まらないよう、定額プランの長期トークン（約1年）を使える。
+  1. 端末で `claude.exe setup-token` を実行し、ブラウザーで同意する（初回だけ、利用者の操作）。表示された `sk-ant-oat…` をコピーする。
+  2. `python <使う版>/extensions/autopilot/autopilot.py claude-token set` を実行し、貼り付けて Enter（画面には出ない）。
+  - 保存先は `~\.ai-org\secrets\claude-oauth.json`（フォルダーは本人と SYSTEM だけ。データフォルダーには置かない）。自動運転は中継を動かすときだけ、環境変数 `CLAUDE_CODE_OAUTH_TOKEN` で Claude に渡す（記録・状態表示・コマンドの引数には出さない）。
+  - `claude-token status` で保存日と残り日数（30日を切ると警告）、`doctor` でも確かめる。`doctor --live` は保存したトークンで実際に短く呼ぶ。`claude-token clear` で消す。実行の中（`AI_ORG_AUTOPILOT_RUN`）からは保存・削除できない。
+  - 限界：中継の間は AI の環境変数にトークンが入るので、AI がコマンドで読み出すことはできる（無人モードは事故防止まで）。漏れたと思ったら claude.ai でトークンを取り消し、作り直す。
 - 実行中はスリープを止める（`SetThreadExecutionState`）。タスクは「利用者がログオン中だけ」（画面のロックは可）・電源接続時だけ・同時実行しない（`schtasks` の既定）。
 
 ```
@@ -191,6 +197,7 @@ python <使う版>/extensions/autopilot/autopilot.py tick --dry-run  （今な�
 python <使う版>/extensions/autopilot/autopilot.py stop | resume | release-hold --case <案件ID> --note "<確認した内容>"
 python <使う版>/extensions/autopilot/autopilot.py limits show | set --window 23:00-07:00:unattended --max-runs-per-day 6
 python <使う版>/extensions/autopilot/autopilot.py doctor [--live]  （CLI・設定・保留・タスクの登録・ふたを閉じたときの電源設定。--live は Claude・Codex を短く呼んでログインを確かめる）
+python <使う版>/extensions/autopilot/autopilot.py claude-token set | status | clear   （Claude の長期トークン）
 python <使う版>/extensions/autopilot/autopilot.py task-command [--install]  （登録コマンドを表示。--install で登録：利用者の確認後、使う版からだけ）
 ```
 

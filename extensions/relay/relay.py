@@ -213,7 +213,10 @@ class CliAdapter:
         return f"{self.side}（CLI{'・無人モード' if self.unattended else ''}）"
 
     def env(self):
-        return unattended_env() if self.unattended else plan_only_env()
+        env = unattended_env() if self.unattended else plan_only_env()
+        if self.side != CLAUDE:  # Claude の長期トークンは Claude にだけ渡す
+            env.pop("CLAUDE_CODE_OAUTH_TOKEN", None)
+        return env
 
     def check(self):
         find_exe(self.side)

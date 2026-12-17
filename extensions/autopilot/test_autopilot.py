@@ -13,7 +13,7 @@ sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(HERE.parent.parent / "hub"))
 
 import autopilot  # noqa: E402
-from autopilot import Autopilot, Refused  # noqa: E402
+from autopilot import Autopilot, ClaudeToken, Refused  # noqa: E402
 from case_editing import CaseEditing  # noqa: E402
 from workspace_hub import CaseStore  # noqa: E402
 
@@ -69,6 +69,8 @@ class AutopilotTests(unittest.TestCase):
         self.project.mkdir()
         self.clock = Clock(NIGHT)
         self.relay = FakeRelay(self)
+        self.token = ClaudeToken(self.root / "secrets", clock=self.clock,
+                                 protector=lambda folder: Path(folder).mkdir(parents=True, exist_ok=True))
         self.pilot = self.make()
         self.pilot.schedule_add(self.case, str(self.project))
 
@@ -76,7 +78,8 @@ class AutopilotTests(unittest.TestCase):
         self.tmp.cleanup()
 
     def make(self, **kw):
-        options = {"clock": self.clock, "runner": self.relay, "started": dead, "binding": lambda project: None}
+        options = {"clock": self.clock, "runner": self.relay, "started": dead, "binding": lambda project: None,
+                   "claude_token": self.token}
         options.update(kw)
         return Autopilot(self.store, **options)
 
@@ -370,6 +373,94 @@ class AutopilotTests(unittest.TestCase):
         self.pilot.hold_path(self.case).write_text("{", encoding="utf-8")
         self.pilot.release_hold(self.case)
         self.assertFalse(self.pilot.hold_path(self.case).exists())
+
+    # Claude の長期トークン ------------------------------------------------------------
+    TOKEN = "sk-ant-oat01-" + "a" * 90
+
+    def test_token_is_passed_only_to_the_relay_and_never_shown(self):
+        self.pilot.tick()
+        self.assertNotIn("CLAUDE_CODE_OAUTH_TOKEN", self.relay.calls[0][1])
+        status = self.token.save(" " + self.TOKEN + "\n")
+        self.assertEqual((status["saved"], status["days_left"]), (True, 365))
+        self.assertNotIn(self.TOKEN, json.dumps(status))
+        self.pilot.tick()
+        self.assertEqual(self.relay.calls[1][1]["CLAUDE_CODE_OAUTH_TOKEN"], self.TOKEN)
+        self.assertNotIn(self.TOKEN, json.dumps(self.pilot.status(), default=str))
+        self.assertNotIn(self.TOKEN, (self.pilot.runs / "2026-12-16.jsonl").read_text(encoding="utf-8"))
+        self.assertNotIn(self.TOKEN, " ".join(self.relay.calls[1][0]))
+
+    def test_token_format_expiry_clear_and_inside_run(self):
+        for bad in ("", "sk-ant-api03-" + "a" * 90, "sk-ant-oat01-short", "sk-ant-oat01-" + "a" * 40, self.TOKEN + " x"):
+            with self.assertRaises(Refused):
+                self.token.save(bad)
+        self.token.save(self.TOKEN)
+        self.clock.at += timedelta(days=340)
+        self.assertTrue(self.token.status()["warning"])
+        with mock.patch.dict(os.environ, {autopilot.RUN_ENV: "r"}):
+            with self.assertRaises(Refused):
+                self.token.save(self.TOKEN)
+            with self.assertRaises(Refused):
+                self.token.clear()
+        self.token.clear()
+        self.assertEqual(self.token.status(), {"saved": False, "error": ""})
+        self.assertIsNone(self.token.load())
+        with self.assertRaises(Refused):
+            self.token.clear()
+
+    def test_broken_token_file_is_not_used(self):
+        self.token.folder.mkdir(parents=True)
+        self.token.path.write_text("{", encoding="utf-8")
+        self.assertIsNone(self.token.load())
+        self.assertIs(self.token.status()["saved"], False)
+        self.assertIn("読めません", self.token.status()["error"])
+        self.pilot.tick()
+        self.assertNotIn("CLAUDE_CODE_OAUTH_TOKEN", self.relay.calls[0][1])
+
+    @unittest.skipUnless(sys.platform == "win32", "Windows の ACL")
+    def test_protect_limits_folder_to_owner(self):
+        import subprocess
+        folder = self.root / "protected"
+        folder.mkdir()
+        # 前からあるフォルダーに付いた他の利用者の権限も消える
+        subprocess.run(["icacls", str(folder), "/grant", "*S-1-1-0:(OI)(CI)R"], check=True, capture_output=True)
+        autopilot.protect(folder)
+        acl = subprocess.run(["icacls", str(folder)], capture_output=True, encoding="oem", errors="replace").stdout
+        self.assertNotIn("Everyone", acl)
+        self.assertNotIn("BUILTIN\\Users", acl)
+        self.assertNotIn("(I)", acl)  # 継承を外した
+        (folder / "x").write_text("ok", encoding="utf-8")
+        self.assertEqual((folder / "x").read_text(encoding="utf-8"), "ok")
+
+
+    def test_crlf_is_stripped_and_protect_failure_is_refused(self):
+        import subprocess
+        self.assertEqual(self.token.save(self.TOKEN + "\r\n")["saved"], True)
+        self.assertEqual(self.token.load(), self.TOKEN)
+        broken = ClaudeToken(self.root / "s2", protector=mock.Mock(side_effect=subprocess.CalledProcessError(1, "icacls")))
+        with self.assertRaises(Refused):
+            broken.save(self.TOKEN)
+        self.assertFalse(broken.path.exists())
+
+    def test_live_check_restores_environment(self):
+        class Relay:
+            CLAUDE, CODEX = "claude", "codex"
+
+            class CliAdapter:
+                def __init__(self, side, *a, **k):
+                    self.side = side
+
+                def send(self, prompt, role):
+                    seen.append(os.environ.get("CLAUDE_CODE_OAUTH_TOKEN"))
+                    return "OK"
+        for before in (None, "old"):
+            seen = []
+            env = {} if before is None else {"CLAUDE_CODE_OAUTH_TOKEN": before}
+            with mock.patch.dict(os.environ, env, clear=False):
+                if before is None:
+                    os.environ.pop("CLAUDE_CODE_OAUTH_TOKEN", None)
+                autopilot.live_check(lambda *a: None, Relay, self.TOKEN)
+                self.assertEqual(seen, [self.TOKEN, self.TOKEN])
+                self.assertEqual(os.environ.get("CLAUDE_CODE_OAUTH_TOKEN"), before)
 
 
 class ProcessTests(unittest.TestCase):

@@ -1,5 +1,6 @@
 """relay 拡張のテスト。AI とアプリの画面は偽物に置き換える（実際には送らない）。"""
 import json
+import os
 from pathlib import Path
 import sys
 from tempfile import TemporaryDirectory
@@ -415,6 +416,18 @@ class CliAdapterTests(unittest.TestCase):
             data = json.loads(result.read_text(encoding="utf-8"))
             self.assertEqual((data["outcome"], data["kind"], data["run_id"]), ("stopped", "error", None))
             self.assertIn("--mode cli", data["reason"])
+
+
+
+class ClaudeTokenEnvTests(unittest.TestCase):
+    def test_claude_token_reaches_only_claude(self):
+        with mock.patch.dict(os.environ, {"CLAUDE_CODE_OAUTH_TOKEN": "sk-ant-oat01-x", "GH_TOKEN": "g"}):
+            for unattended in (True, False):
+                claude = relay.CliAdapter(relay.CLAUDE, ".", ["."], unattended=unattended).env()
+                codex = relay.CliAdapter(relay.CODEX, ".", ["."], unattended=unattended).env()
+                self.assertEqual(claude["CLAUDE_CODE_OAUTH_TOKEN"], "sk-ant-oat01-x")
+                self.assertNotIn("CLAUDE_CODE_OAUTH_TOKEN", codex)
+            self.assertNotIn("GH_TOKEN", relay.CliAdapter(relay.CLAUDE, ".", ["."], unattended=True).env())
 
 
 if __name__ == "__main__":

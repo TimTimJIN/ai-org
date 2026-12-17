@@ -25,6 +25,9 @@
   python autopilot.py limits show | set [--window 23:00-07:00:unattended ...] [--max-runs-per-day N] ...
   python autopilot.py doctor             無人実行の前提を確かめる（AI は呼ばない）
   python autopilot.py task-command       タスクスケジューラーに登録するコマンドを表示する（登録は利用者の確認後）
+  python autopilot.py claude-token set | status | clear
+                                         Claude の長期トークン（claude setup-token で作る）を保存・確認・削除する。
+                                         保存したトークンは、自動運転が中継を動かすときだけ Claude に渡す
 自動運転の実行の中（環境変数 AI_ORG_AUTOPILOT_RUN がある）からは、保留の解除・予定・上限・再開を変えられない。
 """
 import argparse
@@ -67,6 +70,87 @@ LIMIT_RANGES = {"max_runs_per_day": (0, 48), "max_minutes_per_day": (0, 1440), "
 
 class Refused(Exception):
     """利用者の判断が要る・前提が崩れているので進めない。"""
+
+
+# Claude の長期トークン ------------------------------------------------------------
+# claude setup-token（初回だけ利用者がブラウザーで同意）で作る、定額プランの長期トークン（約1年）。
+# データフォルダー（同期されうる）ではなく、本人と SYSTEM だけが読めるフォルダーに置く。
+SECRET_DIR = Path.home() / ".ai-org" / "secrets"
+# 実際のトークンは sk-ant-oat01- に続いて 90 文字ほど。折り返しで切れた写しを受け付けないよう、短すぎるものは断る。
+TOKEN_FORMAT = re.compile(r"sk-ant-oat[0-9A-Za-z_-]{60,400}")
+TOKEN_DAYS, TOKEN_WARN_DAYS = 365, 30
+
+
+def protect(directory):
+    """フォルダーを本人と SYSTEM だけが使えるようにする（中のファイルを書く前に）。"""
+    directory = Path(directory)
+    directory.mkdir(parents=True, exist_ok=True)
+    if os.name == "nt":
+        import csv
+
+        user = subprocess.check_output(["whoami", "/user", "/fo", "csv", "/nh"], text=True).strip()
+        sid = next(csv.reader([user]))[1]
+        # 前からあるフォルダーに付いた明示の権限（他の利用者など）を先に消してから、本人と SYSTEM だけにする。
+        subprocess.run(["icacls", str(directory), "/reset"], check=True, capture_output=True)
+        subprocess.run(["icacls", str(directory), "/inheritance:r", "/grant:r",
+                        f"*{sid}:(OI)(CI)F", "*S-1-5-18:(OI)(CI)F"], check=True, capture_output=True)
+    else:
+        directory.chmod(0o700)
+
+
+class ClaudeToken:
+    def __init__(self, folder=SECRET_DIR, clock=datetime.now, protector=protect):
+        self.folder, self.clock, self.protector = Path(folder), clock, protector
+        self.path = self.folder / "claude-oauth.json"
+
+    def save(self, token):
+        refuse_inside_run()
+        token = (token or "").strip()
+        if not TOKEN_FORMAT.fullmatch(token):
+            raise Refused("Claude の長期トークンの形ではありません（claude setup-token が表示した sk-ant-oat… を貼り付けてください）。")
+        try:
+            self.protector(self.folder)
+        except subprocess.SubprocessError as error:
+            raise Refused(f"保存先のフォルダーの権限を絞れませんでした（{type(error).__name__}）。保存していません。") from None
+        temp = self.folder / f"claude-oauth.{secrets.token_hex(4)}.tmp"
+        try:
+            temp.write_text(json.dumps({"token": token, "saved_at": now_text(self.clock())}), encoding="utf-8")
+            os.replace(temp, self.path)
+        finally:
+            temp.unlink(missing_ok=True)
+        return self.status()
+
+    def read(self):
+        try:
+            data = json.loads(self.path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return None
+        if not isinstance(data, dict) or not TOKEN_FORMAT.fullmatch(str(data.get("token", ""))):
+            return None
+        return data
+
+    def load(self):
+        data = self.read()
+        return data["token"] if data else None
+
+    def status(self):
+        """保存の有無と残り日数（値は返さない）。"""
+        data = self.read()
+        if not data:
+            return {"saved": False, "error": "読めません（保存し直してください）" if self.path.exists() else ""}
+        try:
+            saved = datetime.fromisoformat(data["saved_at"])
+            left = TOKEN_DAYS - (self.clock() - saved).days
+        except (KeyError, TypeError, ValueError):
+            saved, left = None, None
+        return {"saved": True, "error": "", "saved_at": data.get("saved_at"), "days_left": left,
+                "warning": "期限が近い（claude setup-token で作り直し、set で保存）" if left is not None and left <= TOKEN_WARN_DAYS else ""}
+
+    def clear(self):
+        refuse_inside_run()
+        if not self.path.exists():
+            raise Refused("保存されたトークンはありません。")
+        self.path.unlink()
 
 
 def now_text(at):
@@ -166,8 +250,9 @@ def run_relay(cmd, env, result_file, timeout=None):
 # 本体 ---------------------------------------------------------------------------
 class Autopilot:
     def __init__(self, store, root=None, clock=datetime.now, runner=run_relay, started=process_started,
-                 binding=None):
+                 binding=None, claude_token=None):
         self.store = store
+        self.claude_token = claude_token or ClaudeToken()
         self.root = Path(root or store.root.parent / "autopilot")
         self.clock, self.runner, self.started = clock, runner, started
         self.binding = binding or default_binding
@@ -505,6 +590,9 @@ class Autopilot:
             if mode == "unattended":
                 cmd.append("--unattended")
             env = {**os.environ, RUN_ENV: run_id, "PYTHONUTF8": "1"}
+            token = self.claude_token.load()
+            if token:  # 保存した長期トークンは、この中継にだけ渡す（記録には残さない）
+                env["CLAUDE_CODE_OAUTH_TOKEN"] = token
             keep_awake(True)
             pid, code, output, failure = None, None, "", None
             try:
@@ -570,6 +658,7 @@ class Autopilot:
                     out["holds"].append(json.loads(path.read_text(encoding="utf-8")))
                 except ValueError:
                     out["holds"].append({"case": path.stem, "reason": "保留の記録を読めません"})
+        out["claude_token"] = self.claude_token.status()
         out["schedule"] = [{**entry, "blockers": self.blockers(entry, per_case, limits)} for entry in entries]
         recent = []
         for back in range(0, 3):
@@ -665,18 +754,13 @@ def doctor(pilot, live=False):
             add(f"{side} の CLI", version.returncode == 0, (version.stdout or version.stderr).strip()[:120])
         except (relay.RelayStopped, OSError, subprocess.SubprocessError) as error:
             add(f"{side} の CLI", False, str(error))
+    token = pilot.claude_token.status()
+    # 保存していないときは失敗にしない（auth login でログインしていれば動く。夜に期限が切れることがあるだけ）。
+    add("Claude の長期トークン", (token["saved"] or not token.get("error")) and not token.get("warning"),
+        token.get("error") or token.get("warning") or (f"残り約 {token['days_left']} 日" if token["saved"]
+                                                        else "未保存（auth login のログインを使う。期限切れを避けるには claude setup-token で作り、claude-token set で保存）"))
     if live:
-        # 実際に短く呼んで、ログイン（定額プラン）と無人モードの指定が通るかを確かめる（利用枠をわずかに使う）。
-        with tempfile.TemporaryDirectory() as folder:
-            subprocess.run(["git", "-C", folder, "init", "-q"], capture_output=True)
-            for side in (relay.CLAUDE, relay.CODEX):
-                adapter = relay.CliAdapter(side, folder, [folder], timeout=300, unattended=True)
-                try:
-                    reply = adapter.send("Connectivity check. Do not use any tools. Reply with exactly: OK", "reviewer")
-                    add(f"{side} の応答（無人モード）", "OK" in reply, reply.strip()[:80])
-                except (relay.RelayStopped, OSError, subprocess.SubprocessError) as error:
-                    hint = "（Claude は端末で claude.exe auth login --claudeai）" if relay.classify(error) == "auth" else ""
-                    add(f"{side} の応答（無人モード）", False, str(error)[:300] + hint)
+        live_check(add, relay, pilot.claude_token.load())
     try:
         status = pilot.status()
         add("設定（limits・schedule）", "error" not in status, status.get("error", ""))
@@ -697,6 +781,32 @@ def doctor(pilot, live=False):
         add("電源接続時にふたを閉じても動く", bool(ac) and int(ac[1], 16) == 0,
             "" if ac else "確かめられませんでした")
     return checks
+
+
+def live_check(add, relay, saved_token=None):
+    """実際に短く呼んで、ログイン（定額プラン）と無人モードの指定が通るかを確かめる（利用枠をわずかに使う）。
+    自動運転と同じく、保存した長期トークンがあれば Claude に渡す（この確認の間だけ）。"""
+    previous = os.environ.get("CLAUDE_CODE_OAUTH_TOKEN")
+    if saved_token:
+        os.environ["CLAUDE_CODE_OAUTH_TOKEN"] = saved_token
+    try:
+        with tempfile.TemporaryDirectory() as folder:
+            subprocess.run(["git", "-C", folder, "init", "-q"], capture_output=True)
+            for side in (relay.CLAUDE, relay.CODEX):
+                adapter = relay.CliAdapter(side, folder, [folder], timeout=300, unattended=True)
+                try:
+                    reply = adapter.send("Connectivity check. Do not use any tools. Reply with exactly: OK", "reviewer")
+                    add(f"{side} の応答（無人モード）", "OK" in reply, reply.strip()[:80])
+                except (relay.RelayStopped, OSError, subprocess.SubprocessError) as error:
+                    hint = ("（claude setup-token で作り直し、claude-token set で保存）"
+                            if relay.classify(error) == "auth" and side == relay.CLAUDE else "")
+                    add(f"{side} の応答（無人モード）", False, str(error)[:300] + hint)
+    finally:
+        if saved_token:
+            if previous is None:
+                os.environ.pop("CLAUDE_CODE_OAUTH_TOKEN", None)
+            else:
+                os.environ["CLAUDE_CODE_OAUTH_TOKEN"] = previous
 
 
 TASK_NAME = "ai-org autopilot"
@@ -729,6 +839,8 @@ def main(argv=None):
         sub.add_parser(name)
     sub.add_parser("doctor").add_argument("--live", action="store_true",
                                           help="Claude・Codex を実際に短く呼んでログインを確かめる（利用枠をわずかに使う）")
+    token = sub.add_parser("claude-token", help="Claude の長期トークン（claude setup-token で作る）")
+    token.add_argument("action", choices=("set", "status", "clear"))
     sub.add_parser("task-command").add_argument("--install", action="store_true",
                                                 help="登録する（利用者の確認を得てから）")
     release = sub.add_parser("release-hold")
@@ -773,6 +885,24 @@ def main(argv=None):
         elif args.command == "resume":
             result = {"resumed": True, "relay_stops_cleared": pilot.resume(),
                       "note": "保留中の案件は release-hold で解くまで動きません。"}
+        elif args.command == "claude-token":
+            if args.action == "set":
+                import getpass
+
+                # 画面に出さずに受け取る（貼り付けて Enter）。値は記録・表示しない。
+                prompt = "claude setup-token が表示したトークンを貼り付けて Enter："
+                if sys.stdin.isatty():
+                    value = getpass.getpass(prompt)
+                else:  # Git Bash などでは画面に出る。パイプでも受け取れる
+                    print(prompt + "（この端末では入力が画面に出ます）", file=sys.stderr)
+                    value = sys.stdin.readline()
+                result = {**pilot.claude_token.save(value),
+                          "next": "doctor --live で、このトークンで Claude が応答するか確かめてください。"}
+            elif args.action == "clear":
+                pilot.claude_token.clear()
+                result = {"cleared": True}
+            else:
+                result = pilot.claude_token.status()
         elif args.command == "release-hold":
             pilot.release_hold(args.case, args.note)
             result = {"released": args.case}
