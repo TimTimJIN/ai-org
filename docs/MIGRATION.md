@@ -121,6 +121,15 @@
 
 実際の配布commit/tag/pushと切り替え結果・戻す場所は、開発案件のSTATUS.mdとoutputs/v025-release.jsonへ記録する。
 
+## v0.3.0-rc.6 への切り替え（2026-12-17、利用者の承認「切り替えて」）
+
+- 内容：Claude の長期トークン（`claude setup-token`）の保存と、自動運転の夜の作業のときだけの受け渡し（`autopilot.py claude-token set|status|clear`）。relay は Codex 側からこの変数を外す。Claude・Gemini の実モデルレビュー（どちらも対応後に重大・中なし）。
+- 配置：タグ v0.3.0-rc.6（1eef13f）を端末で `%LOCALAPPDATA%\ai-org\v0.3.0-rc.6` に clone し、`tools/check.py` が全件成功（hub 104・dev 27・relay 105・autopilot 41・MCP 50）。GitHub への push はまだ。
+- 切り替え（端末で基盤の案件の `outputs/rc6-switch.ps1`。`-DeployOnly` で配置と検証だけもできる）：6か所を rc.5 から rc.6 に書き換え。変更前の写しは `%LOCALAPPDATA%\ai-org\backups\before-rc6-20261217-134845`。MCP サーバーを rc.6 で起動し直した（`/health` 200）。
+- 切り替え後の確認：設定に rc.5 の参照が残っていない、`ai_org.py status`、rc.6 の `claude-token status`（未保存）と `doctor`（未登録のタスク以外は OK）。
+- 戻すとき：控えの5ファイルを戻し、`core.hooksPath` を rc.5 の githooks に戻し、MCP サーバーを rc.5 の server.py で起動し直す。
+- 未実施：トークンの保存（利用者が `claude setup-token` の後に `claude-token set`）、タスクスケジューラーへの登録、試験案件での夜間の実走。
+
 ## v0.3.0-rc.5 への切り替え（2026-12-17、利用者の承認「切り替えて」）
 
 - 内容：自動運転の第1段階（extensions/autopilot）と relay の無人モード（`--unattended`・`--result-file`）。Claude・Gemini の実モデルレビュー（どちらも対応後の再確認で重大・中なし）。
