@@ -1,8 +1,17 @@
 # ai-orgの個人用Secure MCP Tunnel
 
-更新: 2026-12-16 / Codex
+更新: 2026-12-20 / Codex
 
 利用者指示：外部へ一般公開せず、本人だけが使える非公開接続にする。ChatGPTで実際にツールを呼べるまで設定完了と扱わない。
+
+## ChatGPTから登録できない場合（rc.6 で復旧確認）
+
+1. 監査に register_case の attempt がない場合は、まず PC で MCP と Tunnel の両方の稼働を確認する。この構成ではログオン時に自動起動しない。MCP が停止していたら、使う版の extensions/mcp/start.ps1 を実行してウィンドウを残す。続いて別の PowerShell から本人用の %LOCALAPPDATA%\ai-org\mcp\secure-tunnel\Start-Tunnel.ps1 を実行し、ready が True になることを確認する。
+2. 再認証が必要なら、ChatGPT のプラグイン設定で ai-org personal の接続済みアカウントから「再接続」を選ぶ。自分で始めた要求だけをブラウザーのコード、対象プロジェクト、権限、登録済みコールバックと照合してローカル承認する。
+3. 同じ設定画面の「ツールを更新」を実行する。旧一覧には confirm_case が含まれていない。詳細で register_case と confirm_case の両方を確認する。
+4. この環境の project_id は default。register_case が返した draft_id は get_registration と confirm_case に使う。確定が必要な場合だけ confirm_case を呼び、返された case_id で get_progress を呼ぶ。再送時は同じ入力と request_key を使う。既存のローカル案件は自動共有されない。
+
+2026-12-20 に ChatGPT からテスト用下書きを登録し、get_registration で pending_local_confirmation を確認した。テスト下書きは未確定のまま。監査上、別の未登録案件への get_progress は失敗している。
 
 ## ChatGPT実呼び出しの結果（2026-12-16）
 

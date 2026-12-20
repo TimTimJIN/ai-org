@@ -1,8 +1,8 @@
 # ai-org 開発状況
 
-更新: 2026-12-17（Claude Code ai-org 87c30bca、rc.6 への切り替え）
+更新: 2026-12-20（Codex ai-org register-error）
 
-状態: 本人限定Secure MCP Tunnel経由でChatGPTの実ツール呼び出しに成功。invalid_requestの原因は専用callback未登録で、作成済みアプリの正確なURLだけをローカル許可リストへ登録しMCPを再起動。OAuth承認・コード交換とlist_cases(default)が成功、結果cases=[]。ローカル監査seq10/11のattempt/okと画面結果を照合。一般公開なし、通常v0.2.5/ROLES.json維持。MCP稼働版はv0.3.0-rc.3。
+状態: v0.3.0-rc.6 のローカルMCPと本人限定Tunnelを再起動し、ChatGPTの既存アカウントを再認証。ツール更新で confirm_case の表示を確認。default でテスト下書きの登録・照会に成功（監査39–40、43–44）。本番での確定や作業開始は行っていない。
 
 担当: Codex ai-org mcp-chatgpt（利用者の明示指示。ROLES.json未変更）
 
