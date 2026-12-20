@@ -4,9 +4,18 @@
 
 利用者指示：外部へ一般公開せず、本人だけが使える非公開接続にする。ChatGPTで実際にツールを呼べるまで設定完了と扱わない。
 
+## Windowsの本人ログオン時の自動起動（2026-12-20）
+
+このPCではタスク「ai-org personal MCP」が本人の対話ログオン時に通常権限で動く。ログオン前は起動しない。タスクの状態が Ready でも、サービスの稼働は別途確認する。タスクを無効化すると次回以降の自動起動を停止できる。稼働中のプロセスは停止しない。
+
+- 本人と SYSTEM だけがアクセスできる端末固有の設定は Git の外にある。`%LOCALAPPDATA%\ai-org\mcp\secure-tunnel\Start-PrivateMcp.ps1` が rc.6 のサーバー、続いて非公開 Tunnel を起動する。バージョン、プロファイル、ポートの変更時はこの設定も見直す。
+- 起動時に本人 SID、設定、待受アドレス、所有プロセス、ヘルスチェックを照合する。起動済みなら再利用する。トンネルの接続失敗時は15秒間隔で最大10回再試行する。常時監視や OAuth の無期限化は行わない。
+- 同じフォルダーの startup-status.txt に最後の起動結果が残る。両サービス停止からのタスク実行、再実行、初回に例外を入れた再試行を確認した。PC の再起動自体は未実施。
+- Windowsアプリの通常チャットにアプリ連携から送信し、get_registration と同一キーによる register_case の再送を確認した。両方で同じ下書きの状態を確認し、案件確定は行っていない。
+
 ## ChatGPTから登録できない場合（rc.6 で復旧確認）
 
-1. 監査に register_case の attempt がない場合は、まず PC で MCP と Tunnel の両方の稼働を確認する。この構成ではログオン時に自動起動しない。MCP が停止していたら、使う版の extensions/mcp/start.ps1 を実行してウィンドウを残す。続いて別の PowerShell から本人用の %LOCALAPPDATA%\ai-org\mcp\secure-tunnel\Start-Tunnel.ps1 を実行し、ready が True になることを確認する。
+1. 監査に register_case の attempt がない場合は、まず PC で MCP と Tunnel の両方の稼働を確認する。停止していたらタスク「ai-org personal MCP」を実行し、startup-status.txt の日時と ready を確認する。
 2. 再認証が必要なら、ChatGPT のプラグイン設定で ai-org personal の接続済みアカウントから「再接続」を選ぶ。自分で始めた要求だけをブラウザーのコード、対象プロジェクト、権限、登録済みコールバックと照合してローカル承認する。
 3. 同じ設定画面の「ツールを更新」を実行する。旧一覧には confirm_case が含まれていない。詳細で register_case と confirm_case の両方を確認する。
 4. この環境の project_id は default。register_case が返した draft_id は get_registration と confirm_case に使う。確定が必要な場合だけ confirm_case を呼び、返された case_id で get_progress を呼ぶ。再送時は同じ入力と request_key を使う。既存のローカル案件は自動共有されない。

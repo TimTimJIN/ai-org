@@ -1,8 +1,8 @@
 # ai-org 開発状況
 
-更新: 2026-12-20（Codex ai-org register-error）
+更新: 2026-12-20（Codex ai-org private-logon）
 
-状態: v0.3.0-rc.6 のローカルMCPと本人限定Tunnelを再起動し、ChatGPTの既存アカウントを再認証。ツール更新で confirm_case の表示を確認。default でテスト下書きの登録・照会に成功（監査39–40、43–44）。本番での確定や作業開始は行っていない。
+状態: v0.3.0-rc.6 のローカルMCPと本人限定Tunnelを再起動し、ChatGPTの既存アカウントを再認証。ツール更新で confirm_case の表示を確認。default でテスト下書きの登録・照会に成功（監査39–40、43–44）。本番での確定や作業開始は行っていない。本人ログオン時の自動起動を設定。両サービス停止からのタスク実行と再試行を検証し、Windowsアプリの通常チャットへアプリ連携から送信して照会と登録再送に成功（監査53–56）。PC再起動は未実施。Claude・Geminiへ処理概要と再試行差分を提示し再確認で重大・中なし。
 
 担当: Codex ai-org mcp-chatgpt（利用者の明示指示。ROLES.json未変更）
 
