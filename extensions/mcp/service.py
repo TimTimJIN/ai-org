@@ -14,6 +14,7 @@ from workspace_hub import CaseStore, bounded_text
 from case_editing import CaseEditing
 from session import Session
 from storage import digest
+import pc_tasks
 
 ID = re.compile(r"[a-zA-Z0-9_-]{1,80}\Z")
 
@@ -46,7 +47,7 @@ class Service:
         scopes = {"register_case": "cases:write", "confirm_case": "cases:write",
                   "list_cases": "cases:read", "get_progress": "cases:read",
                   "get_registration": "cases:read",
-                  "request_research": "research:run", "get_job": "cases:read",
+                  "request_research": "research:run", "request_pc_task": "research:run", "get_job": "cases:read",
                   "list_artifacts": "artifacts:read", "get_artifact": "artifacts:read",
                   "pause_case": "cases:control", "resume_case": "cases:control"}
         actor = self.authorize(token, project, scopes[action])
@@ -60,14 +61,17 @@ class Service:
                 self.state.audit(actor, project, action, target, "ok")
                 return result
             with self.state.connect() as db:
-                result = self.execute(db, project, action, args, actor)
+                family = None
+                if action == "request_pc_task":
+                    family = pc_tasks.grant(db, self.config, token, project, args["operation"])
+                result = self.execute(db, project, action, args, actor, family)
                 self.state.event(db, actor, project, action, target, "ok")
                 return result
         except Exception:
             self.state.audit(actor, project, action, target, "failed")
             raise ValueError("Operation failed. Check the project, identifiers and current state; contact the local operator if needed.") from None
 
-    def execute(self, db, project, action, args, actor=None):
+    def execute(self, db, project, action, args, actor=None, family=None):
         if action == "get_registration":
             if not re.fullmatch(r"[0-9a-f]{32}", args["draft_id"]):
                 raise ValueError("Invalid draft")
@@ -105,7 +109,7 @@ class Service:
         if action == "list_cases":
             rows = db.execute("SELECT case_id FROM cases WHERE project=? ORDER BY case_id LIMIT 200", (project,))
             return {"cases": [{"case_id": r[0], "title": self.store.read(r[0])["title"]} for r in rows]}
-        if action in ("register_case", "request_research"):
+        if action in ("register_case", "request_research", "request_pc_task"):
             key = args["request_key"]
             if not isinstance(key, str) or not ID.fullmatch(key):
                 raise ValueError("request_key must contain 1-80 letters, digits, _ or -")
@@ -184,12 +188,18 @@ class Service:
             control = editing.resume(args["request_id"], direction)
             db.execute("DELETE FROM remote_pauses WHERE case_id=?", (case_id,))
             return {"state": control["state"], "message": "Resumed. Previous jobs are not resent; submit a new request_key to run new research."}
-        if action == "request_research":
-            profile = args["profile"]
-            allowed = self.config["projects"][project]["profiles"]
-            settings = self.config["profiles"].get(profile)
-            if profile not in allowed or not settings or not settings.get("enabled", False):
-                raise Denied("Research profile unavailable")
+        if action in ("request_research", "request_pc_task"):
+            if action == "request_pc_task":
+                if not family:
+                    raise Denied("PC permission required")
+                profile = "pc:" + args["operation"]
+                pc_tasks.validate_task(args["operation"], args["task"])
+            else:
+                profile = args["profile"]
+                allowed = self.config["projects"][project]["profiles"]
+                settings = self.config["profiles"].get(profile)
+                if profile.startswith("pc:") or profile not in allowed or not settings or not settings.get("enabled", False):
+                    raise Denied("Research profile unavailable")
             if not 1 <= len(args["task"].strip()) <= 12000:
                 raise ValueError("Task length must be 1-12000")
             if editing.control_view()["state"] != "active" or editing.current():
@@ -207,6 +217,9 @@ class Service:
             db.execute("INSERT INTO jobs VALUES(?,?,?,?,?,?,?,?,?)",
                        (job, project, case_id, profile, args["task"], "queued", "", time.time(), time.time()))
             db.execute("INSERT INTO job_authority VALUES(?,?,?)", (job, actor, editing.control_view().get("request_id", "")))
+            if family:
+                db.execute("INSERT INTO pc_authority VALUES(?,?)", (job, family))
+                self.state.event(db, actor, project, profile, job, "queued")
             result = {"job_id": job, "status": "queued"}
             db.execute("INSERT INTO requests VALUES(?,?,?,?)", (project, key, fingerprint, json.dumps(result)))
             return result
@@ -308,25 +321,30 @@ class Service:
         status, detail = "failed", "Research did not complete"
         try:
             session = Session(job["case_id"], self.store)
+            pc = job["profile"].startswith("pc:")
             with self.state.connect() as db:
                 authority = db.execute("SELECT * FROM job_authority WHERE id=?", (job["id"],)).fetchone()
                 client = self.config["clients"].get(authority["client"], {}) if authority else {}
                 control = session.editing.control_view()
                 valid = (authority and client.get("enabled") and client.get("project") == job["project"] and
-                         "research:run" in client.get("scopes", []) and
-                         job["profile"] in self.config["projects"][job["project"]]["profiles"] and
+                         (pc_tasks.authorized(db, self.config, job) if pc else
+                          "research:run" in client.get("scopes", []) and
+                          job["profile"] in self.config["projects"][job["project"]]["profiles"]) and
                          control["state"] == "active" and control.get("request_id", "") == authority["control_id"] and
                          db.execute("SELECT 1 FROM cases WHERE case_id=? AND project=?", (job["case_id"], job["project"])).fetchone() and
                          db.execute("SELECT status FROM jobs WHERE id=?", (job["id"],)).fetchone()[0] in ("queued", "running"))
                 if not valid:
                     status, detail = "cancelled", "Authority or stop generation changed before start"
                     return
-            profile = self.config["profiles"][job["profile"]]
+            profile = {"enabled": True, "max_minutes": 15} if pc else self.config["profiles"][job["profile"]]
             if not profile.get("enabled", False):
                 raise ValueError("Profile disabled")
-            session.start("MCP research " + job["id"], token_file)
+            worker_name = "MCP " + job["profile"] if pc else "MCP research"
+            session.start(worker_name + " " + job["id"], token_file)
             claimed = True
-            if adapter_factory:
+            if pc:
+                adapters = {}
+            elif adapter_factory:
                 adapters = adapter_factory()
             else:
                 from worker import adapters_for
@@ -343,14 +361,20 @@ class Service:
                 if self.stop_event.is_set():
                     raise RelayStopped("Server stopping")
                 with self.state.connect() as db:
+                    if pc and not pc_tasks.authorized(db, self.config, job):
+                        raise RelayStopped("PC authority expired")
                     if not db.execute("SELECT 1 FROM job_authority WHERE id=?", (job["id"],)).fetchone():
                         raise RelayStopped("Client revoked")
                 original(waiting)
             runner.should_stop = check
-            output = runner.run(job["task"])
+            output = pc_tasks.run(self.state, runner, job) if pc else runner.run(job["task"])
+            if pc:
+                check()
             with self.state.connect() as db:
+                if pc and not pc_tasks.authorized(db, self.config, job):
+                    raise RelayStopped("PC grant revoked")
                 self.publish(db, job["project"], job["case_id"], output.name, actor="worker")
-            status, detail = "completed", "Approved artifact available"
+            status, detail = "completed", "PC output available" if pc else "Approved artifact available"
         except Exception as error:
             try:
                 paused = session is not None and session.editing.control_view()["state"] == "paused"
@@ -358,6 +382,7 @@ class Service:
                 paused = False
             status = "stopped" if paused or self.stop_event.is_set() else "failed"
             detail = ("Stopped without automatic retry" if status == "stopped" else
+                      str(error) if isinstance(error, pc_tasks.PCError) else
                       "Failed (" + type(error).__name__ + "); inspect local relay records before retry")
         finally:
             from session import token_matches
@@ -384,13 +409,14 @@ class Service:
                         self.store.inside(folder, status_path)
                         previous = bounded_text(status_path).replace("\r\n", "\n")
                         marker = "<!-- ai-org:mcp-status -->"
-                        if previous.startswith("# MCP 調査状況\n" + marker + "\n"):
+                        if previous.startswith(tuple(h + "\n" + marker + "\n" for h in ("# MCP 調査状況", "# MCP PC作業状況"))):
                             previous = previous.split("\n---\n\n", 1)[1]
                         temporary = folder / (".mcp-status-" + uuid.uuid4().hex + ".pending")
                         try:
                             with temporary.open("x", encoding="utf-8", newline="\n") as stream:
-                                stream.write(f"# MCP 調査状況\n{marker}\n更新: {date.today().isoformat()}\n状態: {status}\n"
-                                             f"担当: MCP research\n\n{detail}\n\n---\n\n" + previous)
+                                heading = "# MCP PC作業状況" if pc else "# MCP 調査状況"
+                                stream.write(f"{heading}\n{marker}\n更新: {date.today().isoformat()}\n状態: {status}\n"
+                                             f"担当: {worker_name}\n\n{detail}\n\n---\n\n" + previous)
                                 stream.flush()
                                 os.fsync(stream.fileno())
                             os.replace(temporary, status_path)

@@ -62,6 +62,8 @@ class State:
                     task TEXT, status TEXT, detail TEXT, created REAL, updated REAL);
                 CREATE TABLE IF NOT EXISTS job_authority (
                     id TEXT PRIMARY KEY, client TEXT, control_id TEXT);
+                CREATE TABLE IF NOT EXISTS pc_authority (
+                    id TEXT PRIMARY KEY, family TEXT NOT NULL);
                 CREATE TABLE IF NOT EXISTS remote_pauses (
                     case_id TEXT PRIMARY KEY, project TEXT, request_id TEXT);
                 CREATE TABLE IF NOT EXISTS artifacts (

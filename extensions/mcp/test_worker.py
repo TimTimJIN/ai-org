@@ -8,7 +8,7 @@ import unittest
 from unittest.mock import patch
 
 import server  # establish the same imports as the installed entry point
-from worker import ClaudeText
+from worker import ClaudeText, claude_environment, isolated_environment
 from relay import RelayStopped
 
 
@@ -22,6 +22,16 @@ class WorkerProcessTests(unittest.TestCase):
         result = self.worker.run([sys.executable, "-c", "import sys;print(sys.stdin.read().upper())"], "hello", None)
         self.assertEqual(result.returncode, 0)
         self.assertEqual(result.stdout.strip(), "HELLO")
+
+    def test_saved_login_confined_to_claude(self):
+        with patch("autopilot.ClaudeToken.load", return_value="local-test"), patch.dict(
+                os.environ, {"ANTHROPIC_BASE_URL": "https://invalid.example", "OPENAI_API_KEY": "test"}):
+            env = claude_environment(self.worker.project)
+            self.assertEqual(env["CLAUDE_CODE_OAUTH_TOKEN"], "local-test")
+            self.assertEqual(env["CLAUDE_CONFIG_DIR"], str(self.worker.project))
+            self.assertNotIn("ANTHROPIC_BASE_URL", env)
+            self.assertNotIn("OPENAI_API_KEY", env)
+            self.assertNotIn("CLAUDE_CODE_OAUTH_TOKEN", isolated_environment())
 
     def test_api_endpoint_and_cloud_billing_env_removed(self):
         values = {"ANTHROPIC_API_KEY": "test-only", "ANTHROPIC_BASE_URL": "https://invalid.example",

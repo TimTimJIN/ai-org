@@ -394,7 +394,7 @@ class HTTPTests(Fixture):
         self.http_server.should_exit = True
         self.thread.join(timeout=10)
 
-    def grant(self):
+    def grant(self, pc=False):
         verifier = secrets.token_urlsafe(48)
         challenge = base64.urlsafe_b64encode(sha256(verifier.encode()).digest()).decode().rstrip("=")
         response = self.http.get("/authorize", params={"response_type": "code", "client_id": "alpha",
@@ -405,7 +405,7 @@ class HTTPTests(Fixture):
         self.assertEqual(self.http.get(consent).status_code, 200)
         with self.state.connect() as db:
             row = db.execute("SELECT proof FROM oauth WHERE kind='pending'").fetchone()
-        self.auth.approve(row[0], "alpha", digest("approve:" + urlsplit(consent).path.rsplit("/", 1)[1])[:8].upper())
+        self.auth.approve(row[0], "alpha", digest("approve:" + urlsplit(consent).path.rsplit("/", 1)[1])[:8].upper(), pc=pc)
         redirect = self.http.get(consent)
         self.assertEqual(redirect.status_code, 303)
         query = parse_qs(urlsplit(redirect.headers["location"]).query)
@@ -498,6 +498,26 @@ class HTTPTests(Fixture):
         self.assertEqual(self.http.post("/token", data={**data, "resource": "https://other.example/mcp"}).status_code, 400)
         self.assertEqual(self.http.post("/token", data={**data, "client_id": "beta"}).status_code, 400)
         self.assertEqual(self.http.post("/token", data=data).status_code, 200)
+
+    def test_explicit_pc_consent_only_for_new_family(self):
+        self.config["clients"]["alpha"]["scopes"] = [*SCOPES, "pc:run"]
+        self.config["pc"] = {"client":"alpha", "operations":["excel"]}
+        old = self.http.post("/token", data=self.grant()).json()
+        new = self.http.post("/token", data=self.grant(pc=True)).json()
+        args = dict(case_id=self.case, operation="excel", task='[["cell"]]', request_key="phone")
+        def call(pair):
+            token = asyncio.run(self.auth.load_access_token(pair["access_token"]))
+            self.assertEqual(set(token.scopes), set(SCOPES))
+            return self.service.call(token, "alpha", "request_pc_task", args)
+        with self.assertRaises(ValueError):
+            call(old)
+        rotated = self.http.post("/token", data={"grant_type":"refresh_token", "refresh_token":new["refresh_token"],
+            "client_id":"alpha","resource":self.auth.resource}).json()
+        self.assertEqual(call(rotated)["status"], "queued")
+        self.config["pc"]["operations"].append("browser")
+        args.update(operation="browser", task="example", request_key="browse")
+        with self.assertRaises(ValueError):
+            call(rotated)
 
     def test_token_rotation_revocation_and_storage(self):
         data = self.grant()

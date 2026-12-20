@@ -150,6 +150,9 @@ public static uint LastInputTick() {
     # アプリの窓（Claude：Claude デスクトップ、Codex：OpenAI.Codex パッケージの ChatGPT.exe）
     if ($req.app -eq 'claude') { $procName = 'claude'; $pathMark = '\Claude_' }
     elseif ($req.app -eq 'codex') { $procName = 'ChatGPT'; $pathMark = '\OpenAI.Codex_' }
+    elseif ($req.app -eq 'gemini' -and $req.kind -eq 'chat' -and $req.completion_check) {
+        $procName = 'Gemini'; $pathMark = "$env:LOCALAPPDATA\Google\Gemini\app-"
+    }
     else { throw "未対応のアプリです：$($req.app)" }
     $ids = @(Get-Process -Name $procName -ErrorAction SilentlyContinue | Where-Object {
         $_.Path -and $_.Path.Contains($pathMark) } | ForEach-Object { $_.Id })
@@ -204,6 +207,15 @@ public static uint LastInputTick() {
     $locate = [string]$req.locate
     $wantMode = if ($req.app -eq 'claude') { if ($req.kind -eq 'chat') { 'Claude' } else { 'Code' } } else { if ($req.kind -eq 'chat') { 'ChatGPT' } else { 'Codex' } }
     function Test-Mode($w) {
+        if ($req.app -eq 'gemini') {
+            if ($req.action -eq 'read' -and $req.verify -and $req.locate -ceq $req.verify) { return 'ok' }
+            $chats = @(Find-All $w $CT::Button | Where-Object { $_.Current.Name -ceq 'Chat' })
+            if ($chats.Count -eq 1) {
+                $toggle = Get-Pattern $chats[0] ([System.Windows.Automation.TogglePattern]::Pattern)
+                if ($toggle -and $toggle.Current.ToggleState -eq 'On') { return 'ok' }
+            }
+            return 'wrong'
+        }
         # 窓のモードが行き先の種類（chat / code）と合っているか。'ok' / 'wrong' / 'none'（切り替えのない窓：ポップアウトなど）。
         if ($req.app -eq 'claude') {
             $radios = @(Find-All $w $CT::RadioButton | Where-Object { @('Claude', 'Code') -ccontains $_.Current.Name })
@@ -263,6 +275,7 @@ public static uint LastInputTick() {
         return $false
     }
     function Set-Mode {
+        if ($req.app -eq 'gemini') { return }
         # アプリのモードを、行き先の種類（chat / code）に合わせる。サイドバーの中身と「新しいチャット」の行き先が変わる。
         # Claude アプリ：「Claude」「Code」の切り替え。ChatGPT アプリ：「モード切り替え」メニューの「ChatGPT」「Codex」。
         foreach ($w in $windows) {
@@ -349,6 +362,7 @@ public static uint LastInputTick() {
         # 新しいチャットのボタンの名前：ChatGPT アプリは「新しいチャット」、Claude アプリ（チャットのモード）は「新規作成」。
         # 名前の候補を順に探し、最初に見つかった名前のボタンを使う。
         $labels = if ($req.app -eq 'claude') { @('新規チャット', '新しいチャット', '新規作成', 'New chat') } else { @('新しいチャット', 'New chat') }
+        if ($req.app -eq 'gemini') { $labels = @('チャットを新規作成') }
         $buttons = @()
         foreach ($label in $labels) {
             foreach ($w in $windows) {
@@ -361,10 +375,14 @@ public static uint LastInputTick() {
         }
         if ($buttons.Count -lt 1) { throw '「新しいチャット」のボタンが見つかりません。会話名を指定して再開してください。' }
         $main = $buttons[0][1]
+        if ($req.app -eq 'gemini' -and $buttons.Count -ne 1) { throw 'Gemini の新規チャットを1つに絞れません。' }
         $before = @(Find-Found | Where-Object { $_[1] -eq $main } | ForEach-Object { $_[0].Current.Name })
-        if (-not (Invoke-Element $buttons[0][0])) { throw '「新しいチャット」を押せません。' }
+        if ($req.app -ne 'gemini' -or $before -cnotcontains 'Google Gemini') {
+            if (-not (Invoke-Element $buttons[0][0])) { throw '「新しいチャット」を押せません。' }
+        }
         # 新しい会話は、題名がまだない（アプリの決まった名前）。題名の付いた会話（利用者の会話）には送らない。
         $generic = @('ChatGPT', 'Claude', '新しいチャット', '新規チャット', '新規セッション', 'New chat', '新しいチャット - Claude', '新規チャット - Claude', '新規セッション - Claude', 'New chat - Claude')
+        if ($req.app -eq 'gemini') { $generic = @('Google Gemini') }
         foreach ($attempt in 1..10) {
             Start-Sleep -Seconds 1
             $found = Find-Found
@@ -372,7 +390,7 @@ public static uint LastInputTick() {
             # 窓には入力欄のない別の画面（名前のない RootWebArea）が並ぶことがあるので、入力欄が1つある画面だけを数える。
             $matched = @($found | Where-Object { $_[1] -eq $main -and @(Get-Inputs $_[0]).Count -eq 1 -and ($generic -ccontains $_[0].Current.Name) })
             # 押す前から同じ名前の画面だけだったなら、まだ切り替わっていないかもしれない。もう少し待つ。
-            if ($matched.Count -eq 1 -and $attempt -lt 3 -and ($before -ccontains $matched[0][0].Current.Name)) { $matched = @(); continue }
+            if ($req.app -ne 'gemini' -and $matched.Count -eq 1 -and $attempt -lt 3 -and ($before -ccontains $matched[0][0].Current.Name)) { $matched = @(); continue }
             if ($matched.Count -eq 1 -and -not ([string]((Get-Pattern $matched[0][0] ([System.Windows.Automation.TextPattern]::Pattern)).DocumentRange.GetText(-1))).Contains('relay-id:')) { break }
             $matched = @()
         }
@@ -430,6 +448,13 @@ public static uint LastInputTick() {
         throw "決めた会話「$title」が表示されていません（表示中：$($names -join ' / ')）。その会話を開いてから再開してください。"
     }
     $doc = $matched[0][0]
+    function Confirm-Gemini {
+        if ($req.app -ne 'gemini') { return }
+        $location = (Get-Pattern $doc ([System.Windows.Automation.ValuePattern]::Pattern)).Current.Value
+        if ($location -cnotmatch '^https://gemini\.google\.com/(u/\d+/)?app(/[a-zA-Z0-9_-]+)?(\?.*)?$' -or
+            ($req.action -eq 'send' -and (!$req.create -or $location -cnotmatch '/app(\?.*)?$'))) { throw 'Gemini の送信先を確認できません。' }
+    }
+    Confirm-Gemini
     $docName = $doc.Current.Name
     $window = $matched[0][1]
     $hwnd = [IntPtr]$window.Current.NativeWindowHandle
@@ -453,7 +478,7 @@ public static uint LastInputTick() {
                 $value = Get-Pattern $candidate ([System.Windows.Automation.ValuePattern]::Pattern)
                 if ($value) {
                     $text = ([string]$value.Current.Value).Trim()
-                    if ($text -and $text -cne $candidate.Current.Name.Trim()) {
+                    if (Test-Draft $text $candidate) {
                         throw 'RETRY_INPUT: 入力欄に書きかけの文があります。上書きせず待っています。'
                     }
                     if ($null -ne $previous -and [System.Windows.Automation.Automation]::Compare($previous, $candidate) -and $text -ceq $previousText) {
@@ -505,6 +530,10 @@ public static uint LastInputTick() {
     if ($inputs.Count -eq 0) {
         Show-WithoutActivation $hwnd
         $inputs = Find-Input
+    }
+    function Test-Draft($text, $candidate) {
+        if ($req.app -eq 'gemini') { return [bool]($text -and $text -cne 'Gemini に相談') }
+        return [bool]($text -and $text -cne $candidate.Current.Name.Trim())
     }
     if ($req.action -eq 'send') {
         $ready = Wait-StableInput
@@ -610,17 +639,27 @@ public static uint LastInputTick() {
                     if ($null -ne $scopedReply) { $replyText = $scopedReply } else { $responseComplete = $false }
                 } catch { $responseComplete = $false; Write-Trace ("Claude reply boundary unavailable: " + $_.Exception.Message) }
             }
+            if ($req.app -eq 'gemini') {
+                $stopNames += '回答を停止'
+                $responseComplete = $false
+                $answers = @(Find-All $doc $CT::Group | Where-Object { $_.Current.AutomationId -like 'model-response-message-content*' })
+                $copies = @(Find-All $doc $CT::Button | Where-Object { $_.Current.Name -ceq '良い回答' })
+                if ($answers.Count -eq 1 -and $copies.Count -eq 1 -and $req.verify) {
+                    $body = $textPattern.RangeFromChild($answers[0]).GetText(-1).Trim([char[]]@(' ',10,13,0xfffc))
+                    if ($body.StartsWith("RESEARCH_BEGIN $($req.verify)")) { $replyText = $body; $responseComplete = $true }
+                }
+            }
             if (@((Find-All $window $CT::Button) | Where-Object { $stopNames -ccontains $_.Current.Name }).Count -gt 0) { $responseComplete = $false }
         }
         Restore-UserWindow
-        Out-Result @{ ok = $true; conversation = $doc.Current.Name; text = $replyText; draft = $boxValue.Current.Value; response_complete = $responseComplete; restore_failed = $script:restoreFailed }
+        Out-Result @{ ok = $true; conversation = $doc.Current.Name; text = $replyText; draft = $boxValue.Current.Value; response_complete = $responseComplete; scoped = [bool]($responseComplete -and $req.app -in @('claude','gemini') -and $req.kind -eq 'chat' -and $req.verify -and $req.locate -ceq $req.verify); restore_failed = $script:restoreFailed }
         exit 0
     }
     if ($req.action -ne 'send') { throw "未対応の操作です：$($req.action)" }
 
     # 書きかけの文は消さない（空か、入力欄の案内文だけのときに送る）。
     $draft = ([string]$boxValue.Current.Value).Trim()
-    if ($draft -and $draft -ne $box.Current.Name.Trim()) { throw 'RETRY_INPUT: 入力欄に書きかけの文があります。上書きせず待っています。' }
+    if (Test-Draft $draft $box) { throw 'RETRY_INPUT: 入力欄に書きかけの文があります。上書きせず待っています。' }
     $nonce = [string]$req.nonce
     if (-not $nonce -or -not ([string]$req.text).Contains($nonce)) { throw '送る文に relay-id がありません。' }
 
@@ -630,7 +669,7 @@ public static uint LastInputTick() {
         $parent = $walker.GetParent($box)
         while ($null -ne $parent) {
             $buttons = @(Find-All $parent $CT::Button | Where-Object {
-                @('送信', 'Send', 'Send message', 'メッセージを送信') -ccontains $_.Current.Name
+                @('送信', 'Send', 'Send message', 'メッセージを送信', 'プロンプトを送信') -ccontains $_.Current.Name
             })
             if ($buttons.Count -gt 0) {
                 if ($buttons.Count -ne 1 -or -not $buttons[0].Current.IsEnabled) {
@@ -646,6 +685,7 @@ public static uint LastInputTick() {
         throw '入力欄の近くに送信ボタンがありません。送っていません。'
     }
     function Confirm-Target {
+        Confirm-Gemini
         if ($doc.Current.Name -cne $docName -or -not (Test-Kind @($doc, $window))) {
             throw '表示中の会話かモードが変わりました。送っていません（入力欄を確認してください）。'
         }
@@ -664,9 +704,16 @@ public static uint LastInputTick() {
             throw '入力欄が変わりました。送っていません。'
         }
     }
+    # Opening a new chat may take seconds. Recheck idle and the entire target
+    # after navigation. Never repeat an input or send that may have succeeded.
+    if ($req.create -and $req.kind -eq 'chat' -and $req.completion_check) {
+        Wait-Idle
+        if (Test-Locked) { throw 'BUSY: 画面のロック解除を待っています。' }
+        $script:sendInputTick = [AiOrg.Win]::LastInputTick()
+    }
     Confirm-Target
     $draft = ([string]$boxValue.Current.Value).Trim()
-    if ($draft -and $draft -cne $box.Current.Name.Trim()) { throw 'RETRY_INPUT: 入力欄に書きかけの文があります。上書きせず待っています。' }
+    if (Test-Draft $draft $box) { throw 'RETRY_INPUT: 入力欄に書きかけの文があります。上書きせず待っています。' }
     # 一度だけ書き込む。空への変化は、手動送信の可能性があるため再試行しない。
     function Test-Written {
         $actual = ([string]$boxValue.Current.Value).Replace("`r`n", "`n").TrimEnd()

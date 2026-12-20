@@ -15,6 +15,7 @@ from mcp.shared.auth import OAuthClientInformationFull, OAuthToken
 from storage import digest
 
 SCOPES = ["cases:read", "cases:write", "research:run", "artifacts:read", "cases:control"]
+PC_SCOPE = "pc:run"  # Never included in new installations by default.
 request_source = ContextVar("oauth_request_source", default="local")
 
 
@@ -68,7 +69,7 @@ class OAuth:
             self.state.sample_event(db, client.client_id, settings["project"], "oauth.request", "", "pending")
         return self.config["public_url"].rstrip("/") + "/connect/" + capability
 
-    def approve(self, request_id, project, code, scopes=None):
+    def approve(self, request_id, project, code, scopes=None, *, pc=False):
         """Local operator must select the project printed in `pending`. Not an HTTP route."""
         with self.state.connect() as db:
             row = db.execute("SELECT * FROM oauth WHERE kind='pending' AND proof=? AND expires>?",
@@ -83,6 +84,12 @@ class OAuth:
                 if not scopes or not set(scopes) <= set(data["scopes"]):
                     raise ValueError("Only a nonempty subset of requested scopes may be approved")
                 data["scopes"] = scopes
+            if pc:
+                policy = self.config.get("pc", {})
+                if policy.get("client") != row["client"] or not set(SCOPES) <= set(data["scopes"]):
+                    raise ValueError("PC permission requires the designated owner and all base scopes")
+                data["pc_operations"] = policy["operations"]
+                self.state.event(db, "local-operator", project, "pc.approve", row["client"], "ok")
             data["status"] = "approved"
             db.execute("UPDATE oauth SET data=? WHERE kind='pending' AND proof=?",
                        (json.dumps(data), request_id))
@@ -101,6 +108,7 @@ class OAuth:
             stored = {k: data[k] for k in ("scopes", "code_challenge", "redirect_uri",
                       "redirect_uri_provided_explicitly", "resource")}
             stored.update(client_id=row["client"], subject=data["project"], expires_at=time.time() + 60)
+            stored["pc_operations"] = data.get("pc_operations", [])
             db.execute("INSERT INTO oauth VALUES(?,?,?,?,?)", ("code", digest(code), row["client"],
                        json.dumps(stored), stored["expires_at"]))
             db.execute("DELETE FROM oauth WHERE kind='pending' AND proof=?", (row["proof"],))
@@ -145,14 +153,15 @@ class OAuth:
         data = await anyio.to_thread.run_sync(self.load, "access", token)
         return AccessToken(token=token, **data) if data else None
 
-    def issue(self, db, client_id, subject, scopes, family, family_expires=None):
+    def issue(self, db, client_id, subject, scopes, family, family_expires=None, pc_operations=None):
         access, refresh = secrets.token_urlsafe(32), secrets.token_urlsafe(32)
         family_expires = family_expires or int(time.time()) + 7 * 86400
         for kind, token, lifetime in (("access", access, 900), ("refresh", refresh, 86400)):
             expires = min(int(time.time()) + lifetime, family_expires)
             data = {"client_id": client_id, "subject": subject, "scopes": scopes,
                     "resource": self.resource, "expires_at": expires, "family": family,
-                    "family_expires_at": family_expires}
+                    "family_expires_at": family_expires,
+                    "pc_operations": (pc_operations or []) if set(SCOPES) <= set(scopes) else []}
             db.execute("INSERT INTO oauth VALUES(?,?,?,?,?)",
                        (kind, digest(token), client_id, json.dumps(data), expires))
         self.state.event(db, client_id, subject, "oauth.issue", "", "ok")
@@ -162,12 +171,13 @@ class OAuth:
     @offload
     def exchange_authorization_code(self, client, authorization_code):
         with self.state.connect() as db:
-            deleted = db.execute("DELETE FROM oauth WHERE kind='code' AND proof=? AND expires>?",
-                                 (digest(authorization_code.code), time.time())).rowcount
-            if deleted != 1:
+            row = db.execute("DELETE FROM oauth WHERE kind='code' AND proof=? AND expires>? RETURNING data",
+                             (digest(authorization_code.code), time.time())).fetchone()
+            if not row:
                 raise TokenError("invalid_grant", "Code already used or expired")
             return self.issue(db, client.client_id, authorization_code.subject,
-                              authorization_code.scopes, secrets.token_hex(16))
+                              authorization_code.scopes, secrets.token_hex(16),
+                              pc_operations=json.loads(row[0]).get("pc_operations"))
 
     @offload
     def exchange_refresh_token(self, client, refresh_token, scopes):
@@ -182,7 +192,8 @@ class OAuth:
                 raise TokenError("invalid_scope", "Scope expansion is forbidden")
             db.execute("DELETE FROM oauth WHERE json_extract(data,'$.family')=? AND kind!='used_refresh'", (data["family"],))
             db.execute("INSERT INTO oauth VALUES(?,?,?,?,?)", ("used_refresh", row["proof"], row["client"], row["data"], row["expires"]))
-            return self.issue(db, client.client_id, refresh_token.subject, scopes, data["family"], data["family_expires_at"])
+            return self.issue(db, client.client_id, refresh_token.subject, scopes, data["family"],
+                              data["family_expires_at"], data.get("pc_operations"))
 
     @offload
     def revoke_token(self, token):

@@ -1,8 +1,10 @@
 # ai-org 開発状況
 
-更新: 2026-12-20（Codex ai-org push-all）
+更新: 2026-12-20（Codex ai-org mobile）
 
-状態: v0.3.0-rc.6 のローカルMCPと本人限定Tunnelを再起動し、ChatGPTの既存アカウントを再認証。ツール更新で confirm_case の表示を確認。default でテスト下書きの登録・照会に成功（監査39–40、43–44）。本番での確定や作業開始は行っていない。本人ログオン時の自動起動を設定。両サービス停止からのタスク実行と再試行を検証し、Windowsアプリの通常チャットへアプリ連携から送信して照会と登録再送に成功（監査53–56）。PC再起動は未実施。Claude・Geminiへ処理概要と再試行差分を提示し再確認で重大・中なし。
+状態: 個人用の非公開Tunnel・単一クライアントとPC追加承認で request_pc_task を導入。使用版rc.6は維持し、MCPだけローカルのpc-releaseへ更新。実機でClaudeとGeminiの通常チャットに専用フォルダーの確認用資料を渡し、独立した要約を保存。コード案2種、Edge、Excel、PowerPoint、従来のClaude調査も確認。WindowsのChatGPT通常チャットからPowerPoint作成成功。Office実機で両形式を読込。MCP 61、中継105、hub 104件成功。ClaudeとGeminiの実モデルが主要変更の指摘修正を再確認。iPhone・Androidでの実機呼び出しは未確認。操作条件と制限は docs/MOBILE_PC.md を参照。
+
+前回: v0.3.0-rc.6 のローカルMCPと本人限定Tunnelを再起動し、ChatGPTの既存アカウントを再認証。ツール更新で confirm_case の表示を確認。default でテスト下書きの登録・照会に成功（監査39–40、43–44）。本番での確定や作業開始は行っていない。本人ログオン時の自動起動を設定。両サービス停止からのタスク実行と再試行を検証し、Windowsアプリの通常チャットへアプリ連携から送信して照会と登録再送に成功（監査53–56）。PC再起動は未実施。Claude・Geminiへ処理概要と再試行差分を提示し再確認で重大・中なし。
 
 担当: Codex ai-org mcp-chatgpt（利用者の明示指示。ROLES.json未変更）
 

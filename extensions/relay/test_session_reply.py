@@ -482,10 +482,15 @@ class AppRecordsTests(unittest.TestCase):
 class PowerShellContractTests(unittest.TestCase):
     @unittest.skipUnless(shutil.which("powershell.exe"), "Windows PowerShell is required")
     def test_refresh_and_input_settling_with_fake_objects(self):
-        # この2関数だけを抽出して実行。本体スクリプト・実機・Win32には触れない。
+        # 入力の判定・安定待ち・再読込だけを抽出。本体スクリプト・実機・Win32には触れない。
         source = Path(__file__).with_name("uia_relay.ps1").read_text(encoding="utf-8-sig")
         helpers = source[source.index("    function Wait-StableInput"):source.index("    $inputs = Find-Input\n", source.index("    function Wait-StableInput"))]
+        start = source.index("    function Test-Draft")
+        helpers += source[start:source.index("\n    }", start) + 6]
         harness = r'''
+$req=[pscustomobject]@{app='gemini'}
+if ((Test-Draft 'Gemini に相談' $null) -or -not (Test-Draft 'user draft' $null)) {throw 'Gemini draft detection'}
+$req.app='claude'
 Add-Type -TypeDefinition @'
 namespace AiOrg { public static class Win {
     public static uint Idle=3000;

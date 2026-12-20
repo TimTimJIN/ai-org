@@ -501,7 +501,8 @@ class AppAdapter:
             if reply != last:
                 last, since, activity = reply, self.clock(), self.clock()
             elif marker and self.clock() - since >= self.stable and (
-                    not self.require_complete or (completion_pending_seen and screen.get("response_complete") is True)):
+                    not self.require_complete or ((completion_pending_seen or screen.get("scoped") is True)
+                                                  and screen.get("response_complete") is True)):
                 self.learn_title(screen.get("conversation"))
                 return reply
             if self.clock() - activity >= self.idle_timeout:

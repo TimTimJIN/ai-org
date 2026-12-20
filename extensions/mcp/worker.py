@@ -7,8 +7,24 @@ import time
 from relay import (CHATGPT, CLAUDE_CHAT, CLAUDE, CliAdapter, RelayStopped, find_exe)
 
 
+def isolated_environment():
+    return {k: v for k, v in os.environ.items() if k.upper() in {
+        "USERPROFILE", "USERNAME", "SYSTEMROOT", "WINDIR", "LOCALAPPDATA", "APPDATA",
+        "TEMP", "TMP", "PATH", "PATHEXT", "PROGRAMFILES", "PROGRAMFILES(X86)", "COMSPEC",
+        "HOMEDRIVE", "HOMEPATH", "SYSTEMDRIVE", "PROGRAMDATA"}}
+
+
+def claude_environment(folder):
+    from autopilot import ClaudeToken
+    token = ClaudeToken().load()
+    if not token:
+        raise RelayStopped("Claude Code login unavailable")
+    return dict(isolated_environment(), CLAUDE_CODE_OAUTH_TOKEN=token, CLAUDE_CONFIG_DIR=str(folder))
+
+
 class ClaudeText(CliAdapter):
-    def __init__(self, folder, timeout):
+    def __init__(self, folder, timeout, *, saved_login=False):
+        self.saved_login = saved_login
         super().__init__(CLAUDE, folder, [], timeout)
 
     def describe(self):
@@ -19,8 +35,15 @@ class ClaudeText(CliAdapter):
         command = [str(find_exe(CLAUDE)), "-p", "--output-format", "json", "--tools", "",
                    "--strict-mcp-config", "--mcp-config", '{"mcpServers":{}}', "--setting-sources", "",
                    "--disable-slash-commands", "--no-session-persistence",
-                   "--system-prompt", "You produce research text only. Follow the supplied relay format. No tools or local context."]
-        result = self.run(command, prompt, should_stop)
+                   "--system-prompt", "You produce research text only. No tools or local context. "
+                   "Use the supplied relay format. The final line must be RELAY: <decision> <relay-id>. "
+                   "Never append RESEARCH_END or any content after the RELAY line."]
+        if self.saved_login:
+            with tempfile.TemporaryDirectory(prefix="research-") as temporary:
+                engine = ClaudeText(temporary, self.timeout)
+                result = engine.run(command, prompt, should_stop, isolated_env=claude_environment(temporary))
+        else:
+            result = self.run(command, prompt, should_stop)
         try:
             data = json.loads(result.stdout)
             if result.returncode or data.get("is_error") or not data.get("result"):
@@ -29,11 +52,13 @@ class ClaudeText(CliAdapter):
         except (ValueError, KeyError, TypeError):
             raise RelayStopped("Claude CLI unavailable; no API fallback") from None
 
-    def run(self, command, prompt, should_stop=None):
+    def run(self, command, prompt, should_stop=None, *, isolated_env=None):
         # Also drop endpoint overrides: an OAuth token must never be sent to a
         # user-supplied ANTHROPIC_BASE_URL inherited from another workflow.
         env = {k: v for k, v in os.environ.items() if not k.upper().startswith(("ANTHROPIC_", "CLAUDE_CODE_USE_")) and
                k.upper() not in {"CLAUDE_CODE_OAUTH_TOKEN", "OPENAI_API_KEY", "CODEX_API_KEY", "GEMINI_API_KEY", "JIN_STRATEGY_GEMINI_API_KEY"}}
+        if isolated_env is not None:
+            env = isolated_env.copy()
         env["CLAUDE_CODE_DISABLE_AUTO_MEMORY"] = "1"
         env["CLAUDE_CODE_DISABLE_CLAUDE_MDS"] = "1"
         with tempfile.TemporaryFile("w+", encoding="utf-8") as output, tempfile.TemporaryFile("w+", encoding="utf-8") as errors, \
@@ -77,7 +102,7 @@ def adapters_for(profile, folder):
     for endpoint, role in ((CHATGPT, "author"), (CLAUDE_CHAT, "reviewer")):
         connection = profile[role]
         if connection["mode"] == "claude-cli":
-            adapters[endpoint] = ClaudeText(folder, timeout)
+            adapters[endpoint] = ClaudeText(folder, timeout, saved_login=profile.get("use_saved_login") is True)
         elif connection["mode"] == "api" and profile.get("allow_paid_api") is True:
             adapters[endpoint] = ApiAdapter(connection["provider"], connection["model"], budget,
                                            key_env=connection.get("key_env"), timeout=timeout,

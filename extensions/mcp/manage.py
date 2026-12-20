@@ -39,6 +39,7 @@ def main(argv=None):
     approve = sub.add_parser("approve")
     approve.add_argument("--request", required=True)
     approve.add_argument("--project", required=True)
+    approve.add_argument("--pc", action="store_true", help="Allow configured desktop tasks for this owner login only")
     approve.add_argument("--code", required=True, help="8-character code shown only in the requesting browser")
     approve.add_argument("--scopes", help="Optional space-separated subset of requested scopes")
     confirm = sub.add_parser("confirm-case")
@@ -108,7 +109,7 @@ def main(argv=None):
                       if "draft_id" in json.loads(r["result"])]
         print(json.dumps({"connections": pending, "registrations": drafts}, ensure_ascii=False, indent=2))
     elif args.command == "approve":
-        auth.approve(args.request, args.project, args.code, args.scopes.split() if args.scopes is not None else None)
+        auth.approve(args.request, args.project, args.code, args.scopes.split() if args.scopes is not None else None, pc=args.pc)
         print("Approved this connection; return to the browser.")
     elif args.command in ("confirm-case", "show-draft", "bind-case", "publish"):
         if args.project not in config["projects"]:
