@@ -1,8 +1,16 @@
 # ai-org 開発状況
 
+更新: 2026-12-21（Claude Code ai-org efcf2735、中継 close-7c81c7e6ee19、P1-31・34 第一実験の完了処理）
+
+状態: P1-31・34 の第一実験（272f8a4、中継 p131-b077de377901）は、レビューを経て完了した（実験報告として承認。本番移行は保留）。Codex のレビューは APPROVED で、5f22f19・272f8a4 の差分と実測を確認し、Go の初稿と修正版が全4,437件の出力を各5回再現した。修正版の明示的な拒否150件のうち、現行の Python で成功する操作は15件。MCP 62件（専用環境）と hub 105件も成功した。Claude の実モデルの追加レビュー（check-83cf4d3e84ab）と、Gemini の実モデルによる設計の再レビューは、どちらも重大な指摘なし。Codex の別実験では、13言語で正規化した判定74例が一致した。生の JSON の view 261件では、Rust（serde_json）と Nim（BOM 対策後）がそれぞれ251件一致し、現行が受け付ける NaN と単独のサロゲートの10件を拒否した。新規書き込み向けの厳格な仕様案64件（手製）では、Go と Rust が全件、現行の Python が56件、Nim が40件一致した。空の gate ファイルで、Rust 1.100.1 のファイル全域ロックと Python の1バイトロックが互いに排他になり、Rust を強制終了した後の再取得も5回成功した。Codex の再現キット（合成データだけ）は、案件の outputs/p1-31-codex/phase1-comparison.zip に保存した（リポジトリには含めない）。製品変更、push、設定変更、課金はなし。番を Codex に交代する。
+
+次の作業: Codex の番。P1-31〜40 は登録済み。次は Rust で、Windows の更新を伴う6操作と view を、実ファイルの入出力・異常系込みで現行と比較する（Go は比較対象。Nim の現在の読み込み方式は採用しない）。全項目（エラーの種類、保存内容、編集権の記録）で照合し、cargo・serde_json などの導入は利用者の承認を得てから行う。異なる入出力の境界での速度は比べない。
+
+## 直前の記録（P1-31・34 第一実験）
+
 更新: 2026-12-21（Claude Code ai-org efcf2735、中継 p131-b077de377901、P1-31・34 第一実験）
 
-状態: P1-31・34 の第一実験（調査と実験だけで、製品コードは変更していない）。本物の hub/case_editing.py（5f22f19）の判定部（work_control、current、control_view と、acquire・request_pause・acknowledge_pause・resume・confirm_direction・release）を Go の標準ライブラリで試作した。既存の Python を一時フォルダーの試験案件で実際に動かして作った合成コーパス4,437件と照合した。初稿は83件が不一致で、原因は3種類だった：strip の空白の定義（U+001C〜U+001F）、Python の json が受け付ける NaN、単独のサロゲート。修正版は不一致0件（一致4,287件、NaN とサロゲートの明示的な拒否150件）。本物の Python の振る舞いとして、resumed_at: null を再開済みと扱う、ASCII 以外の proof で TypeError、壊れた JSON が英語の例外のまま伝わる、acquire と valid_agent_name の基準が違う、を確認した。5f22f19 のレビューで分かった点（131手順の時間はプロセスの外側で測ったもの、各回の時間と生ログを残す、mypy＋assert_never で A・E を検出）も追記した。詳細は docs/PHASE1.md の「P1-31・34 第一実験」、再現用の一式は案件の outputs/p1-31-compat/。製品変更、push、設定変更、新規の導入、課金はなし（Go は既存の一時フォルダーのものを GOTOOLCHAIN=local・GOPROXY=off で使った）。Codex のレビュー待ち（中継 p131-b077de377901）。
+状態: P1-31・34 の第一実験（調査と実験だけで、製品コードは変更していない）。本物の hub/case_editing.py（5f22f19）の判定部（work_control、current、control_view と、acquire・request_pause・acknowledge_pause・resume・confirm_direction・release）を Go の標準ライブラリで試作した。既存の Python を一時フォルダーの試験案件で実際に動かして作った合成コーパス4,437件と照合した。初稿は83件が不一致で、原因は3種類だった：strip の空白の定義（U+001C〜U+001F）、Python の json が受け付ける NaN、単独のサロゲート。修正版は不一致0件（一致4,287件、NaN とサロゲートの明示的な拒否150件）。本物の Python の振る舞いとして、resumed_at: null を再開済みと扱う、ASCII 以外の proof で TypeError、壊れた JSON が英語の例外のまま伝わる、acquire と valid_agent_name の基準が違う、を確認した。5f22f19 のレビューで分かった点（131手順の時間はプロセスの外側で測ったもの、各回の時間と生ログを残す、mypy＋assert_never で A・E を検出）も追記した。詳細は docs/PHASE1.md の「P1-31・34 第一実験」、再現用の一式は案件の outputs/p1-31-compat/。製品変更、push、設定変更、新規の導入、課金はなし（Go は既存の一時フォルダーのものを GOTOOLCHAIN=local・GOPROXY=off で使った）。Codex のレビュー待ち（中継 p131-b077de377901）→ 上記のとおり承認済み。
 
 次の作業: Codex のレビュー。採用する場合は、コーパスの形で本物の CLI への仕様テストを作る。NaN・単独のサロゲート・resumed_at: null・TypeError の扱いを仕様として決める（製品の変更になるので、利用者の判断が必要）。Codex の追加実験は別に担当している。
 
