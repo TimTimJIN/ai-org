@@ -150,7 +150,7 @@ def ask_app(app, prompt, check):
     import secrets
     nonce = secrets.token_hex(16)
     adapter = AppAdapter(app, "", app=app, kind="chat", create=True, switch=True,
-                         idle_timeout=180, require_complete=True)
+                         idle_timeout=180, require_complete=True, launch=True)
     text = (f"relay-id: {nonce}\n{prompt}\n\n"
             f"最初の行は RESEARCH_BEGIN {nonce}、最後の行は RELAY: <印> {nonce} とする。"
             "印は指定の英字に置換。両行は独立した通常の段落とし、本文との間を1行空ける。\n"

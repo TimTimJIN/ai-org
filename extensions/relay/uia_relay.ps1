@@ -102,6 +102,7 @@ public static uint LastInputTick() {
         Start-Sleep -Milliseconds 500
     }
     $script:restoreFailed = $false
+    $script:launched = $false
     function Restore-Window([IntPtr]$h) {
         # 戻せたことを確かめる。拒まれたら少し待って3回まで。戻せなければ、結果に restore_failed を付けて知らせる（再送はしない）。
         foreach ($try in 1..3) {
@@ -154,13 +155,86 @@ public static uint LastInputTick() {
         $procName = 'Gemini'; $pathMark = "$env:LOCALAPPDATA\Google\Gemini\app-"
     }
     else { throw "未対応のアプリです：$($req.app)" }
-    $ids = @(Get-Process -Name $procName -ErrorAction SilentlyContinue | Where-Object {
-        $_.Path -and $_.Path.Contains($pathMark) } | ForEach-Object { $_.Id })
-    if ($ids.Count -eq 0) { throw 'アプリが起動していません。' }
-    # 本体の窓と、別の窓に出した会話（ポップアウト）の両方を探す。
-    $windows = @($AE::RootElement.FindAll([System.Windows.Automation.TreeScope]::Children,
-        [System.Windows.Automation.Condition]::TrueCondition) | Where-Object { $ids -contains $_.Current.ProcessId })
-    if ($windows.Count -eq 0) { throw 'アプリの窓が見つかりません。' }
+    function Get-AppIds {
+        return , @(Get-Process -Name $procName -ErrorAction SilentlyContinue | Where-Object {
+            $_.Path -and $_.Path.Contains($pathMark) } | ForEach-Object { $_.Id })
+    }
+    function Get-AppWindows($appIds) {
+        # 本体の窓と、別の窓に出した会話（ポップアウト）の両方を探す。トレイだけにあるときは窓がない。
+        if ($appIds.Count -eq 0) { return , @() }
+        return , @($AE::RootElement.FindAll([System.Windows.Automation.TreeScope]::Children,
+            [System.Windows.Automation.Condition]::TrueCondition) | Where-Object { $appIds -contains $_.Current.ProcessId })
+    }
+    # 自動起動（launch）：調査の通常チャット（Claude・Gemini）へ送る前だけ。読む・確かめるとき、
+    # 書き込み後の反映待ち（pending_only）では起動しない。起動するのは決まった場所のアプリだけ（依頼から場所や引数を受け取らない）。
+    # 1回の送信で起動するのは最大1回：起動した回は launched を返し、中継は以後 launch_wait（起動せず待つだけ）で呼ぶ。
+    function Test-LaunchTarget {
+        return [bool]($req.action -eq 'send' -and -not $req.pending_only -and $req.kind -eq 'chat' -and
+            @('claude', 'gemini') -ccontains [string]$req.app)
+    }
+    function Test-CanLaunch { return [bool]($req.launch -and (Test-LaunchTarget)) }
+    function Test-LaunchWait { return [bool](($req.launch -or $req.launch_wait) -and (Test-LaunchTarget)) }
+    function Get-LaunchCommand {
+        # [起動ファイル, 引数（なければ $null）, 起動ファイルの署名者の組織名]
+        if ($req.app -eq 'claude') {
+            return , @("$env:WINDIR\explorer.exe", 'shell:AppsFolder\Claude_pzs8sxrjxfjjc!Claude', 'Microsoft Corporation')
+        }
+        if ($req.app -eq 'gemini') { return , @("$env:LOCALAPPDATA\Google\Gemini\Gemini.exe", $null, 'Google LLC') }
+        throw "自動起動に対応していないアプリです：$($req.app)"
+    }
+    function Test-TrustedLauncher([string]$path, [string]$organization) {
+        # 起動ファイルの Authenticode 署名を OS（WinVerifyTrust、失効確認のための通信はしない）で検証し、署名者の組織名も照合する。
+        if (-not ('AiOrg.Trust' -as [type])) {
+            Add-Type -Namespace AiOrg -Name Trust -MemberDefinition @'
+[StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)] public struct FILE_INFO { public uint cbStruct; public string pcwszFilePath; public IntPtr hFile; public IntPtr pgKnownSubject; }
+[StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)] public struct DATA { public uint cbStruct; public IntPtr pPolicyCallbackData; public IntPtr pSIPClientData; public uint dwUIChoice; public uint fdwRevocationChecks; public uint dwUnionChoice; public IntPtr pFile; public uint dwStateAction; public IntPtr hWVTStateData; public IntPtr pwszURLReference; public uint dwProvFlags; public uint dwUIContext; public IntPtr pSignatureSettings; }
+[DllImport("wintrust.dll", CharSet = CharSet.Unicode)] static extern int WinVerifyTrust(IntPtr hwnd, [MarshalAs(UnmanagedType.LPStruct)] Guid action, ref DATA data);
+public static int Verify(string path) {
+    FILE_INFO file = new FILE_INFO(); file.cbStruct = (uint)Marshal.SizeOf(typeof(FILE_INFO)); file.pcwszFilePath = path;
+    IntPtr pFile = Marshal.AllocHGlobal(Marshal.SizeOf(typeof(FILE_INFO)));
+    try {
+        Marshal.StructureToPtr(file, pFile, false);
+        DATA data = new DATA(); data.cbStruct = (uint)Marshal.SizeOf(typeof(DATA));
+        data.dwUIChoice = 2; data.dwUnionChoice = 1; data.pFile = pFile; data.dwProvFlags = 0x1000; // UI なし・ファイル・キャッシュのみ
+        return WinVerifyTrust(new IntPtr(-1), new Guid("00AAC56B-CD44-11d0-8CC2-00C04FC295EE"), ref data);
+    } finally { Marshal.FreeHGlobal(pFile); }
+}
+'@
+        }
+        if ([AiOrg.Trust]::Verify($path) -ne 0) { return $false }
+        try { $subject = [System.Security.Cryptography.X509Certificates.X509Certificate]::CreateFromSignedFile($path).Subject }
+        catch { return $false }
+        return [bool]($subject -cmatch ('(^|, )O=' + [regex]::Escape($organization) + '(,|$)'))
+    }
+    function Start-StoppedApp {
+        # 利用者の操作中・画面のロック中は起動しない（起動した窓が前面に出るため）。まだ何も送っていない。
+        if ([AiOrg.Win]::IdleMilliseconds() -lt 2000) { throw 'BUSY: 利用者が PC を操作中なので、アプリの起動を待っています。' }
+        if (Test-Locked) { throw 'BUSY: 画面がロックされています。ロックが解けてからアプリを起動します。' }
+        $command = Get-LaunchCommand
+        if (-not (Test-Path -LiteralPath $command[0] -PathType Leaf)) { throw 'アプリの起動ファイルが見つかりません。送っていません。' }
+        if (-not (Test-TrustedLauncher $command[0] $command[2])) { throw 'アプリの起動ファイルの署名を確認できません。起動・送信していません。' }
+        Write-Trace "Start-StoppedApp $($req.app)"
+        $script:launched = $true  # 起動命令を出す前に印を付ける（失敗しても、この送信では再び起動しない）
+        if ($command[1]) { Start-Process -FilePath $command[0] -ArgumentList $command[1] | Out-Null }
+        else { Start-Process -FilePath $command[0] | Out-Null }
+        # 窓が出るまで最長30秒待つ（送信の呼び出し全体の90秒の上限より短く）。出ても出なくても、この回は送らない。
+        foreach ($i in 1..60) {
+            Start-Sleep -Milliseconds 500
+            # 窓が出た直後は画面の初期化が続き、書き込んだ文が消えることがある（実機の Gemini）。5秒置いてから返す。
+            if ((Get-AppWindows (Get-AppIds)).Count -gt 0) { Start-Sleep -Seconds 5; break }
+        }
+        throw 'BUSY: アプリを起動しました。画面の準備を待っています（まだ送っていません）。'
+    }
+    $ids = Get-AppIds
+    $windows = Get-AppWindows $ids
+    if ($ids.Count -eq 0 -or $windows.Count -eq 0) {
+        # 止まっている、またはトレイだけにある（窓を閉じた）アプリ。送る前で launch のときだけ起動・表示する。
+        if (Test-CanLaunch) { Start-StoppedApp }
+        # 起動済みの送信：窓がまだ出ていなくても起動し直さず待つ（待機の上限は中継側。超えたら送らずに止まる）。
+        if (Test-LaunchWait) { throw 'BUSY: 起動したアプリの窓の表示を待っています（まだ送っていません）。' }
+        if ($ids.Count -eq 0) { throw 'アプリが起動していません。' }
+        throw 'アプリの窓が見つかりません。'
+    }
 
     function Find-All($root, $type) {
         $cond = New-Object System.Windows.Automation.PropertyCondition($AE::ControlTypeProperty, $type)
@@ -196,6 +270,8 @@ public static uint LastInputTick() {
                 if ($found.Count -gt 0) { break }
             }
         } finally { Exit-Foreground }
+        # 起動した直後は、画面（会話）の読み込みが終わっていないことがある。送らずに待つ（待機の上限は中継側）。
+        if ($found.Count -eq 0 -and (Test-LaunchWait)) { throw 'BUSY: アプリの画面の読み込みを待っています（まだ送っていません）。' }
     }
     $names = @($found | ForEach-Object { $_[0].Current.Name })
     if ($req.action -eq 'probe') {
@@ -308,6 +384,10 @@ public static uint LastInputTick() {
         }
         # 切り替わったことを確かめる。切り替えのある窓が1つもない、または違うモードのままなら止まる。
         $modes = @($windows | ForEach-Object { Test-Mode $_ })
+        # 自動起動の対象で、切り替えがまだ1つも見えない（起動直後の読み込み中）なら、送らずに待つ。
+        if ((Test-LaunchWait) -and -not ($modes -contains 'ok') -and -not ($modes -contains 'wrong')) {
+            throw 'BUSY: アプリのモード切り替えの表示を待っています（まだ送っていません）。'
+        }
         if (-not ($modes -contains 'ok') -or ($modes -contains 'wrong')) { throw "アプリを「$wantMode」のモードに切り替えられません。送っていません。" }
     }
     function Find-Entries {
@@ -363,22 +443,62 @@ public static uint LastInputTick() {
         # 名前の候補を順に探し、最初に見つかった名前のボタンを使う。
         $labels = if ($req.app -eq 'claude') { @('新規チャット', '新しいチャット', '新規作成', 'New chat') } else { @('新しいチャット', 'New chat') }
         if ($req.app -eq 'gemini') { $labels = @('チャットを新規作成') }
-        $buttons = @()
-        foreach ($label in $labels) {
-            foreach ($w in $windows) {
-                foreach ($e in @($w.FindAll($desc, [System.Windows.Automation.Condition]::TrueCondition))) {
-                    $t = $e.Current.ControlType
-                    if (($t -eq $CT::Button -or $t -eq $CT::Hyperlink) -and [string]$e.Current.Name -ceq $label) { $buttons += , @($e, $w) }
+        function Find-NewChatButtons {
+            $list = @()
+            foreach ($label in $labels) {
+                foreach ($w in $windows) {
+                    foreach ($e in @($w.FindAll($desc, [System.Windows.Automation.Condition]::TrueCondition))) {
+                        $t = $e.Current.ControlType
+                        if (($t -eq $CT::Button -or $t -eq $CT::Hyperlink) -and [string]$e.Current.Name -ceq $label) { $list += , @($e, $w) }
+                    }
+                }
+                if ($list.Count -gt 0) { break }
+            }
+            return , $list
+        }
+        $buttons = Find-NewChatButtons
+        if ($buttons.Count -lt 1 -and $req.app -eq 'gemini') {
+            # Gemini はサイドバーが閉じていると「チャットを新規作成」が見えない（起動直後は前の会話を表示していることもある）。
+            # 新規チャットがまだ表示されておらず、サイドバーが閉じている（「サイドバーを閉じる」がない）ときだけ、
+            # 入力欄のある画面の「メインメニュー」を1回押してサイドバーを開く（開いたものを閉じない）。送る操作ではない。
+            $all = Find-Found
+            $freshNow = @($all | Where-Object { $_[0].Current.Name -ceq 'Google Gemini' -and @(Get-Inputs $_[0]).Count -eq 1 })
+            $closers = @($windows | ForEach-Object { Find-All $_ $CT::Button } | Where-Object { $_.Current.Name -ceq 'サイドバーを閉じる' })
+            if ($freshNow.Count -eq 0 -and $closers.Count -eq 0) {
+                $menus = @($all | Where-Object { @(Get-Inputs $_[0]).Count -eq 1 } | ForEach-Object { Find-All $_[0] $CT::Button } |
+                    Where-Object { $_.Current.Name -ceq 'メインメニュー' })
+                if ($menus.Count -eq 1 -and (Invoke-Element $menus[0])) {
+                    foreach ($i in 1..10) {
+                        Start-Sleep -Milliseconds 500
+                        $buttons = Find-NewChatButtons
+                        if ($buttons.Count -gt 0) { break }
+                    }
                 }
             }
-            if ($buttons.Count -gt 0) { break }
         }
-        if ($buttons.Count -lt 1) { throw '「新しいチャット」のボタンが見つかりません。会話名を指定して再開してください。' }
-        $main = $buttons[0][1]
-        if ($req.app -eq 'gemini' -and $buttons.Count -ne 1) { throw 'Gemini の新規チャットを1つに絞れません。' }
-        $before = @(Find-Found | Where-Object { $_[1] -eq $main } | ForEach-Object { $_[0].Current.Name })
-        if ($req.app -ne 'gemini' -or $before -cnotcontains 'Google Gemini') {
-            if (-not (Invoke-Element $buttons[0][0])) { throw '「新しいチャット」を押せません。' }
+        # Gemini は起動直後などサイドバーが閉じているとボタンが見えない。すでに新規チャット（Google Gemini、入力欄1つ）が
+        # 1つだけ表示されていれば、押さずにそれを使う（押す場合と同じく、送る前に URL が新規チャットであることを確かめる）。
+        $freshGemini = @()
+        if ($buttons.Count -lt 1 -and $req.app -eq 'gemini') {
+            $all = Find-Found  # 配列を1つの値として返すので、変数に受けてから1件ずつ絞る
+            $freshGemini = @($all | Where-Object { $_[0].Current.Name -ceq 'Google Gemini' -and @(Get-Inputs $_[0]).Count -eq 1 })
+        }
+        if ($buttons.Count -lt 1 -and $freshGemini.Count -ne 1) {
+            # 自動起動の対象では、起動直後の読み込み中かもしれない。まだ何も押していないので待ってやり直す。
+            if (Test-LaunchWait) { throw 'BUSY: 「新しいチャット」のボタンの表示を待っています（まだ送っていません）。' }
+            throw '「新しいチャット」のボタンが見つかりません。会話名を指定して再開してください。'
+        }
+        if ($buttons.Count -lt 1) {
+            $main = $freshGemini[0][1]
+            $before = @('Google Gemini')
+        } else {
+            $main = $buttons[0][1]
+            if ($req.app -eq 'gemini' -and $buttons.Count -ne 1) { throw 'Gemini の新規チャットを1つに絞れません。' }
+            $all = Find-Found  # 配列を1つの値として返すので、変数に受けてから1件ずつ絞る
+            $before = @($all | Where-Object { $_[1] -eq $main } | ForEach-Object { $_[0].Current.Name })
+            if ($req.app -ne 'gemini' -or $before -cnotcontains 'Google Gemini') {
+                if (-not (Invoke-Element $buttons[0][0])) { throw '「新しいチャット」を押せません。' }
+            }
         }
         # 新しい会話は、題名がまだない（アプリの決まった名前）。題名の付いた会話（利用者の会話）には送らない。
         $generic = @('ChatGPT', 'Claude', '新しいチャット', '新規チャット', '新規セッション', 'New chat', '新しいチャット - Claude', '新規チャット - Claude', '新規セッション - Claude', 'New chat - Claude')
@@ -783,5 +903,5 @@ public static uint LastInputTick() {
         Write-Trace "Pending input: $errorMessage"
         $errorMessage = 'PENDING_INPUT: 入力の結果を確定できないため、再送せず会話への反映を待っています。'
     }
-    Out-Result @{ ok = $false; error = $errorMessage; retry_input = $retryInput; input_pending = $pendingInput; restore_failed = $script:restoreFailed }
+    Out-Result @{ ok = $false; error = $errorMessage; retry_input = $retryInput; input_pending = $pendingInput; restore_failed = $script:restoreFailed; launched = [bool]$script:launched }
 }

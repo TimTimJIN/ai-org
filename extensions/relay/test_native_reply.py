@@ -179,6 +179,122 @@ foreach($mode in @('one-id','two-ids','prefix','trailing','no-footer','no-edit',
                                     capture_output=True, text=True, encoding='utf-8', errors='replace')
         self.assertEqual(result.returncode, 0, result.stderr)
 
+    @unittest.skipUnless(shutil.which('powershell.exe'), 'Windows PowerShellが必要')
+    def test_launch_only_before_chat_send_for_stopped_or_tray_apps(self):
+        source = Path(__file__).with_name('uia_relay.ps1').read_text(encoding='utf-8-sig')
+        begin = source.index('    function Get-AppIds')
+        flow = source.index('    $ids = Get-AppIds', begin)
+        end = source.index("throw 'アプリの窓が見つかりません。'", flow)
+        end = source.index('    }', end) + len('    }')
+        functions, main = source[begin:flow], source[flow:end]
+        harness = r'''$ErrorActionPreference='Stop'
+Add-Type 'namespace AiOrg {public static class Win {public static int Idle=3000; public static int IdleMilliseconds(){return Idle;}}}'
+__FUNCTIONS__
+function Get-AppIds { return , @($script:ids) }
+function Get-AppWindows($appIds) { if ($script:started -and $script:showAfterStart) { return , @('window') }; return , @($script:windows) }
+function Start-Process { param($FilePath, $ArgumentList) $script:started += 1; $script:command = @($FilePath, $ArgumentList) }
+function Test-Path { param($LiteralPath, $PathType) return $script:exists }
+function Test-TrustedLauncher($path, $organization) { $script:checked = $organization; return $script:trusted }
+function Test-Locked { return $script:locked }
+function Write-Trace($m) { }
+function Start-Sleep { param($Milliseconds, $Seconds) }
+$cases = @(
+ @{n='claude-stopped'; app='claude'; ids=@(); windows=@(); expect='BUSY: アプリを起動しました'; start=1; show=$true},
+ @{n='claude-tray'; app='claude'; ids=@(1); windows=@(); expect='BUSY: アプリを起動しました'; start=1; show=$true},
+ @{n='gemini-stopped'; app='gemini'; ids=@(); windows=@(); expect='BUSY: アプリを起動しました'; start=1; show=$false},
+ @{n='no-launch-flag'; app='claude'; ids=@(); windows=@(); launch=$false; expect='アプリが起動していません。'; start=0},
+ @{n='tray-no-flag'; app='claude'; ids=@(1); windows=@(); launch=$false; expect='アプリの窓が見つかりません。'; start=0},
+ @{n='read'; app='claude'; action='read'; ids=@(); windows=@(); expect='アプリが起動していません。'; start=0},
+ @{n='code-kind'; app='claude'; kind='code'; ids=@(); windows=@(); expect='アプリが起動していません。'; start=0},
+ @{n='codex'; app='codex'; ids=@(); windows=@(); expect='アプリが起動していません。'; start=0},
+ @{n='user-busy'; app='claude'; ids=@(); windows=@(); idle=0; expect='BUSY: 利用者が PC を操作中'; start=0},
+ @{n='locked'; app='gemini'; ids=@(); windows=@(); locked=$true; expect='BUSY: 画面がロック'; start=0},
+ @{n='missing-launcher'; app='gemini'; ids=@(); windows=@(); exists=$false; expect='アプリの起動ファイルが見つかりません'; start=0},
+ @{n='running'; app='claude'; ids=@(1); windows=@('window'); expect=''; start=0},
+ @{n='untrusted'; app='gemini'; ids=@(); windows=@(); trusted=$false; expect='アプリの起動ファイルの署名を確認できません'; start=0},
+ @{n='launch-wait-stopped'; app='claude'; ids=@(); windows=@(); launch=$false; wait=$true; expect='BUSY: 起動したアプリの窓の表示を待っています'; start=0},
+ @{n='launch-wait-tray'; app='gemini'; ids=@(1); windows=@(); launch=$false; wait=$true; expect='BUSY: 起動したアプリの窓の表示を待っています'; start=0},
+ @{n='pending-only'; app='claude'; ids=@(); windows=@(); pending=$true; expect='アプリが起動していません。'; start=0},
+ @{n='pending-wait'; app='claude'; ids=@(1); windows=@(); launch=$false; wait=$true; pending=$true; expect='アプリの窓が見つかりません。'; start=0}
+)
+foreach ($c in $cases) {
+ $launch = if ($c.ContainsKey('launch')) { $c.launch } else { $true }
+ $action = if ($c.action) { $c.action } else { 'send' }
+ $kind = if ($c.kind) { $c.kind } else { 'chat' }
+ $req = [pscustomobject]@{action=$action; app=$c.app; kind=$kind; launch=$launch; launch_wait=[bool]$c.wait; pending_only=[bool]$c.pending}
+ $script:ids = $c.ids; $script:windows = $c.windows; $script:started = 0; $script:launched = $false
+ $script:showAfterStart = [bool]$c.show; $script:locked = [bool]$c.locked
+ $script:exists = if ($c.ContainsKey('exists')) { $c.exists } else { $true }
+ $script:trusted = if ($c.ContainsKey('trusted')) { $c.trusted } else { $true }; $script:checked = $null
+ [AiOrg.Win]::Idle = if ($c.ContainsKey('idle')) { $c.idle } else { 3000 }
+ $message = ''
+ try {
+__MAIN__
+ } catch { $message = $_.Exception.Message }
+ if ($c.expect) { if (-not $message.StartsWith($c.expect)) { throw "$($c.n): unexpected message [$message]" } }
+ elseif ($message) { throw "$($c.n): unexpected error [$message]" }
+ if ($script:started -ne $c.start) { throw "$($c.n): started $($script:started) times" }
+ if ($script:launched -ne ($c.start -eq 1)) { throw "$($c.n): launched flag $($script:launched)" }
+ if ($c.n -eq 'claude-stopped' -and $script:checked -cne 'Microsoft Corporation') { throw 'claude signer' }
+ if ($c.n -eq 'gemini-stopped' -and $script:checked -cne 'Google LLC') { throw 'gemini signer' }
+ if ($c.n -eq 'claude-stopped' -and ($script:command[0] -notlike '*\explorer.exe' -or $script:command[1] -cne 'shell:AppsFolder\Claude_pzs8sxrjxfjjc!Claude')) { throw 'claude launch command' }
+ if ($c.n -eq 'gemini-stopped' -and ($script:command[0] -notlike '*\Google\Gemini\Gemini.exe' -or $null -ne $script:command[1])) { throw 'gemini launch command' }
+}
+'''.replace('__FUNCTIONS__', functions).replace('__MAIN__', main)
+        with TemporaryDirectory() as temporary:
+            path = Path(temporary) / 'fake-launch.ps1'
+            path.write_text(harness, encoding='utf-8-sig')
+            result = subprocess.run(['powershell.exe', '-NoProfile', '-File', str(path)],
+                                    capture_output=True, text=True, encoding='utf-8', errors='replace')
+        self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
+
+    @unittest.skipUnless(shutil.which('powershell.exe'), 'Windows PowerShellが必要')
+    def test_trusted_launcher_checks_os_signature_and_organization(self):
+        source = Path(__file__).with_name('uia_relay.ps1').read_text(encoding='utf-8-sig')
+        begin = source.index('    function Test-TrustedLauncher')
+        function = source[begin:source.index('    function Start-StoppedApp', begin)]
+        harness = ("$ErrorActionPreference='Stop'\n" + function + r'''
+$explorer = "$env:WINDIR\explorer.exe"
+if (-not (Test-TrustedLauncher $explorer 'Microsoft Corporation')) { throw 'explorer should be trusted' }
+if (Test-TrustedLauncher $explorer 'Google LLC') { throw 'organization must match' }
+if (Test-TrustedLauncher $explorer 'Microsoft') { throw 'organization must match exactly' }
+$unsigned = Join-Path $env:TEMP ('ai-org-unsigned-' + [guid]::NewGuid() + '.exe')
+[IO.File]::WriteAllBytes($unsigned, [byte[]](0x4d, 0x5a, 0, 0))
+try { if (Test-TrustedLauncher $unsigned 'Google LLC') { throw 'unsigned file must fail' } } finally { Remove-Item -LiteralPath $unsigned }
+''')
+        with TemporaryDirectory() as temporary:
+            path = Path(temporary) / 'fake-trust.ps1'
+            path.write_text(harness, encoding='utf-8-sig')
+            result = subprocess.run(['powershell.exe', '-NoProfile', '-File', str(path)],
+                                    capture_output=True, text=True, encoding='utf-8', errors='replace')
+        self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
+
+    def test_launch_waits_are_gated_and_before_any_send(self):
+        source = Path(__file__).with_name('uia_relay.ps1').read_text(encoding='utf-8-sig')
+        # 起動後の読み込み待ち（BUSY）は、自動起動の対象だけ。送信ボタンの Invoke より前にある。
+        invoke = source.index('$send[1].Invoke()')
+        for message in ('アプリの画面の読み込みを待っています', '「新しいチャット」のボタンの表示を待っています',
+                        'アプリのモード切り替えの表示を待っています'):
+            at = source.index(message)
+            self.assertLess(at, invoke)
+            previous = source.rindex('\n', 0, source.rindex('\n', 0, at))  # 同じ行か、直前の if の行
+            self.assertIn('Test-LaunchWait', source[previous:at], message)
+        # 起動・起動待ちは、書き込み後の反映待ち（pending_only）では行わない。結果に launched を返す。
+        target = source[source.index('    function Test-LaunchTarget'):source.index('    function Test-CanLaunch')]
+        self.assertIn('-not $req.pending_only', target)
+        self.assertIn('launched = [bool]$script:launched', source)
+        # Find-Found は配列を1つの値で返す。パイプに直接つなぐと1件ずつ絞れない（実機で新規チャットを見失った）。
+        self.assertNotIn('Find-Found |', source)
+        # Gemini のサイドバーは、新規チャットが表示されておらず閉じているときだけ1回開く（開いたものを閉じない）。
+        side = source[source.index('$buttons = Find-NewChatButtons'):source.index('$freshGemini = @()')]
+        self.assertIn("$freshNow.Count -eq 0 -and $closers.Count -eq 0", side)
+        self.assertIn("$menus.Count -eq 1", side)
+        self.assertLess(side.count('Invoke-Element'), 2)
+        # 起動は送る前の1回の呼び出しの中だけ。窓を待っても待たなくても、その回は送らずに BUSY で返す。
+        start = source.index('    function Start-StoppedApp')
+        body = source[start:source.index('    $ids = Get-AppIds', start)]
+        self.assertTrue(body.rstrip().endswith("throw 'BUSY: アプリを起動しました。画面の準備を待っています（まだ送っていません）。'\n    }"))
+
 
 if __name__ == '__main__':
     unittest.main()

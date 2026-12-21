@@ -1,12 +1,23 @@
 # ai-org 開発状況
 
-更新: 2026-12-20（Codex ai-org mobile）
+更新: 2026-12-21（Claude Code ai-org a9c6d62c）
 
-状態: 個人用の非公開Tunnel・単一クライアントとPC追加承認で request_pc_task を導入。使用版rc.6は維持し、MCPだけローカルのpc-releaseへ更新。実機でClaudeとGeminiの通常チャットに専用フォルダーの確認用資料を渡し、独立した要約を保存。コード案2種、Edge、Excel、PowerPoint、従来のClaude調査も確認。WindowsのChatGPT通常チャットからPowerPoint作成成功。Office実機で両形式を読込。MCP 61、中継105、hub 104件成功。ClaudeとGeminiの実モデルが主要変更の指摘修正を再確認。iPhone・Androidでの実機呼び出しは未確認。操作条件と制限は docs/MOBILE_PC.md を参照。
+状態: request_pc_task の通常チャット（claude_app・gemini_app・research）で、Claude・Geminiのアプリが停止中またはトレイだけのとき、送信前に限り自動起動する機能を追加（共有の uia_relay を含む）。テスト 中継111・MCP 62・hub 104 件成功。実機では、Claude（停止・トレイ）とGemini（トレイ・前の会話表示・サイドバー閉）から、自動起動→回答取得に成功（1依頼で起動1回）。Claude・Geminiの実モデルが再確認で重大・中なし。ローカルMCPの pc-release をバックアップ後に更新し、MCPを正常終了→登録済みタスクで再起動。health・Tunnel ready と、配置コードでの実機回答を確認。使用版rc.6・設定は変更なし。ChatGPT からの遠隔呼び出しは今回未実施。操作条件と制限は docs/MOBILE_PC.md を参照。
 
-前回: v0.3.0-rc.6 のローカルMCPと本人限定Tunnelを再起動し、ChatGPTの既存アカウントを再認証。ツール更新で confirm_case の表示を確認。default でテスト下書きの登録・照会に成功（監査39–40、43–44）。本番での確定や作業開始は行っていない。本人ログオン時の自動起動を設定。両サービス停止からのタスク実行と再試行を検証し、Windowsアプリの通常チャットへアプリ連携から送信して照会と登録再送に成功（監査53–56）。PC再起動は未実施。Claude・Geminiへ処理概要と再試行差分を提示し再確認で重大・中なし。
+前回: 個人用の非公開Tunnel・単一クライアントとPC追加承認で request_pc_task を導入（Codex ai-org mobile、2026-12-20）。使用版rc.6は維持し、MCPだけローカルのpc-releaseへ更新。Claude・Gemini通常チャット、コード案2種、Edge、Excel、PowerPoint、ChatGPT通常チャットからの依頼を実機で確認。iPhone・Androidでの実機呼び出しは未確認。
 
-担当: Codex ai-org mcp-chatgpt（利用者の明示指示。ROLES.json未変更）
+担当: Claude Code ai-org a9c6d62c（担当予定どおりの実装担当。レビュー担当 Codex）
+
+## Claude・Geminiアプリの自動起動（2026-12-21）
+
+- 利用者の依頼：「ClaudeとGeminiのアプリが停止している場合は自動で起動して実行するようにしてください。実装から動作確認、こちらの環境の更新、commit pushまで」。
+- 仕組み：`AppAdapter(launch=True)` は `pc_tasks.ask_app` だけが使い、send 要求にだけ launch を付ける。uia_relay.ps1 は、send・chat・claude/gemini・pending_only でないときに限り、プロセスまたは窓がなければ固定の起動先（Claude：explorer.exe＋固定のストアアプリID、Gemini：`%LOCALAPPDATA%\Google\Gemini\Gemini.exe`）を起動する。起動前に WinVerifyTrust で署名を検証し、署名者の組織名（Microsoft Corporation／Google LLC）を照合する。本人の操作中・画面ロック中は起動しない。起動した回は必ず送らずに BUSY（launched）を返し、中継は以後 launch_wait（起動せず待つだけ）に切り替える＝1依頼で起動は最大1回。待機は sleep 合計と実経過の両方で上限（ask_app は180秒）。sleep の後、送り直す前に停止要求を再確認する。
+- Codex レビュー（起動の繰り返し、pending_only、停止要求の再確認）に対応。
+- 実機で見つけて直したもの：Gemini は起動直後にサイドバーが閉じ、新規チャットのボタンがない。新規画面が1つならそれを使い、そうでなく、サイドバーが閉じているときだけメインメニューを1回押す。また、PowerShell で `return , $f` の関数をパイプに直接つなぐと絞り込めない不具合があった（既存の `$before` も常に空だった）ので直した。窓が出た直後の画面の初期化を5秒待つ。
+- 実機の終了操作：窓を閉じると、両アプリともトレイに残る（Geminiは初回だけ完全に終了）。Claude はトレイのメニューの「終了」で完全に終了し、Claude Code CLI は残った。Gemini のトレイには終了メニューがない（右クリックで窓が開く）。強制終了は使っていない。
+- レビュー：Gemini アプリ（初回 CHANGES_REQUESTED→対応→再確認で残り1件＝署名未確認→署名検証を実装→APPROVED）。Claude は保存済み契約の CLI（道具なし、ClaudeText）で APPROVED、最新差分の再確認も APPROVED。Claude アプリの入力欄は行頭の字下げを作り替えるため、字下げの多い差分は書き込みの確認が合わず、送らずに止まった（安全側。docs に制限として記載）。未送信の自分の下書きは消した。
+- 環境：`%LOCALAPPDATA%\ai-org\backups\pc-release-before-autolaunch-20261221-131707` にバックアップした後、pc-release の6ファイルを更新。MCP はコンソールへの Ctrl+C で正常終了し、タスク「ai-org personal MCP」で再起動（startup ready、health ok）。
+- 未実施：ChatGPT（スマホ・Windows）からの遠隔呼び出しでの自動起動、PC 再起動後の確認。
 
 同期: 2026-12-20 に利用者の承認を受け、未送信の7件（43e498f..26e01e5）とタグ v0.3.0-rc.5、v0.3.0-rc.6 を origin に push し、リモートの参照と照合済み。以下の push 待ちは各記録当時の状態。
 

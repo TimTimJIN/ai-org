@@ -118,6 +118,20 @@ class Desktop(Fixture):
             self.assertEqual(path.read_text("utf8"), "## Claude\n\ndraft\n\n## Gemini\n\nok")
             self.assertNotIn("draft", ask.call_args_list[-1].args[1])
 
+    def test_native_chat_launches_stopped_apps_only_through_send(self):
+        from pc_tasks import ask_app
+
+        def reply(text, role, should_stop=None):
+            nonce = text.split()[1]
+            return f"RESEARCH_BEGIN {nonce}\n\n接続成功\n\nRELAY: {READY} {nonce}"
+        for app in ("claude", "gemini"):
+            with patch("relay.AppAdapter") as adapter:
+                adapter.return_value.send.side_effect = reply
+                self.assertEqual(ask_app(app, "x", lambda **k: None), ("接続成功", READY))
+                kwargs = adapter.call_args.kwargs
+                self.assertEqual((kwargs["kind"], kwargs["create"], kwargs["launch"]), ("chat", True, True))
+                self.assertEqual(kwargs["idle_timeout"], 180)  # 起動・読み込みの待機上限
+
     def test_paused_while_working_does_not_publish(self):
         def stop(*args):
             self.call("pause_case", case_id=self.case, reason="stop")

@@ -411,6 +411,109 @@ class AppRecordsTests(unittest.TestCase):
         with self.assertRaisesRegex(RelayStopped, "待ちました"):
             stopped.send(PROMPT, "reviewer")
 
+    def test_launch_flag_only_on_send_and_wait_counts_screen_time(self):
+        from relay import UserBusy
+        self.elapsed, requests, busy = 0, [], [2]
+
+        def call(request):
+            requests.append(dict(request))
+            if request["action"] == "send" and busy[0]:
+                busy[0] -= 1
+                raise UserBusy("アプリを起動しました")
+            return {"ok": True, "text": REPLY}
+
+        def sleep(seconds):
+            self.elapsed += seconds
+        adapter = AppAdapter(CODEX, "会話", call=call, sleep=sleep, clock=lambda: self.elapsed,
+                             records_factory=lambda *args: None, launch=True)
+        self.assertEqual(adapter.send(PROMPT, "reviewer"), REPLY)
+        sends = [r for r in requests if r["action"] == "send"]
+        self.assertEqual(len(sends), 3)
+        self.assertTrue(all(r.get("launch") is True for r in sends))
+        self.assertFalse(any("launch" in r for r in requests if r["action"] != "send"))
+        # 既定では送らない（中継の既存の行き先は起動しない）。
+        requests.clear()
+        AppAdapter(CODEX, "会話", call=call, sleep=sleep, clock=lambda: self.elapsed,
+                   records_factory=lambda *args: None).send(PROMPT, "reviewer")
+        self.assertFalse(any("launch" in r for r in requests))
+
+        # 画面側の1回が長い（起動待ち30秒）ときも、待機の上限は実時間で効く。
+        attempts = []
+
+        def slow_busy(request):
+            attempts.append(1)
+            self.elapsed += 30
+            raise UserBusy("アプリを起動しました")
+        self.elapsed = 0
+        slow = AppAdapter(CODEX, "会話", call=slow_busy, sleep=sleep, clock=lambda: self.elapsed,
+                          idle_timeout=100, records_factory=lambda *a: None, launch=True)
+        with self.assertRaisesRegex(RelayStopped, "待ちました"):
+            slow.send(PROMPT, "reviewer")
+        self.assertLessEqual(len(attempts), 3)
+
+    def test_launch_happens_at_most_once_per_send_and_never_while_pending(self):
+        from relay import InputNotReady, UserBusy, UserStop
+        self.elapsed, requests = 0, []
+        script = ["launched", "busy", "busy", "pending", "busy", None]
+
+        def call(request):
+            requests.append(dict(request))
+            step = script.pop(0) if request["action"] == "send" and script else None
+            if step == "launched":
+                error = UserBusy("アプリを起動しました")
+                error.launched = True
+                raise error
+            if step == "busy":
+                raise UserBusy("窓の表示を待っています")
+            if step == "pending":
+                raise InputNotReady("反映待ち", pending=True)
+            return {"ok": True, "text": REPLY}
+
+        def sleep(seconds):
+            self.elapsed += seconds
+        adapter = AppAdapter(CODEX, "会話", call=call, sleep=sleep, clock=lambda: self.elapsed,
+                             records_factory=lambda *a: None, launch=True)
+        self.assertEqual(adapter.send(PROMPT, "reviewer"), REPLY)
+        sends = [r for r in requests if r["action"] == "send"]
+        self.assertEqual([bool(r.get("launch")) for r in sends], [True, False, False, False, False, False])
+        self.assertEqual([bool(r.get("launch_wait")) for r in sends], [False, True, True, True, False, False])
+        self.assertEqual([bool(r.get("pending_only")) for r in sends], [False] * 4 + [True, True])
+
+        # 起動待ちの sleep の後、送り直す前に停止要求を確かめる（停止なら送らない）。
+        requests.clear()
+        stops = []
+
+        def stop(waiting=False):
+            stops.append(waiting)
+            if len(stops) == 2:  # sleep の後の確認
+                raise UserStop("一時停止")
+
+        def launched_once(request):
+            requests.append(dict(request))
+            error = UserBusy("アプリを起動しました")
+            error.launched = True
+            raise error
+        stopped = AppAdapter(CODEX, "会話", call=launched_once, sleep=sleep, clock=lambda: self.elapsed,
+                             records_factory=lambda *a: None, launch=True)
+        with self.assertRaises(UserStop):
+            stopped.send(PROMPT, "reviewer", should_stop=stop)
+        self.assertEqual(len(requests), 1)
+
+    def test_screen_reports_launch_to_adapter(self):
+        from unittest import mock
+        from relay import UserBusy
+        adapter = AppAdapter(CODEX, "会話", records_factory=lambda *a: None)
+        output = '{"ok": false, "error": "BUSY: アプリを起動しました", "launched": true}'
+        with mock.patch("relay.subprocess.run", return_value=subprocess.CompletedProcess([], 0, output, "")):
+            with self.assertRaises(UserBusy) as caught:
+                adapter.powershell({"action": "send"})
+        self.assertTrue(caught.exception.launched)
+        with mock.patch("relay.subprocess.run", return_value=subprocess.CompletedProcess(
+                [], 0, '{"ok": false, "error": "BUSY: 操作中"}', "")):
+            with self.assertRaises(UserBusy) as caught:
+                adapter.powershell({"action": "send"})
+        self.assertFalse(caught.exception.launched)
+
     def test_second_send_verifies_previous_relay_id_and_restore_failure_is_reported(self):
         import contextlib
         import io

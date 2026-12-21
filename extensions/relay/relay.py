@@ -80,6 +80,10 @@ class UserStop(RelayStopped):
 class UserBusy(Exception):
     """利用者が PC を操作中（か画面のロック中）で、窓を前面にする操作を待っている（まだ送っていない）。"""
 
+    def __init__(self, message, launched=False):
+        super().__init__(message)
+        self.launched = launched  # 画面側がこの回でアプリを起動した（同じ送信では二度と起動しない）
+
 
 class InputNotReady(UserBusy):
     """送信前で、入力を安全にやり直せる状態。"""
@@ -316,7 +320,7 @@ class AppAdapter:
 
     def __init__(self, side, title, poll=2, stable=3, idle_timeout=1800, refresh_after=8, call=None,
                  sleep=time.sleep, clock=time.monotonic, app=None, kind="code", switch=False, create=False,
-                 records_factory=SessionReply, records_timeout=30, require_complete=False):
+                 records_factory=SessionReply, records_timeout=30, require_complete=False, launch=False):
         if not title and not create:
             raise RelayStopped(f"{side} の会話名を指定してください。この会話にだけ送ります。")
         self.side, self.title = side, title or ""
@@ -333,6 +337,8 @@ class AppAdapter:
         self.records_factory, self.records_timeout = records_factory, records_timeout
         self.records_path = None
         self.require_complete = require_complete
+        # launch：送る前だけ、止まっている（またはトレイだけにある）アプリを決まった場所から起動する（画面側が判断）。
+        self.launch = bool(launch)
         self.last_sent = None  # この会話に最後に送った relay-id（サイドバーに同じ題名が複数あるとき、開いた会話を確かめる）
 
     def describe(self):
@@ -365,7 +371,8 @@ class AppAdapter:
                 raise InputNotReady(error, pending=bool(result.get("input_pending")))
             # 復元に失敗した窓をさらに操作しない。通常の BUSY だけを再試行する。
             if error.startswith("BUSY:") and not result.get("restore_failed"):
-                raise UserBusy(error[5:].strip())
+                # 起動の後に BUSY 以外で終わった（JSON 不正・90秒超過・その他の誤り）ときは、再試行せず止まる＝再起動しない。
+                raise UserBusy(error[5:].strip(), launched=result.get("launched") is True)
             raise RelayStopped(f"{self.side} の画面：{error}")
         return result
 
@@ -373,6 +380,7 @@ class AppAdapter:
         # 利用者が PC を操作している間は、窓を前面にする操作を待つ（画面側は何もせずに BUSY を返す）。
         # BUSY はいつも送信ボタンを押す前なので、やり直しても再送にはならない。待つ間も停止の要求は効く。
         waited = 0
+        began = self.clock()  # 画面側の1回の操作（アプリの起動待ちなど）も待ち時間に数える
         while True:
             try:
                 result = self.call({"action": action, "app": self.app, "title": self.title, "kind": self.kind,
@@ -383,17 +391,27 @@ class AppAdapter:
             except UserBusy as error:
                 if not wait_busy:
                     raise
+                if error.launched and values.pop("launch", None):
+                    # 1回の送信で実際に起動するのは最大1回。以後は起動せず、窓と画面の準備だけを待つ。
+                    values["launch_wait"] = True
                 if isinstance(error, InputNotReady) and error.pending:
                     values["pending_only"] = True  # 手動送信の可能性がある間は書き直さず、会話への反映だけを待つ。
+                    values.pop("launch", None)
+                    values.pop("launch_wait", None)  # 書き込み後は起動も起動待ちもしない
                 if waited == 0:
                     print(f"[ai-org relay] 待っています：{self.side}：{error}", file=sys.stderr, flush=True)
-                if waited >= self.idle_timeout:
+                if waited >= self.idle_timeout or self.clock() - began >= self.idle_timeout:
                     raise RelayStopped(f"{self.side}：{error}（{self.idle_timeout // 60} 分待ちました）") from error
                 if should_stop:
                     should_stop(waiting=True)
                 delay = 3 if isinstance(error, InputNotReady) else 5
                 self.sleep(delay)
                 waited += delay
+                # 起動待ち・再試行の間に出た停止要求は、送り直す直前に確かめる。
+                if should_stop:
+                    should_stop(waiting=True)
+                if self.clock() - began >= self.idle_timeout:
+                    raise RelayStopped(f"{self.side}：{error}（{self.idle_timeout // 60} 分待ちました）") from error
 
     def learn_title(self, name):
         """中継が作った会話に、アプリが付けた題名を覚える（「題名 - Claude」の後ろは除く）。
@@ -424,8 +442,9 @@ class AppAdapter:
         if not self.title and not self.locate and not self.create:
             raise RelayStopped(f"{self.side} の会話が分かりません。")
         sent_at = time.time()
+        extra = {"launch": True} if self.launch else {}
         self.request("send", should_stop=should_stop, text=prompt, nonce=nonce, create=not self.title and not self.locate,
-                     completion_check=self.require_complete)
+                     completion_check=self.require_complete, **extra)
         started = self.clock()  # 送る前の操作待ちは、記録を探す期限に含めない。
         self.last_sent = nonce
         records = self.records_factory(self.app, nonce, sent_at) if self.kind == "code" else None
