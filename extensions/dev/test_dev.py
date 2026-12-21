@@ -1,3 +1,4 @@
+from contextlib import contextmanager
 from datetime import date
 import json
 import os
@@ -19,6 +20,25 @@ from workspace_hub import CaseStore  # noqa: E402
 
 def run(*args, cwd, env=None):
     return subprocess.run(args, cwd=cwd, capture_output=True, text=True, encoding="utf-8", env=env)
+
+
+@contextmanager
+def temporary_settings(values):
+    # Windowsで環境全体を復元するとGitの空文字の設定が消える。
+    previous = {key: os.environ.get(key) for key in values}
+
+    def apply(settings):
+        for key, value in settings.items():
+            if value is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = value
+
+    try:
+        apply(values)
+        yield
+    finally:
+        apply(previous)
 
 
 class DevExtensionTests(unittest.TestCase):
@@ -43,9 +63,7 @@ class DevExtensionTests(unittest.TestCase):
         self.env = {k: v for k, v in os.environ.items() if not k.startswith("AI_ORG_")}
         self.env["PYTHONIOENCODING"] = "utf-8"
         self.env["AI_ORG_CONFIG"] = no_config
-        patcher = mock.patch.dict(os.environ, {"AI_ORG_DATA": str(self.data), "AI_ORG_CONFIG": no_config})
-        patcher.start()
-        self.addCleanup(patcher.stop)
+        self.enterContext(temporary_settings({"AI_ORG_DATA": str(self.data), "AI_ORG_CONFIG": no_config}))
 
     def commit(self, env):
         self.counter = getattr(self, "counter", 0) + 1
@@ -97,7 +115,7 @@ class DevExtensionTests(unittest.TestCase):
 
     def test_policy_blocks_claude_writes_in_unregistered_repo_but_allows_registration_file(self):
         (self.repo / ".ai-org.json").unlink()
-        with mock.patch.dict(os.environ, {"AI_ORG_CONFIG": str(self.write_policy())}):
+        with temporary_settings({"AI_ORG_CONFIG": str(self.write_policy())}):
             self.assertIn("案件と結び付いていない", self.claude({"session_id": "s", "tool_input": {"file_path": str(self.repo / "a.py")}}))
             # .ai-org.json を新しく書くときは、中身の案件の編集権を確かめる
             content = json.dumps({"case": self.case_id, "data": str(self.data)})
@@ -133,7 +151,7 @@ class DevExtensionTests(unittest.TestCase):
 
     def test_register_requires_claim(self):
         (self.repo / ".ai-org.json").unlink()
-        with mock.patch.dict(os.environ, {"AI_ORG_CONFIG": str(self.write_policy())}):
+        with temporary_settings({"AI_ORG_CONFIG": str(self.write_policy())}):
             args = ["register", "--project", str(self.repo), "--case", self.case_id, "--status-file", "STATUS.md",
                     "--check-json", '["python", "-V"]', "--token-file", str(self.root / "none.token")]
             self.assertEqual(dev.main(args), 1)
@@ -208,8 +226,8 @@ class DevExtensionTests(unittest.TestCase):
         # レビュー指摘（重大）：データフォルダーの設定がなくても、案件フォルダーの形で判定して守る
         case = self.store.folder(self.case_id)
         temp, token_file = self.scratch_token("sess-1")
-        env = {k: v for k, v in os.environ.items() if k != "AI_ORG_DATA"}
-        with mock.patch.dict(os.environ, env, clear=True), mock.patch("tempfile.gettempdir", return_value=str(temp)):
+        env = {"AI_ORG_DATA": None}
+        with temporary_settings(env), mock.patch("tempfile.gettempdir", return_value=str(temp)):
             self.assertIn("ROLES.json", self.claude({"session_id": "x", "tool_input": {"file_path": str(case / "ROLES.json")}}))
             self.assertIn("止めました", self.claude({"session_id": "x", "tool_input": {"file_path": str(case / "STATUS.md")}}))
             Session(self.case_id, self.store).start("Claude", token_file)
@@ -218,7 +236,7 @@ class DevExtensionTests(unittest.TestCase):
         # 環境変数が別のデータフォルダーを指していても、本番の案件フォルダーは守る
         other = self.root / "other-data"
         CaseStore(other / "cases")
-        with mock.patch.dict(os.environ, {"AI_ORG_DATA": str(other)}):
+        with temporary_settings({"AI_ORG_DATA": str(other)}):
             self.assertIn("止めました", self.claude({"session_id": "x", "tool_input": {"file_path": str(case / "STATUS.md")}}))
 
     def test_claude_guard_normalizes_special_path_forms(self):
@@ -320,9 +338,9 @@ class DevExtensionTests(unittest.TestCase):
         run("git", "config", "--local", "ai-org.case", self.case_id, cwd=self.repo)
         (self.repo / ".ai-org.json").unlink()
         run("git", "rm", "-q", "--cached", ".ai-org.json", cwd=self.repo)
-        env = {k: v for k, v in os.environ.items() if k != "AI_ORG_DATA"}
+        env = {"AI_ORG_DATA": None}
         env["AI_ORG_CONFIG"] = str(self.write_policy(dev_roots=[str(self.root / "elsewhere")]))
-        with mock.patch.dict(os.environ, env, clear=True), mock.patch("tempfile.gettempdir", return_value=str(temp)):
+        with temporary_settings(env), mock.patch("tempfile.gettempdir", return_value=str(temp)):
             self.assertIsNone(self.claude({"session_id": "sess-m", "tool_input": {"file_path": str(self.repo / "a.txt")}}))
 
     def test_git_config_and_file_mismatch_blocks(self):

@@ -1,31 +1,166 @@
-"""ai-org の自動テストをまとめて実行する（hub と extensions/dev・extensions/relay・extensions/autopilot）。1つでも失敗したら終了コード 1。"""
+"""Full verification with advisory change selection. Never skip a required suite."""
+import argparse
+from contextlib import contextmanager
+from concurrent.futures import ThreadPoolExecutor
+import importlib.util
+import json
+import os
 from pathlib import Path
 import subprocess
 import sys
-import importlib.util
-import os
+import time
+import tempfile
 
 ROOT = Path(__file__).resolve().parent.parent
-SUITES = [
-    ("hub", ["-m", "unittest", "discover", "-p", "test_*.py"]),
-    ("extensions/dev", ["-m", "unittest", "test_dev"]),
-    ("extensions/relay", ["-m", "unittest", "test_relay", "test_router", "test_session_reply", "test_research", "test_api_adapter", "test_native_reply"]),
-    ("extensions/autopilot", ["-m", "unittest", "test_autopilot"]),
-]
+SUITES = ("tools", "hub", "extensions/dev", "extensions/relay",
+          "extensions/autopilot", "extensions/mcp")
+MCP = SUITES[-1]
 
-# MCP dependencies are isolated so existing v0.2.5 users keep the stdlib-only checks.
-# Release/CI must set AI_ORG_MCP_PYTHON to the installed MCP environment.
-mcp_python = os.environ.get("AI_ORG_MCP_PYTHON")
-if mcp_python or importlib.util.find_spec("mcp"):
-    SUITES.append(("extensions/mcp", ["-m", "unittest", "discover", "-p", "test_*.py"]))
-else:
-    print("MCP拡張は未検証：AI_ORG_MCP_PYTHON に専用環境のPythonを指定してください。", flush=True)
 
-failed = []
-for folder, args in SUITES:
-    print(f"=== {folder}", flush=True)
-    interpreter = mcp_python if folder == "extensions/mcp" and mcp_python else sys.executable
-    if subprocess.run([interpreter, *args], cwd=ROOT / folder).returncode != 0:
-        failed.append(folder)
-print("失敗：" + "、".join(failed) if failed else "すべて成功")
-sys.exit(1 if failed else 0)
+def changes():
+    paths = set()
+    for args in (("diff", "--no-renames", "--name-only", "-z", "HEAD", "--"),
+                 ("ls-files", "--others", "--exclude-standard", "-z")):
+        try:
+            paths.update(filter(None, subprocess.check_output(
+                ["git", *args], cwd=ROOT).decode().split("\0")))
+        except (OSError, subprocess.CalledProcessError, UnicodeError):
+            return None
+    return paths
+
+
+def select(paths):
+    full = set(SUITES)
+    if not paths:
+        return full
+    result = {"tools"}
+    for path in paths:
+        if path in ("README.md", "STATUS.md") or (path.startswith("docs/") and path.endswith(".md")):
+            continue
+        if path.startswith("extensions/relay/"):
+            result.update(SUITES[3:])
+        elif path.startswith("extensions/autopilot/"):
+            result.update(SUITES[4:])
+        elif path.startswith("extensions/mcp/") and path.rsplit("/", 1)[-1] in (
+                "test_mcp.py", "test_pc_tasks.py", "test_worker.py"):
+            result.add(MCP)
+        else:
+            return full
+    return result
+
+
+@contextmanager
+def suite_directory():
+    temp = tempfile.TemporaryDirectory(prefix="ai-check-")
+    try:
+        yield temp.name
+    finally:
+        # On Windows, job termination may release open files after the leader exits.
+        deadline = time.monotonic() + 5
+        while True:
+            try:
+                temp.cleanup()
+                break
+            except PermissionError:
+                if time.monotonic() >= deadline:
+                    raise
+                time.sleep(0.05)
+
+
+def run_suite(cmd, cwd, timeout=480):
+    with suite_directory() as tmp, tempfile.TemporaryFile() as output:
+        env = {k: v for k, v in os.environ.items() if not k.upper().startswith(("AI_ORG_", "GIT_", "CLAUDE_", "ANTHROPIC_", "OPENAI_", "GEMINI_"))
+               and k.upper() not in {"SSH_AUTH_SOCK", "GH_TOKEN", "GITHUB_TOKEN", "GIT_ASKPASS"}}
+        env.update(GIT_TERMINAL_PROMPT="0", TEMP=tmp, TMP=tmp, TMPDIR=tmp, PYTHONIOENCODING="utf-8",
+                   AI_ORG_CONFIG=str(Path(tmp) / "config.json"), AI_ORG_DATA=str(Path(tmp) / "data"))
+        child_cmd = [cmd[0], str(ROOT / "tools/suite_child.py"), *cmd[1:]]
+        with subprocess.Popen(child_cmd, cwd=cwd, stdout=output, stderr=subprocess.STDOUT,
+                              stdin=subprocess.DEVNULL, env=env) as child:
+            try:
+                code = child.wait(timeout=timeout)
+            except subprocess.TimeoutExpired:
+                child.kill()
+                child.wait(timeout=15)
+                output.write(b"\nTest suite timeout\n")
+                code = 1
+        output.seek(0)
+        return subprocess.CompletedProcess(cmd, code, output.read())
+
+
+def execute(folder, mcp):
+    log = ""
+    start = time.monotonic()
+    state = "failed"
+    if folder == MCP and not mcp and not importlib.util.find_spec("mcp"):
+        log = "MCP未検証。AI_ORG_MCP_PYTHON に専用環境を指定してください。\n"
+        state = "unavailable"
+    else:
+        exe = mcp if folder == MCP and mcp else sys.executable
+        try:
+            cmd = [exe, "-m", "unittest", "discover", "-p", "test_*.py"]
+            child = run_suite(cmd, ROOT / folder)
+            log = child.stdout.decode("utf-8", errors="replace").replace("\r\n", "\n")
+            if child.returncode == 0:
+                state = "passed"
+        except (OSError, subprocess.SubprocessError) as error:
+            log = f"{error}\n"
+    seconds = round(time.monotonic() - start, 3)
+    return state, seconds, log
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--report", type=Path, help="新規JSONに結果を保存")
+    parser.add_argument("--require-mcp", action="store_true")
+    parser.add_argument("--jobs", type=int, choices=(1, 2, 3), default=3)
+    args = parser.parse_args()
+    out = None
+    if args.report:
+        try:
+            out = args.report.open("x", encoding="utf-8")
+        except OSError as error:
+            parser.error(str(error))
+    try:
+        return run(args, out)
+    finally:
+        if out:
+            out.close()
+
+
+def run(args, out):
+    started = time.monotonic()
+    selected = select(changes())
+    print("差分からの候補（全件と照合）", sorted(selected), flush=True)
+    results = []
+    mcp = os.environ.get("AI_ORG_MCP_PYTHON")
+    order = sorted(SUITES, key=lambda f: f not in ("extensions/dev", MCP, "hub")) if args.jobs > 1 else SUITES
+    with ThreadPoolExecutor(max_workers=args.jobs) as pool:
+        futures = {f: pool.submit(execute, f, mcp) for f in order}
+        for folder in SUITES:
+            state, seconds, log = futures[folder].result()
+            print(f"=== {folder}", flush=True)
+            if log:
+                print(log, end="")
+            results.append(dict(suite=folder, state=state, seconds=seconds,
+                                selected=folder in selected))
+            print(folder, state, seconds, "秒", flush=True)
+    elapsed = round(time.monotonic() - started, 3)
+    print("合計", elapsed, "秒")
+    failed = [r["suite"] for r in results if r["state"] == "failed"]
+    missing = [r["suite"] for r in results if r["state"] == "unavailable"]
+    missed = sorted(set(failed) - selected)
+    if out:
+        json.dump(dict(results=results, missed=missed, elapsed=elapsed, jobs=args.jobs), out, indent=2)
+    if missed:
+        print("差分選択で見逃す失敗", missed)
+    if missing:
+        print("未検証", missing)
+    if failed:
+        print("失敗", failed)
+    if not failed and not missing:
+        print("すべて成功")
+    return int(bool(failed or (missing and args.require_mcp)))
+
+
+if __name__ == "__main__":
+    sys.exit(main())

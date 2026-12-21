@@ -1,5 +1,19 @@
 # ai-org 開発状況
 
+更新: 2026-12-21（Codex ai-org Phase1比較）
+
+状態: Phase 1の言語比較・形式検証と検証基盤の変更を完了。P1-29/30追加で計30件。7言語の起動込み合成判定、TLA+、Dafny、Z3を比較。中核はPythonを維持、開発版の全件検証を既定3並列に変更。TLCは16状態、実装側は112通り。355件全合格、直列112.161秒、3並列66.145秒（MCP必須）。Claude Codeコードレビュー、Gemini設計レビュー再確認済み。詳細はdocs/PHASE1.md。親案件outputsのimprovements-30.md、phase1-languages.json、phase1-jobs1/3.jsonと各検証記録を参照。使用版・共通設定の変更、pushなし。
+
+次の作業: Phase 1継続。P1-10の選択漏れ評価、11再利用条件、12重複整理を先行。実行省略は未導入。13〜15、22、25の残りとPhase 2以降は未完。実GitやUIの他言語移行は効果未測定。今回の言語順位は合成CLIに限定。
+
+## 直前の記録（Phase 1初回）
+
+更新: 2026-12-21（Codex ai-org 改善27施策）
+
+状態: Phase 1 途中。元の27施策とP1-28先行リファクタリング・言語選定を正式登録（親案件 outputs/improvements-28.md）。tools/check.py の差分候補・全件照合・時間計測・未検証表示・MCP必須モードを追加。Devテストで環境全体の復元がWindowsの空のGit設定を消す問題を対象キー限定で修正。全349件成功（outputs/phase1-baseline.json）。Dev単独でも27件成功、コミット27回で46.27秒。docs/PHASE1.md 参照。Claude Code CLI 実モデルが追加差分含め承認。既存のレポートパス指定時のエラーが遅い点は軽微。Geminiは初回送信済み・回答未取得、追加差分も未確認。次はレビュー確認、選択漏れ評価、再利用条件の検証。省略・使用版変更なし。未完のため交代なし。
+
+## 直前の記録
+
 更新: 2026-12-21（Claude Code ai-org a9c6d62c）
 
 状態: request_pc_task の通常チャット（claude_app・gemini_app・research）で、Claude・Geminiのアプリが停止中またはトレイだけのとき、送信前に限り自動起動する機能を追加（共有の uia_relay を含む）。テスト 中継111・MCP 62・hub 104 件成功。実機では、Claude（停止・トレイ）とGemini（トレイ・前の会話表示・サイドバー閉）から、自動起動→回答取得に成功（1依頼で起動1回）。Claude・Geminiの実モデルが再確認で重大・中なし。ローカルMCPの pc-release をバックアップ後に更新し、MCPを正常終了→登録済みタスクで再起動。health・Tunnel ready と、配置コードでの実機回答を確認。使用版rc.6・設定は変更なし。ChatGPT からの遠隔呼び出しは今回未実施。操作条件と制限は docs/MOBILE_PC.md を参照。
