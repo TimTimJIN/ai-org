@@ -4,6 +4,7 @@ package editing
 
 import (
 	"ai-org/native/internal/casestore"
+	"ai-org/native/internal/policy"
 	"bytes"
 	"crypto/sha256"
 	"crypto/subtle"
@@ -243,7 +244,7 @@ func (c *caseFiles) run(op string, args map[string]string) (object, *failure) {
 		if err != nil {
 			return nil, err
 		}
-		if owner != nil {
+		if !policy.CanAcquire(state["state"] == "active", owner != nil) {
 			return nil, valueErr(fmt.Sprintf("編集権は %s が保持しています。", owner["agent"]))
 		}
 		c.newAgent = agent

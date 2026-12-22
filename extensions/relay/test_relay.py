@@ -95,6 +95,16 @@ class RelayTests(unittest.TestCase):
         self.assertEqual(kinds[-1], "done")
         self.assertFalse((run_dir.parent / "RUNNING").exists())
 
+    def test_stale_approval_after_two_rotations(self):
+        relay = self.relay(FakeAI(CLAUDE, []), FakeAI(CODEX, []))
+        revision = self.store.roles(self.case_id)["revision"]
+        with relay.editing.guard():
+            self.store.rotate_roles(self.case_id, CLAUDE)
+            self.store.rotate_roles(self.case_id, CODEX)
+        with self.assertRaisesRegex(RelayStopped, "ラウンド開始後"):
+            relay.complete_turn(CLAUDE, revision)
+        self.assertEqual(self.store.roles(self.case_id)["plan"], "claude-implements")
+
     def test_roles_alternate_between_rounds_with_two_relays_each(self):
         claude = FakeAI(CLAUDE, [f"実装\nRELAY: {READY}", f"よい\nRELAY: {APPROVED}"])
         codex = FakeAI(CODEX, [f"よい\nRELAY: {APPROVED}", f"実装\nRELAY: {READY}"])

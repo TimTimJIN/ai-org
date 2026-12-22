@@ -90,7 +90,7 @@ class CaseEditing:
             raise ValueError("編集権の記録を読み取れません。作業状況を確認してください。")
         return owner
 
-    def acquire(self, agent):
+    def acquire(self, agent, *, save_token=None):
         from workspace_hub import now, write_new_json
 
         agent = agent.strip()
@@ -103,6 +103,9 @@ class CaseEditing:
             if owner is not None:
                 raise ValueError(f"編集権は {owner['agent']} が保持しています。")
             token = secrets.token_hex(32)
+            if save_token is not None:
+                # Publish ownership only after the caller has durable credentials.
+                save_token(token)
             write_new_json(self.owner, {"agent": agent, "since": now(), "claim_id": uuid.uuid4().hex,
                                        "proof": sha256(token.encode()).hexdigest()})
             return token
@@ -131,7 +134,7 @@ class CaseEditing:
             if not complete_turn:
                 return None
             try:
-                return self.store.rotate_roles(self.case_id, owner["agent"])
+                return self.store.rotate_roles(self.case_id, owner["agent"], owner["claim_id"])
             except (OSError, ValueError) as error:
                 # The claim is already returned; never leave it held because of the plan.
                 return f"交互：担当予定を入れ替えられませんでした（{error}）。案件画面で確認してください。"

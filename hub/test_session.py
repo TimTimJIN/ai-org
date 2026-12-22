@@ -1,4 +1,7 @@
+from concurrent.futures import ThreadPoolExecutor
 from datetime import date
+from threading import Barrier
+import ai_org
 import json
 import os
 from pathlib import Path
@@ -68,6 +71,63 @@ class SessionTests(unittest.TestCase):
         path = Path(result["token_file"])
         self.assertEqual(path.parent, self.tokens)
         self.assertNotIn(str(self.store.root), str(path))
+
+    def test_start_env_is_only_for_resuming(self):
+        parent = self.session()
+        path = parent.start("parent")["token_file"]
+        child = Session(self.store.create("Child", "Scope")["id"], self.store)
+        with mock.patch.dict(os.environ, {"AI_ORG_TOKEN_FILE": path}), \
+                mock.patch.object(ai_org, "Session", side_effect=[child, parent]), \
+                mock.patch("builtins.print"):
+            for case in (child, parent):
+                self.assertEqual(ai_org.main(["start", "--case", case.case_id, "--agent", "A"]), 0)
+        self.assertIsNone(parent.block_reason(path))
+        other, = self.tokens.glob(f"{child.case_id}-*.token")
+        self.assertIsNone(child.block_reason(other))
+        parent.finish(path, status_unchanged=True)
+        self.assertIsNone(child.block_reason(other))
+        child.finish(other, status_unchanged=True)
+
+    def test_conflicting_explicit_paths(self):
+        a = self.session()
+        b = Session(self.store.create("Child", "Scope")["id"], self.store)
+        path = self.root / "shared.token"
+        ready = Barrier(2)
+
+        def start(session):
+            ready.wait(timeout=10)
+            try:
+                session.start("test", path)
+            except ValueError as error:
+                self.assertIn("上書きせず", str(error))
+                return False
+            return True
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            wins = list(pool.map(start, (a, b)))
+        self.assertEqual(sum(wins), 1)
+        winner, loser = (a, b) if wins[0] else (b, a)
+        with self.assertRaisesRegex(ValueError, "上書きせず"):
+            loser.start("test", path)
+        self.assertIsNone(loser.editing.current())
+        self.assertIsNone(winner.block_reason(path))
+        winner.finish(path, status_unchanged=True)
+
+    def test_preserve_file_and_cleanup_failed_start(self):
+        path = self.root / "keep"
+        path.write_bytes(b"keep")
+        session = self.session()
+        with self.assertRaisesRegex(ValueError, "上書きせず"):
+            session.start("test", path)
+        self.assertEqual(path.read_bytes(), b"keep")
+        new = self.root / "new"
+        with self.assertRaises(ValueError):
+            session.start("", new)
+        self.assertFalse(new.exists())
+        with mock.patch("session.read_token", return_value=None), self.assertRaisesRegex(ValueError, "取得しませんでした"):
+            session.start("test", new)
+        self.assertFalse(new.exists())
+        self.assertIsNone(session.editing.current())
 
     def test_paused_case_blocks_start_and_guard(self):
         token_file = self.root / "t.token"

@@ -1,0 +1,7 @@
+[
+ {"id":"CLAIM","rule":"稼働中かつ空きの案件だけ取得できる","allow":[[true,false]],"deny":[[false,false],[true,true]]},
+ {"id":"WRITE","rule":"停止中または再開方針の確認前は書き込めない","allow":[[true,false]],"deny":[[false,false],[true,true]]},
+ {"id":"RECOVER","rule":"確認した編集権が現在も有効な場合だけ復旧できる","allow":[["a","a"]],"deny":[["b","a"],["",""]]},
+ {"id":"TURN","rule":"同じ編集権による実装担当の交代は一度だけ","allow":[["a","b","C","C"]],"deny":[["a","a","C","C"],["a","b","D","C"],["","","C","C"]]},
+ {"id":"AUTO","rule":"有効な予定の実行時刻に編集権を取得できる場合だけ開始する","allow":[[true,true,true,false]],"deny":[[false,true,true,false],[true,false,true,false],[true,true,false,false],[true,true,true,true]]}
+]

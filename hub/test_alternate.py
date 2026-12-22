@@ -42,6 +42,17 @@ class AlternateTests(unittest.TestCase):
         session.start(agent, token_file)
         return session.finish(token_file, **options)
 
+    def test_interrupted_go_turn_survives_plan_save(self):
+        editing = CaseEditing(self.store, self.case_id)
+        token = editing.acquire("Claude Code test")
+        with editing.guard():
+            claim = editing.current()["claim_id"]
+            self.store.rotate_roles(self.case_id, "Claude Code test", claim)
+        roles = self.store.roles(self.case_id)
+        self.store.set_roles(self.case_id, "claude-implements", roles["revision"])
+        self.assertIn("入れ替え済み", editing.release(token, complete_turn=True))
+        self.assertEqual(self.plan(), "claude-implements")
+
     def test_helpers(self):
         self.assertEqual(swapped_plan("claude-implements"), "codex-implements")
         self.assertEqual(swapped_plan("codex-implements"), "claude-implements")
@@ -102,7 +113,7 @@ class AlternateTests(unittest.TestCase):
 
     def test_failed_token_save_does_not_swap(self):
         session = Session(self.case_id, self.store)
-        with mock.patch("session.Path.write_text", side_effect=OSError("disk")):
+        with mock.patch("session.os.fsync", side_effect=OSError("disk")):
             with self.assertRaises(ValueError):
                 session.start("Claude Code z", self.root / "e.token")
         self.assertIsNone(CaseEditing(self.store, self.case_id).current())

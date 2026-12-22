@@ -5,6 +5,7 @@
 package editing
 
 import (
+	"ai-org/native/internal/policy"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
@@ -62,6 +63,12 @@ func (m *Manager) snapshot() (*caseFiles, error) {
 
 // Acquire returns a secret only to the caller. The disk record contains its digest.
 func (m *Manager) Acquire(agent string) (string, error) {
+	return m.AcquireSaved(agent, nil)
+}
+
+// AcquireSaved runs save under the gate before publishing the owner.
+// The callback must not re-enter this gate or replace another session's file.
+func (m *Manager) AcquireSaved(agent string, save func(string) error) (string, error) {
 	if !utf8.ValidString(agent) {
 		return "", &failure{"unicode", "担当名の文字コードが不正です。"}
 	}
@@ -90,6 +97,11 @@ func (m *Manager) Acquire(agent string) (string, error) {
 		raw, lone := restore(raw)
 		if lone {
 			return &failure{"unicode", "担当名が不正です。"}
+		}
+		if save != nil {
+			if err := save(token); err != nil {
+				return err
+			}
 		}
 		return m.store.Create(ownerFile, raw)
 	})
@@ -131,7 +143,7 @@ func (m *Manager) WithWrite(token string, fn func() error) error {
 		if view["state"] != "active" {
 			return valueErr("案件は停止中です。")
 		}
-		if view["needs_direction_confirmation"] == true {
+		if !policy.CanWrite(view["state"] == "active", view["needs_direction_confirmation"] == true) {
 			return valueErr("再開時の方針を確認してください。")
 		}
 		return fn()

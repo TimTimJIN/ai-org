@@ -8,6 +8,7 @@ package editing
 // this package can work on the same case.
 
 import (
+	"ai-org/native/internal/policy"
 	"archive/zip"
 	"crypto/sha256"
 	"encoding/hex"
@@ -88,7 +89,7 @@ func (m *Manager) Recover(claimID, agent, reason string) (string, error) {
 		if f != nil {
 			return f
 		}
-		if owner == nil || owner["claim_id"] != claimID {
+		if current, _ := str(owner, "claim_id"); !policy.CanRecover(current, claimID) {
 			return valueErr("画面で確認した編集権と現在の記録が一致しません。")
 		}
 		decision := object{"claim_id": owner["claim_id"], "previous_agent": owner["agent"], "since": owner["since"],
@@ -264,7 +265,7 @@ func (m *Manager) rotate(owner object) string {
 		// claim). The plan now names the next implementer.
 		return fmt.Sprintf("交互：この編集権の番の終了で入れ替え済みです（次の実装担当は %s）。", pair[0])
 	}
-	if agentSide(agent) != pair[0] {
+	if !policy.CanRotate(claim, r.turnClaim, agentSide(agent), pair[0]) {
 		return fmt.Sprintf("交互：終えた担当（%s）が今回の実装担当（%s）ではないため、担当予定は入れ替えていません。",
 			plain(agent), pair[0])
 	}

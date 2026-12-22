@@ -8,6 +8,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -66,6 +67,9 @@ func compareCorpus(t *testing.T, parallel bool) {
 	var blobs map[string]map[string][]byte
 	raw, err := os.ReadFile(filepath.Join(root, "files.json"))
 	must(err)
+	if fmt.Sprintf("%X", sha256.Sum256(raw)) != "C5C815A15CAAD7072BE0FBF90B0EBFDC4C63285F8C63F095589852C53E980261" {
+		t.Fatal("files.json differs from P1-31")
+	}
 	must(json.Unmarshal(raw, &blobs))
 	stream, err := os.Open(filepath.Join(root, "corpus.jsonl"))
 	must(err)
@@ -78,7 +82,8 @@ func compareCorpus(t *testing.T, parallel bool) {
 		observer = openCase(t, base)
 	}
 	readBusy, writeBusy := 0, 0
-	lines := bufio.NewScanner(stream)
+	digest := sha256.New()
+	lines := bufio.NewScanner(io.TeeReader(stream, digest))
 	lines.Buffer(make([]byte, 65536), 4<<20)
 	seen := map[string]bool{}
 	ops := map[string]int{}
@@ -189,6 +194,9 @@ func compareCorpus(t *testing.T, parallel bool) {
 		t.Logf("read busy=%d, write busy=%d", readBusy, writeBusy)
 	}
 	t.Logf("unique=%d mismatches=%d operations=%v", len(seen), n, ops)
+	if fmt.Sprintf("%X", digest.Sum(nil)) != "357723DE9ABF04C1F559A184F33FA3C0C699DD39BFD3AE0F81909E9CF4CC5C12" {
+		t.Fatal("corpus.jsonl differs from P1-31")
+	}
 	if readBusy+writeBusy != 0 || n != 0 || len(seen) != 4437 || len(ops) != 7 {
 		t.Fail()
 	}

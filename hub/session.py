@@ -23,11 +23,60 @@ def default_token_dir():
     return Path(os.environ.get("AI_ORG_TOKEN_DIR") or Path(tempfile.gettempdir()) / "ai-org")
 
 
+def create_private(path, flags):
+    """Exclusive create with no inherited read access, including before the first write."""
+    if os.name != "nt":
+        return os.open(path, flags, 0o600)
+    import ctypes as ct
+    from ctypes import wintypes as w
+    import msvcrt
+
+    class Attributes(ct.Structure):
+        _fields_ = [("size", w.DWORD), ("descriptor", w.LPVOID), ("inherit", w.BOOL)]
+
+    kernel = ct.WinDLL("kernel32", use_last_error=True)
+    adv = ct.WinDLL("advapi32", use_last_error=True)
+    process = w.HANDLE(-1)
+    handle = w.HANDLE()
+    if not adv.OpenProcessToken(process, 8, ct.byref(handle)):  # TOKEN_QUERY
+        raise ct.WinError(ct.get_last_error())
+    try:
+        user = ct.create_string_buffer(256)  # TOKEN_USER header and SID (at most 68 bytes)
+        length = w.DWORD()
+        if not adv.GetTokenInformation(handle, 1, user, len(user), ct.byref(length)):
+            raise ct.WinError(ct.get_last_error())
+        sid = w.LPWSTR()
+        if not adv.ConvertSidToStringSidW(w.LPVOID.from_buffer(user), ct.byref(sid)):
+            raise ct.WinError(ct.get_last_error())
+        try:
+            spec = f"D:P(A;;FA;;;SY)(A;;FA;;;{sid.value})"
+        finally:
+            kernel.LocalFree(sid)
+    finally:
+        kernel.CloseHandle(handle)
+    sd = w.LPVOID()
+    if not adv.ConvertStringSecurityDescriptorToSecurityDescriptorW(spec, 1, ct.byref(sd), None):
+        raise ct.WinError(ct.get_last_error())
+    try:
+        sa = Attributes(ct.sizeof(Attributes), sd, False)
+        kernel.CreateFileW.restype = w.HANDLE
+        raw = kernel.CreateFileW(path, w.DWORD(0x40000000), 0, ct.byref(sa), 1, 0x80, None)
+        if raw == w.HANDLE(-1).value:
+            raise ct.WinError(ct.get_last_error())
+        try:
+            return msvcrt.open_osfhandle(raw, os.O_WRONLY | os.O_BINARY)
+        except OSError:
+            kernel.CloseHandle(w.HANDLE(raw))
+            raise
+    finally:
+        kernel.LocalFree(sd)
+
+
 def read_token(token_file):
     path = Path(token_file)
     try:
         token = path.read_text(encoding="utf-8").strip()
-    except OSError:
+    except (OSError, UnicodeError):
         return None
     return token or None
 
@@ -85,12 +134,14 @@ class Session:
         return None
 
     # 開始 ---------------------------------------------------------------
-    def start(self, agent, token_file=None):
+    def start(self, agent, token_file=None, *, existing_token_file=None):
         control = self.editing.control_view()
         if control["state"] != "active":
             raise ValueError(f"案件が停止中です（phase={control['phase']}、停止要求ID={control.get('request_id')}）。"
                              "新しい作業を始めず、途中成果物と未完了事項を利用者に示してください。")
         owner = self.editing.current()
+        if owner is not None and not token_file:
+            token_file = existing_token_file
         if owner is not None and not token_matches(owner, token_file):
             raise ValueError(f"編集権は {owner['agent']} が持っています。前の担当（異常終了した会話を含む）の"
                              "編集権を勝手に解除せず、基盤の recover 手順に従ってください。")
@@ -99,22 +150,33 @@ class Session:
             if not token_file:
                 token_file = default_token_dir() / f"{self.case_id}-{uuid.uuid4().hex}.token"
             token_file = Path(token_file)
-            token = self.editing.acquire(agent)
-            claimed = True
-            try:
-                token_file.parent.mkdir(parents=True, exist_ok=True)
-                token_file.write_text(token, encoding="utf-8")
-                if read_token(token_file) != token:
-                    raise OSError("トークンを書き込んだ内容を確認できません。")
-            except OSError as error:
-                # トークンを保存できないまま編集権が残らないよう、すぐに返す。
+
+            def save_token(token):
+                # Exclusive creation under the case gate. A different case can
+                # race for the same path, so checking existence is insufficient.
                 try:
-                    self.editing.release(token)
-                except (OSError, ValueError) as release_error:
-                    raise ValueError(f"トークンファイルを保存できず（{error}）、編集権も返せませんでした（{release_error}）。"
-                                     "誰もトークンを持たない編集権が残っています。利用者に知らせ、基盤の recover 手順で"
-                                     "復旧してください。") from error
-                raise ValueError(f"トークンファイルを保存できなかったため、編集権を返しました：{error}") from error
+                    token_file.parent.mkdir(parents=True, exist_ok=True)
+                    stream = open(token_file, "x", encoding="utf-8",
+                                  opener=create_private)
+                except FileExistsError as error:
+                    raise ValueError("保存先が既に存在します。上書きせず中止しました。"
+                                     "--token-file を省くか、案件ごとに新しいパスを指定してください。") from error
+                except OSError as error:
+                    raise ValueError(f"トークンファイルを作成できません：{error}") from error
+                try:
+                    with stream:
+                        stream.write(token)
+                        stream.flush()
+                        os.fsync(stream.fileno())
+                    if read_token(token_file) != token:
+                        raise OSError("トークンの保存を確認できません。")
+                except OSError as error:
+                    token_file.unlink(missing_ok=True)
+                    raise ValueError(f"トークンを保存できず、編集権を取得しませんでした：{error}") from error
+
+            # Keep a verified credential if owner publication has an uncertain outcome.
+            self.editing.acquire(agent, save_token=save_token)
+            claimed = True
         confirmed = False
         # 再開されたことのある案件では、今の編集権で方針の確認を記録する（記録済みなら何もしない）。
         if "resumed_at" in control:

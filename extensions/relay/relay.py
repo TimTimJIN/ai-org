@@ -771,12 +771,14 @@ class Relay:
                 "重大な問題は場所と理由を具体的に書く。\n最後の行は、重大な問題がなければ "
                 f"`RELAY: {APPROVED}`、直してほしい点があれば `RELAY: {CHANGES}`。\n")
 
-    def complete_turn(self, implementer):
+    def complete_turn(self, implementer, expected_revision):
         """承認されたラウンドを終える：実装担当が編集権を返していれば、中核の入れ替え（finish --turn-done と同じ処理）を行う。"""
         with self.editing.guard():
             owner = self.editing.current()
             if owner is not None:
                 raise RelayStopped(f"承認されましたが、編集権を {owner['agent']} が持ったままです。担当予定は入れ替えていません。")
+            if self.store.roles(self.case_id)["revision"] != expected_revision:
+                raise RelayStopped("ラウンド開始後に担当予定が変更されたため、入れ替えていません。")
             note = self.store.rotate_roles(self.case_id, self.agent(implementer))
         self.log("turn", text=note or "交互ではないため、担当予定はそのまま。")
         return note
@@ -809,7 +811,7 @@ class Relay:
             if decision.step == STOP:
                 raise RelayStopped(decision.reason)
             if decision.step == DONE:
-                self.complete_turn(implementer)
+                self.complete_turn(implementer, roles["revision"])
                 return implementer, reviewer
             endpoint, step = decision.endpoint, decision.step
             if step == PLAN:

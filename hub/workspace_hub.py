@@ -407,8 +407,12 @@ class CaseStore:
         except ValueError as error:
             return {"plan": DEFAULT_PLAN, "alternate": False, "saved": False, "revision": revision,
                     "warning": f"ROLES.json を読み取れません（{error}）。既定値を表示しています。"}
-        return {"plan": data["plan"], "alternate": data.get("alternate", False), "saved": True,
-                "revision": revision, "warning": None, "updated_at": data.get("updated_at")}
+        roles = {"plan": data["plan"], "alternate": data.get("alternate", False), "saved": True,
+                 "revision": revision, "warning": None, "updated_at": data.get("updated_at")}
+        claim = data.get("turn_claim_id")
+        if isinstance(claim, str) and RECORD_ID.fullmatch(claim):
+            roles["turn_claim_id"] = claim
+        return roles
 
     def set_roles(self, case_id, plan, expected_revision, alternate=None):
         """Save the plan. `alternate=None` keeps the saved 交互 setting."""
@@ -423,7 +427,10 @@ class CaseStore:
                 raise ValueError("担当予定が別の画面で変更されました。表示を更新してから選び直してください。")
             if alternate is None:
                 alternate = current["alternate"]
-            replace_json(self.folder(case_id) / "ROLES.json", self.role_record(case_id, plan, alternate))
+            record = self.role_record(case_id, plan, alternate)
+            if "turn_claim_id" in current:
+                record["turn_claim_id"] = current["turn_claim_id"]
+            replace_json(self.folder(case_id) / "ROLES.json", record)
         return self.roles(case_id)
 
     def turn_note(self, case_id, agent):
@@ -443,7 +450,7 @@ class CaseStore:
             text += "。実装とレビューを終えたら、finish に --turn-done を付けて番を渡してください（途中なら付けない）"
         return text + "。"
 
-    def rotate_roles(self, case_id, agent):
+    def rotate_roles(self, case_id, agent, claim_id=None):
         """Swap implementer and reviewer after `agent` finished, if the case alternates.
 
         Called by CaseEditing.release while it holds the case lock, so it does
@@ -455,13 +462,18 @@ class CaseStore:
             return "交互：" + roles["warning"] + "担当予定は入れ替えていません。"
         if not roles["alternate"] or not roles["saved"]:
             return None
+        if claim_id and roles.get("turn_claim_id") == claim_id:
+            return "交互：この編集権の番は入れ替え済みです。"
         implementer, reviewer = ROLE_PLANS[roles["plan"]]
         if agent_side(agent) != implementer:
             return (f"交互：終えた担当（{agent}）が今回の実装担当（{implementer}）ではないため、"
                     "担当予定は入れ替えていません。")
         plan = swapped_plan(roles["plan"])
-        replace_json(self.folder(case_id) / "ROLES.json",
-                     self.role_record(case_id, plan, True, changed_by=f"交互（{agent} の作業終了）"))
+        record = self.role_record(case_id, plan, True, changed_by=f"交互（{agent} の作業終了）")
+        last = claim_id or roles.get("turn_claim_id")
+        if last and RECORD_ID.fullmatch(last):
+            record["turn_claim_id"] = last
+        replace_json(self.folder(case_id) / "ROLES.json", record)
         return f"交互：次の実装担当は {reviewer}、レビュー担当は {implementer} になりました。"
 
     def review_snapshots(self, case_id):

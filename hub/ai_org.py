@@ -6,7 +6,7 @@
   python ai_org.py finish    --case <案件ID> --token-file <パス> [--status-unchanged] [--turn-done]
   python ai_org.py guard     --case <案件ID> --token-file <パス>   （書き込んでよければ終了コード 0、だめなら 1）
 
---token-file を省くと、環境変数 AI_ORG_TOKEN_FILE を使う。start で省くと、一時フォルダーの ai-org\\ に一意の名前で作る。
+新規取得の保存先は --token-file または自動生成。AI_ORG_TOKEN_FILE は取得済みの編集権の照合にだけ使う。
 トークンファイルの中身は表示・転記しない。データの置き場所は AI_ORG_DATA（data_root.py を参照）。
 """
 import argparse
@@ -27,7 +27,7 @@ def main(argv=None):
     for name in ("start", "status", "pause-ack", "finish", "guard"):
         p = sub.add_parser(name)
         p.add_argument("--case", required=True)
-        p.add_argument("--token-file", default=os.environ.get("AI_ORG_TOKEN_FILE") or None)
+        p.add_argument("--token-file", default=None if name == "start" else os.environ.get("AI_ORG_TOKEN_FILE") or None)
         if name == "start":
             p.add_argument("--agent", required=True)
         if name == "finish":
@@ -75,7 +75,7 @@ def main(argv=None):
                 print("この会話のトークン：" + ("有効" if view["mine"] else ("無効" if args.token_file else "未指定")))
             return 0
         if args.command == "start":
-            result = session.start(args.agent, args.token_file)
+            result = session.start(args.agent, args.token_file, existing_token_file=os.environ.get("AI_ORG_TOKEN_FILE"))
             print("[ai-org] 編集権を取得しました。" if result["claimed"] else "[ai-org] この会話はすでに編集権を持っています。")
             if result["confirmed"]:
                 print("[ai-org] 方針の確認を記録しました。")
