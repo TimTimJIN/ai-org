@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"os/exec"
@@ -511,5 +512,68 @@ func TestCreateFromSeveralStoresPublishesOnce(t *testing.T) {
 	}
 	if created != 1 || exists != n-1 {
 		t.Fatalf("created=%d exists=%d", created, exists)
+	}
+}
+
+func TestAuditNamesAndOperations(t *testing.T) {
+	casesDir, caseDir := newCase(t, testID)
+	s := open(t, casesDir)
+	recovery := "recovery-" + strings.Repeat("a", 32) + ".json"
+	note := "reviews/" + strings.Repeat("b", 32) + "-" + strings.Repeat("c", 32) + ".json"
+	copyName := "reviews/" + strings.Repeat("d", 32) + ".zip"
+	for _, name := range []string{recovery, note} {
+		if err := s.Create(name, []byte("{}")); err != nil {
+			t.Fatal(name, err)
+		}
+		if err := s.Create(name, []byte("[]")); !errors.Is(err, fs.ErrExist) {
+			t.Fatal(name, "overwritten:", err)
+		}
+		if err := s.Replace(name, []byte("[]")); !errors.Is(err, ErrName) {
+			t.Fatal(name, "replaced:", err)
+		}
+		if err := s.Remove(name); !errors.Is(err, ErrName) {
+			t.Fatal(name, "removed:", err)
+		}
+	}
+	if err := s.Create("ROLES.json", []byte("{}")); !errors.Is(err, ErrName) {
+		t.Fatal("ROLES.json created:", err)
+	}
+	if err := s.Replace("ROLES.json", []byte(`{"plan": 1}`)); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Remove("ROLES.json"); !errors.Is(err, ErrName) {
+		t.Fatal("ROLES.json removed:", err)
+	}
+	big := bytes.Repeat([]byte("z"), MaxBytes+10)
+	if err := s.CreateStream(copyName, func(w io.Writer) error { _, err := w.Write(big); return err }); err != nil {
+		t.Fatal(err)
+	}
+	f, err := s.OpenRecord(copyName)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, _ := io.ReadAll(f)
+	f.Close()
+	if !bytes.Equal(got, big) {
+		t.Fatal("stream content")
+	}
+	failed := "reviews/" + strings.Repeat("e", 32) + ".zip"
+	if err := s.CreateStream(failed, func(w io.Writer) error { return errors.New("stop") }); err == nil {
+		t.Fatal("failed stream published")
+	}
+	for _, bad := range []string{"recovery-x.json", "reviews/../owner.json", "reviews/" + strings.Repeat("A", 32) + ".zip", "ROLES.JSON"} {
+		if _, err := s.Read(bad); !errors.Is(err, ErrName) {
+			t.Errorf("%q: %v", bad, err)
+		}
+	}
+	names, err := s.List("reviews")
+	if err != nil || len(names) != 2 || names[0] != note || names[1] != copyName {
+		t.Fatalf("list: %v %v", names, err)
+	}
+	if left, _ := filepath.Glob(filepath.Join(caseDir, "reviews", ".*.tmp")); len(left) != 0 {
+		t.Fatal("temporary files left", left)
+	}
+	if _, err := s.List("outputs"); !errors.Is(err, ErrName) {
+		t.Fatal("listed another folder:", err)
 	}
 }

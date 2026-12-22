@@ -14,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strings"
 	"sync"
 	"syscall"
@@ -80,6 +81,7 @@ type Store struct {
 	casePath string         // final path of the case folder, \\?\ form
 	caseDir  syscall.Handle // pinned: no delete sharing, so it cannot be renamed
 	editing  syscall.Handle // pinned .editing, or 0 until it exists
+	reviews  syscall.Handle // pinned reviews, or 0 until it exists
 	caseRoot *os.Root
 	closed   bool
 	active   int // operations in progress (WithLock counts until fn returns)
@@ -141,12 +143,15 @@ func Open(casesDir, caseID string) (*Store, error) {
 	if err := checkTask(task, caseID); err != nil {
 		return nil, err
 	}
-	if _, err := s.editingDir(false); err != nil && !errors.Is(err, fs.ErrNotExist) {
+	if _, err := s.subDir(".editing", false); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return nil, err
 	}
 	ok = true
 	return s, nil
 }
+
+// CaseID returns the id of the opened case.
+func (s *Store) CaseID() string { return s.caseID }
 
 // Close releases the pinned folders. The Store cannot be used afterwards. While an
 // operation is in progress (including inside WithLock) Close returns ErrBusy and keeps
@@ -158,7 +163,7 @@ func (s *Store) Close() error {
 		return ErrBusy
 	}
 	s.closed = true
-	for _, h := range []*syscall.Handle{&s.editing, &s.caseDir} {
+	for _, h := range []*syscall.Handle{&s.editing, &s.reviews, &s.caseDir} {
 		if *h != 0 {
 			syscall.CloseHandle(*h)
 			*h = 0
@@ -177,7 +182,7 @@ func (s *Store) Read(name string) ([]byte, error) {
 		return nil, err
 	}
 	defer s.end()
-	path, err := s.recordPath(name, false)
+	path, err := s.recordPath(name, opRead, false)
 	if err != nil {
 		return nil, err
 	}
@@ -198,7 +203,7 @@ func (s *Store) Remove(name string) error {
 		return err
 	}
 	defer s.end()
-	path, err := s.recordPath(name, false)
+	path, err := s.recordPath(name, opRemove, false)
 	if err != nil {
 		return err
 	}
@@ -218,7 +223,7 @@ func (s *Store) WithLock(fn func() error) error {
 		return err
 	}
 	defer s.end()
-	dir, err := s.editingDir(true)
+	dir, err := s.subDir(".editing", true)
 	if err != nil {
 		return err
 	}
@@ -307,32 +312,45 @@ func checkTask(raw []byte, caseID string) error {
 	return nil
 }
 
-func (s *Store) recordPath(name string, create bool) (string, error) {
-	if !records[name] {
-		return "", fmt.Errorf("%w: %q", ErrName, name)
-	}
-	dir, err := s.editingDir(create)
+func (s *Store) recordPath(name string, op int, create bool) (string, error) {
+	dir, base, err := locate(name, op)
 	if err != nil {
 		return "", err
 	}
-	return dir + `\` + name, nil
+	path, err := s.subDir(dir, create)
+	if err != nil {
+		return "", err
+	}
+	return path + `\` + base, nil
 }
 
-// editingDir pins .editing (creating it through the case Root when asked) and returns
-// its expected path.
-func (s *Store) editingDir(create bool) (string, error) {
+// subDir pins a folder of the case ("" is the case folder itself; .editing and reviews
+// are created through the case Root when asked) and returns its expected path.
+func (s *Store) subDir(name string, create bool) (string, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.closed {
 		return "", os.ErrClosed
 	}
-	path := s.casePath + `\.editing`
-	if s.editing != 0 {
+	if name == "" {
+		return s.casePath, nil
+	}
+	var pin *syscall.Handle
+	switch name {
+	case ".editing":
+		pin = &s.editing
+	case "reviews":
+		pin = &s.reviews
+	default:
+		return "", fmt.Errorf("%w: folder %q", ErrName, name)
+	}
+	path := s.casePath + `\` + name
+	if *pin != 0 {
 		return path, nil
 	}
 	h, err := s.openChecked(path, true, accessListDirectory|accessReadAttributes, shareRW, syscall.OPEN_EXISTING)
 	if errors.Is(err, fs.ErrNotExist) && create {
-		if err = s.caseRoot.Mkdir(".editing", 0o700); err != nil && !errors.Is(err, fs.ErrExist) {
+		if err = s.caseRoot.Mkdir(name, 0o700); err != nil && !errors.Is(err, fs.ErrExist) {
 			return "", err
 		}
 		h, err = s.openChecked(path, true, accessListDirectory|accessReadAttributes, shareRW, syscall.OPEN_EXISTING)
@@ -340,8 +358,22 @@ func (s *Store) editingDir(create bool) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	s.editing = h
+	*pin = h
 	return path, nil
+}
+
+func (s *Store) dirHandle(name string) syscall.Handle {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	switch name {
+	case "":
+		return s.caseDir
+	case ".editing":
+		return s.editing
+	case "reviews":
+		return s.reviews
+	}
+	return 0
 }
 
 func (s *Store) readFile(path string) ([]byte, error) {
@@ -366,13 +398,30 @@ func (s *Store) publish(name string, data []byte, replace bool) error {
 		return err
 	}
 	defer s.end()
+	op := opCreate
+	if replace {
+		op = opReplace
+	}
+	if _, _, err := locate(name, op); err != nil {
+		return err
+	}
 	if len(data) > MaxBytes {
 		return ErrTooLarge
 	}
-	target, err := s.recordPath(name, true)
+	return s.publishWith(name, op, replace, func(w io.Writer) error {
+		_, err := w.Write(data)
+		return err
+	})
+}
+
+// publishWith writes a new temporary file in the record's folder with write, flushes it,
+// and publishes it by a rename relative to the pinned folder handle.
+func (s *Store) publishWith(name string, op int, replace bool, write func(io.Writer) error) error {
+	target, err := s.recordPath(name, op, true)
 	if err != nil {
 		return err
 	}
+	dirName, base, _ := locate(name, op)
 	dir := target[:strings.LastIndexByte(target, '\\')]
 	var id [16]byte
 	if _, err := rand.Read(id[:]); err != nil {
@@ -392,15 +441,13 @@ func (s *Store) publish(name string, data []byte, replace bool) error {
 		}
 		syscall.CloseHandle(h)
 	}()
-	if err := writeAll(h, data); err != nil {
+	if err := write(handleWriter{h}); err != nil {
 		return err
 	}
 	if err := syscall.FlushFileBuffers(h); err != nil {
 		return err
 	}
-	s.mu.Lock()
-	editing := s.editing
-	s.mu.Unlock()
+	folder := s.dirHandle(dirName)
 	for attempt := 0; ; attempt++ {
 		if replace {
 			// Replace only a record that passes the same checks as Read: never a hard link
@@ -409,7 +456,7 @@ func (s *Store) publish(name string, data []byte, replace bool) error {
 				return err
 			}
 		}
-		err = renameRelative(h, editing, name, replace)
+		err = renameRelative(h, folder, base, replace)
 		if err == nil {
 			break
 		}
@@ -421,11 +468,20 @@ func (s *Store) publish(name string, data []byte, replace bool) error {
 		}
 		time.Sleep(renameRetryDelays[attempt])
 	}
-	// Commit point: the rename succeeded relative to the pinned .editing handle, so the
+	// Commit point: the rename succeeded relative to the pinned folder handle, so the
 	// record is published exactly there. Nothing after this may report failure, or a
 	// caller would discard (for example) the token of an owner record that now exists.
 	published = true
 	return nil
+}
+
+type handleWriter struct{ h syscall.Handle }
+
+func (w handleWriter) Write(p []byte) (int, error) {
+	if err := writeAll(w.h, p); err != nil {
+		return 0, err
+	}
+	return len(p), nil
 }
 
 // checkExisting verifies the record that Replace is about to replace. A missing record
@@ -538,7 +594,7 @@ func finalPath(h syscall.Handle) (string, error) {
 // With replace false an existing entry is refused (STATUS_OBJECT_NAME_COLLISION).
 func renameRelative(h, dir syscall.Handle, name string, replace bool) error {
 	if dir == 0 {
-		return fmt.Errorf("%w: .editing is not pinned", ErrUnsafe)
+		return fmt.Errorf("%w: the folder is not pinned", ErrUnsafe)
 	}
 	var info struct {
 		ReplaceIfExists byte
@@ -590,4 +646,135 @@ func writeAll(h syscall.Handle, data []byte) error {
 func isTransient(err error) bool {
 	var code syscall.Errno
 	return errors.As(err, &code) && (code == errAccessDenied || code == errSharingViolation || code == errLockViolation)
+}
+
+// CreateStream publishes a new review copy written by write. It is not limited to
+// MaxBytes and never overwrites. A failure leaves no file behind.
+func (s *Store) CreateStream(name string, write func(io.Writer) error) error {
+	if err := s.begin(); err != nil {
+		return err
+	}
+	defer s.end()
+	if _, _, err := locate(name, opStream); err != nil {
+		return err
+	}
+	return s.publishWith(name, opStream, false, write)
+}
+
+// OpenRecord opens a review copy for reading after the handle checks. The caller closes
+// the file. It is not limited to MaxBytes.
+func (s *Store) OpenRecord(name string) (*os.File, error) {
+	if err := s.begin(); err != nil {
+		return nil, err
+	}
+	defer s.end()
+	path, err := s.recordPath(name, opOpen, false)
+	if err != nil {
+		return nil, err
+	}
+	h, err := s.openFileChecked(path, syscall.GENERIC_READ, shareRWD, syscall.OPEN_EXISTING)
+	if err != nil {
+		return nil, err
+	}
+	return os.NewFile(uintptr(h), path), nil
+}
+
+// List returns the names of the records in a folder that locate accepts for reading:
+// folder ".editing" lists recovery records, folder "reviews" lists review copies and
+// notes. A missing folder lists nothing. Names are only candidates: every read checks
+// the record again.
+func (s *Store) List(folder string) ([]string, error) {
+	if err := s.begin(); err != nil {
+		return nil, err
+	}
+	defer s.end()
+	if folder != ".editing" && folder != "reviews" {
+		return nil, fmt.Errorf("%w: folder %q", ErrName, folder)
+	}
+	if _, err := s.subDir(folder, false); errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	} else if err != nil {
+		return nil, err
+	}
+	s.mu.Lock()
+	root := s.caseRoot
+	s.mu.Unlock()
+	dir, err := root.Open(folder)
+	if err != nil {
+		return nil, err
+	}
+	defer dir.Close()
+	entries, err := dir.ReadDir(-1)
+	if err != nil {
+		return nil, err
+	}
+	var names []string
+	for _, entry := range entries {
+		name := entry.Name()
+		if folder == "reviews" {
+			name = "reviews/" + name
+		}
+		if recoveryName.MatchString(name) || reviewCopyName.MatchString(name) || reviewNoteName.MatchString(name) {
+			names = append(names, name)
+		}
+	}
+	sort.Strings(names)
+	return names, nil
+}
+
+// OpenSource opens a case file chosen for a review copy. rel is relative to the case
+// folder (either slash). Like CaseEditing.review_source it refuses absolute or drive
+// paths, "..", parts that start with "." or contain ":", and the feedback and reviews
+// folders. The file must be a regular file with one link, and the handle's final path
+// must be exactly the requested path, so no part may be a link or a short name. The file
+// is opened without write or delete sharing: nobody can change it while it stays open,
+// and a file that a writer holds open is refused (retry after the writer pauses).
+// It returns the normalized name (forward slashes) and the open file.
+func (s *Store) OpenSource(rel string) (string, *os.File, error) {
+	if err := s.begin(); err != nil {
+		return "", nil, err
+	}
+	defer s.end()
+	parts, err := sourceParts(rel)
+	if err != nil {
+		return "", nil, err
+	}
+	s.mu.Lock()
+	closed, casePath := s.closed, s.casePath
+	s.mu.Unlock()
+	if closed {
+		return "", nil, os.ErrClosed
+	}
+	path := casePath + `\` + strings.Join(parts, `\`)
+	h, err := s.openFileChecked(path, syscall.GENERIC_READ, syscall.FILE_SHARE_READ, syscall.OPEN_EXISTING)
+	if err != nil {
+		return "", nil, err
+	}
+	return strings.Join(parts, "/"), os.NewFile(uintptr(h), path), nil
+}
+
+// sourceParts mirrors PureWindowsPath(rel).parts with the checks of review_source.
+func sourceParts(rel string) ([]string, error) {
+	bad := fmt.Errorf("%w: review source %q", ErrName, rel)
+	if rel == "" || strings.ContainsRune(rel, 0) || strings.HasPrefix(rel, `\`) || strings.HasPrefix(rel, "/") ||
+		(len(rel) >= 2 && rel[1] == ':') {
+		return nil, bad
+	}
+	var parts []string
+	for _, part := range strings.FieldsFunc(rel, func(r rune) bool { return r == '/' || r == '\\' }) {
+		if part == "." {
+			continue
+		}
+		if part == ".." || strings.HasPrefix(part, ".") || strings.Contains(part, ":") {
+			return nil, bad
+		}
+		parts = append(parts, part)
+	}
+	if len(parts) == 0 {
+		return nil, bad
+	}
+	if first := strings.ToLower(parts[0]); first == "feedback" || first == "reviews" {
+		return nil, bad
+	}
+	return parts, nil
 }

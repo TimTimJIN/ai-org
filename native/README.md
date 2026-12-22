@@ -44,6 +44,16 @@ Windows 用のライブラリ。呼び出し側が開いた casestore.Store を 
 - Release は停止報告が必要な間の返却を拒否する。異常終了で OS のロックが解放されても編集権は残る。担当交代・人の判断を伴う復旧・監査履歴は P1-48。プロセス異常終了時に無条件で再取得しない。
 - 信頼済みのローカル案件ルートと、同じ gate を守るクライアントが前提。実データでの旧版と新版の同時運用は行わない。
 
+### 復旧・担当交代・レビュー用コピー・監査履歴（P1-48）
+
+hub/case_editing.py の recover・release（complete_turn）・review・review_note と、workspace_hub.py の roles・rotate_roles に合わせた。使用版のコマンドからはまだ呼び出さない。
+
+- Recover(claimID, agent, reason)：画面で確認した claim_id が現在の編集権と一致するときだけ、理由を `.editing\recovery-<32桁>.json`（上書きしない監査記録）に書いてから編集権を消す。古い画面の claim・別の担当の claim は拒否する。担当予定は入れ替えない。記録の名前は内容（claim_id・previous_agent・since・operator・reason）の SHA-256 の先頭16バイトで決まる。記録の後・編集権の削除前に落ちた場合は、編集権が残り、History がその記録を「未完了」と示す。同じ内容で再実行すると、既存の記録の全項目と created_at（文字列）を確かめて再利用し、記録は1件のまま。同じ名前の記録が壊れている・一致しないときは拒否し、編集権を保つ。確認理由が違う再実行は別の記録として残す。旧 Python の記録（ランダムな名前）は再利用も変更もしない。
+- ReleaseTurn(token)：Release と同じ検査の後、交互で実装担当が終えたときだけ ROLES.json を入れ替える。Python と違い、入れ替えを先に行い、ROLES.json に終えた claim（`turn_claim_id`）を残してから編集権を消す。途中で落ちても編集権が残り、同じトークンで再実行すると入れ替え済みと判断して編集権だけを返すので、番の取りこぼしも二重の入れ替えも起きない。ROLES.json が読めない・保存できないときは入れ替えずに編集権を返し、その旨を返す。
+- Review(token, paths)：編集権の保持者が gate を持つ間に、指定ファイルを `reviews\<32桁>.zip` にコピーする（REVIEW-MANIFEST.json に SHA-256）。対象は Python の review_source と同じ規則に加え、リンク数1・再解析点なし・最終パス一致を求める（ハードリンクは Python では通るが拒否する）。対象は書き込み共有なしで開いたままコピーするので、書き込み中のファイルは拒否し、コピー中の変更は起きない。
+- ReviewNote(reviewID, agent, note)：編集権は不要。マニフェストと現在の内容を比べ、変わった・読めないファイルの数を `reviews\<レビューID>-<32桁>.json` に記録する。
+- History()：復旧記録・レビュー用コピー・レビュー記録を一覧する。Python が書いた記録も同じに読む。読めない記録は Warnings に出し、変更しない。
+
 ### Windows での検証
 
 一時案件だけを使用する。CORPUS には親案件の outputs/p1-31-compat の絶対パスを指定する。files.json と corpus.jsonl は凍結した比較データでリポジトリには含めない。未指定の場合は4,437件の照合をスキップする。
