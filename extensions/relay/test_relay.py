@@ -385,6 +385,33 @@ class CliAdapterTests(unittest.TestCase):
         self.assertIn('sandbox_mode="read-only"', first)
         self.assertIn('sandbox_mode="workspace-write"', second)
 
+    def test_codex_cli_drops_parent_only_registered_core_var(self):
+        # P1-44：Codex アプリ（親）専用の目印は、中継が起動する単体の codex CLI にだけ渡さない。
+        # 無人・通常の両方、名前の大文字小文字を問わない。Claude の子と親の環境、sandbox の指定は変えない。
+        for unattended in (False, True):
+            for name in ("CODEX_WINDOWS_REGISTERED_CORE", "codex_windows_registered_core"):
+                envs, cmds = {}, {}
+
+                def runner(cmd, **kw):
+                    side = CODEX if cmd[1] == "exec" else CLAUDE
+                    envs[side], cmds[side] = kw["env"], cmd
+                    if side == CODEX:
+                        Path(cmd[cmd.index("-o") + 1]).write_text(f"ok\nRELAY: {APPROVED}", encoding="utf-8")
+                        return type("R", (), {"stdout": "", "stderr": ""})()
+                    return type("R", (), {"stdout": json.dumps({"result": f"ok\nRELAY: {READY}"}), "stderr": ""})()
+                with mock.patch.dict(relay.os.environ, {name: "1", "KEEP_ME": "1"}):
+                    for side in (CODEX, CLAUDE):
+                        CliAdapter(side, ".", ["C:/w"], runner=runner, unattended=unattended).send("x", "reviewer")
+                    self.assertEqual(relay.os.environ[name], "1")  # 親の環境はそのまま
+                label = (unattended, name)
+                self.assertFalse(any(k.upper() == "CODEX_WINDOWS_REGISTERED_CORE" for k in envs[CODEX]), label)
+                self.assertEqual(envs[CODEX]["KEEP_ME"], "1", label)
+                # Windows の os.environ は名前を大文字にそろえるので、大文字小文字を区別せずに見る。
+                self.assertEqual({k.upper(): v for k, v in envs[CLAUDE].items()}
+                                 ["CODEX_WINDOWS_REGISTERED_CORE"], "1", label)
+                self.assertIn('sandbox_mode="read-only"', cmds[CODEX], label)
+                self.assertEqual("--ignore-user-config" in cmds[CODEX], unattended, label)
+
     def test_codex_user_choices_rejects_odd_values(self):
         with TemporaryDirectory() as home:
             Path(home, "config.toml").write_text('model = "a\\" ; x"\n', encoding="utf-8")

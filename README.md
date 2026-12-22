@@ -165,7 +165,7 @@ python <使う版>/extensions/relay/relay.py probe --side claude   （表示中�
 - コードの隠れた窓の表示し直しは入力フォーカスを移さないが、1秒間ほかの窓を覆う。チャットの返答が読めない場合は、15秒以上の間隔で利用者の操作が2秒以上ないときだけ窓を短く前面にして読み、すぐ元の窓に戻す。操作中はこの更新を見送る。会話の切り替え・ChatGPT アプリのモードの切り替え（後ろの窓ではメニューが開かない）・送信は、アプリが窓を前面に出すので、利用者が触っていないときに限って行い、終わったら利用者の窓に戻す（キーは送らず、前面の窓の入力に一時的に相乗りして戻す）。その数秒の間に打った文字は、相手のアプリに入ることがある（中継は入力時刻と全文の変化を検知すると送信せず止まるが、利用者が Enter を押せばアプリ自身が送信する可能性は残る）。中継先のアプリそのものは、中継の間は操作しない。
 - 途中で止まると、実装担当が取った編集権は残る。続けるなら同じ担当で中継を始め直す（AI が start し直す）。やめるなら、その AI に finish を頼むか、基盤の recover で戻す（利用者の確認のうえ）。
 - 利用枠の上限に達すると返答が止まり、待ちの上限で中継も止まる。
-- `--unattended`（`cli` だけ。自動運転が付ける無人モード）：Claude には MCP（コネクター・プラグイン）を読ませず（`--strict-mcp-config`）、WebFetch・WebSearch を外す。Codex は利用者の `config.toml` と実行規則（rules）を読まない（`--ignore-user-config`・`--ignore-rules`。プラグイン・MCP・danger-full-access を使わない。モデル・推論の強さ・Windows の sandbox の種類だけ引き継ぐ）で、sandbox は workspace-write／read-only・ネットワークなし。環境変数から GitHub などのトークン（`*_TOKEN`・`*_KEY`・`*_SECRET` など。`AI_ORG_*` と Claude のプランのログインは残す）を外し、git の資格情報ヘルパー・SSH・端末での入力を止める。事故防止（外から来た文章の指示に乗せられて外へ送る事故）であって、故意の回り道（環境変数を戻す・`--no-verify`・ディスクや資格情報マネージャーに保存された gh・git の資格情報）は防げない。Claude は利用者の設定（許可・フック、MCP 以外のプラグイン）をそのまま読む。`--unattended` を付けない中継は今までどおり。
+- `--unattended`（`cli` だけ。自動運転が付ける無人モード）：Claude には MCP（コネクター・プラグイン）を読ませず（`--strict-mcp-config`）、WebFetch・WebSearch を外す。Codex は利用者の `config.toml` と実行規則（rules）を読まない（`--ignore-user-config`・`--ignore-rules`。プラグイン・MCP・danger-full-access を使わない。モデル・推論の強さ・Windows の sandbox の種類だけ引き継ぐ）で、sandbox は workspace-write／read-only・ネットワークなし。環境変数から GitHub などのトークン（`*_TOKEN`・`*_KEY`・`*_SECRET` など。`AI_ORG_*` と Claude のプランのログインは残す）を外し、git の資格情報ヘルパー・SSH・端末での入力を止める。（無人・通常とも）Codex アプリ（親）専用の `CODEX_WINDOWS_REGISTERED_CORE` は単体の codex CLI に渡さない（渡すとコマンド実行だけが「registered Core launch requires an installed app」で失敗する）。事故防止（外から来た文章の指示に乗せられて外へ送る事故）であって、故意の回り道（環境変数を戻す・`--no-verify`・ディスクや資格情報マネージャーに保存された gh・git の資格情報）は防げない。Claude は利用者の設定（許可・フック、MCP 以外のプラグイン）をそのまま読む。`--unattended` を付けない中継は今までどおり。
 - `--result-file <パス>`：開始直後に `started`、終わりに終わり方（`done`／`stopped`、種類 `time_limit`・`user_stop`・`usage_limit`・`auth`・`blocked`・`error`、理由、実行ID）を JSON で書く。`time_limit`・`user_stop` は止めた理由の種類（例外の型）で決め、AI や CLI の出力の文言では決めない。
 
 ## 自動運転の拡張（extensions/autopilot）
@@ -186,7 +186,7 @@ python <使う版>/extensions/relay/relay.py probe --side claude   （表示中�
   1. 端末で `claude.exe setup-token` を実行し、ブラウザーで同意する（初回だけ、利用者の操作）。表示された `sk-ant-oat…` をコピーする。
   2. `python <使う版>/extensions/autopilot/autopilot.py claude-token set` を実行し、貼り付けて Enter（画面には出ない）。
   - 保存先は `~\.ai-org\secrets\claude-oauth.json`（フォルダーは本人と SYSTEM だけ。データフォルダーには置かない）。自動運転は中継を動かすときだけ、環境変数 `CLAUDE_CODE_OAUTH_TOKEN` で Claude に渡す（記録・状態表示・コマンドの引数には出さない）。
-  - `claude-token status` で保存日と残り日数（30日を切ると警告）、`doctor` でも確かめる。`doctor --live` は保存したトークンで実際に短く呼ぶ。`claude-token clear` で消す。実行の中（`AI_ORG_AUTOPILOT_RUN`）からは保存・削除できない。
+  - `claude-token status` で保存日と残り日数（30日を切ると警告）、`doctor` でも確かめる。`doctor --live` は保存したトークンで実際に短く呼び、応答に加えて、読み取り専用の役割で一時フォルダーのランダムな値を読めるか（道具の実行）も確かめる。`claude-token clear` で消す。実行の中（`AI_ORG_AUTOPILOT_RUN`）からは保存・削除できない。
   - 限界：中継の間は AI の環境変数にトークンが入るので、AI がコマンドで読み出すことはできる（無人モードは事故防止まで）。漏れたと思ったら claude.ai でトークンを取り消し、作り直す。
 - 実行中はスリープを止める（`SetThreadExecutionState`）。タスクは「利用者がログオン中だけ」（画面のロックは可）・電源接続時だけ・同時実行しない（`schtasks` の既定）。
 

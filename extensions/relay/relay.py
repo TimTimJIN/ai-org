@@ -157,6 +157,8 @@ def plan_only_env():
 SECRET_SUFFIXES = ("_TOKEN", "_KEY", "_SECRET", "_PASSWORD", "_CREDENTIALS")
 # Claude Code の定額プランのログイン（claude setup-token）は残す。
 KEEP_VARS = {"CLAUDE_CODE_OAUTH_TOKEN"}
+# デスクトップの Codex アプリが自分の子にだけ付ける目印。中継が起動する codex CLI には渡さない。
+CODEX_PARENT_ONLY_VARS = {"CODEX_WINDOWS_REGISTERED_CORE"}
 
 
 def unattended_env():
@@ -220,6 +222,10 @@ class CliAdapter:
         env = unattended_env() if self.unattended else plan_only_env()
         if self.side != CLAUDE:  # Claude の長期トークンは Claude にだけ渡す
             env.pop("CLAUDE_CODE_OAUTH_TOKEN", None)
+            # 親（Codex アプリ）専用の目印を単体の codex CLI に渡すと、コマンド実行だけが
+            # 「registered Core launch requires an installed app」で失敗する（P1-44）。
+            for key in [key for key in env if key.upper() in CODEX_PARENT_ONLY_VARS]:
+                del env[key]
         return env
 
     def check(self):

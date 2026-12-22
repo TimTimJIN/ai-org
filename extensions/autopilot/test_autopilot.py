@@ -459,8 +459,33 @@ class AutopilotTests(unittest.TestCase):
                 if before is None:
                     os.environ.pop("CLAUDE_CODE_OAUTH_TOKEN", None)
                 autopilot.live_check(lambda *a: None, Relay, self.TOKEN)
-                self.assertEqual(seen, [self.TOKEN, self.TOKEN])
+                self.assertEqual(seen, [self.TOKEN] * 4)  # 応答と読み取りを Claude・Codex で各1回
                 self.assertEqual(os.environ.get("CLAUDE_CODE_OAUTH_TOKEN"), before)
+
+    def test_live_check_reads_random_value_in_temp_folder(self):
+        # P1-44：応答は通るが道具（読み取り）だけ失敗する壊れ方を、読み取り専用の役割で見分ける。
+        class Relay:
+            CLAUDE, CODEX = "claude", "codex"
+            RelayStopped = RuntimeError
+
+            class CliAdapter:
+                def __init__(self, side, project, writable, **k):
+                    self.side, self.project = side, project
+                    kwargs.append(k)
+
+                def send(self, prompt, role):
+                    roles.append(role)
+                    if "probe.txt" not in prompt:
+                        return "OK"
+                    if self.side == "codex":
+                        raise RuntimeError("registered Core launch requires an installed app")
+                    return Path(self.project, "probe.txt").read_text(encoding="ascii")
+        checks, roles, kwargs = [], [], []
+        autopilot.live_check(lambda name, ok, detail="": checks.append((name, ok)), Relay)
+        self.assertEqual(checks, [("claude の応答（無人モード）", True), ("claude の読み取り（無人モード）", True),
+                                  ("codex の応答（無人モード）", True), ("codex の読み取り（無人モード）", False)])
+        self.assertEqual(set(roles), {"reviewer"})
+        self.assertTrue(all(k.get("unattended") for k in kwargs))
 
 
 class ProcessTests(unittest.TestCase):

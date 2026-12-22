@@ -792,6 +792,10 @@ def live_check(add, relay, saved_token=None):
     try:
         with tempfile.TemporaryDirectory() as folder:
             subprocess.run(["git", "-C", folder, "init", "-q"], capture_output=True)
+            # ログインだけでなく、読み取り専用の役割で道具（コマンド実行・ファイル読み取り）が動くかも確かめる。
+            # 応答だけ通り、道具の実行だけが失敗する壊れ方がある（P1-44）。値は毎回ランダムにする。
+            secret = secrets.token_hex(8)
+            Path(folder, "probe.txt").write_text(secret, encoding="ascii")
             for side in (relay.CLAUDE, relay.CODEX):
                 adapter = relay.CliAdapter(side, folder, [folder], timeout=300, unattended=True)
                 try:
@@ -801,6 +805,14 @@ def live_check(add, relay, saved_token=None):
                     hint = ("（claude setup-token で作り直し、claude-token set で保存）"
                             if relay.classify(error) == "auth" and side == relay.CLAUDE else "")
                     add(f"{side} の応答（無人モード）", False, str(error)[:300] + hint)
+                    continue
+                try:
+                    reply = adapter.send("Tool check. Read the file probe.txt in the current folder (read only, change "
+                                         "nothing) and reply with only its contents.", "reviewer")
+                    add(f"{side} の読み取り（無人モード）", secret in reply,
+                        "" if secret in reply else "一時フォルダーのファイルを読めませんでした：" + reply.strip()[:120])
+                except (relay.RelayStopped, OSError, subprocess.SubprocessError) as error:
+                    add(f"{side} の読み取り（無人モード）", False, str(error)[:300])
     finally:
         if saved_token:
             if previous is None:
