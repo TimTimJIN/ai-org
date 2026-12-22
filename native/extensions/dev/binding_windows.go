@@ -17,6 +17,15 @@ import (
 
 const configName = ".ai-org.json"
 
+// MatchesCase is read-only. An unregistered project cannot be selected for unattended work.
+func MatchesCase(dir, id, data string) bool {
+	if !filepath.IsAbs(dir) {
+		return false
+	}
+	p, e := binding(dir)
+	return e == nil && p.Case == id && (p.Data == "" || strings.EqualFold(filepath.Clean(p.Data), filepath.Clean(data)))
+}
+
 var casePattern = regexp.MustCompile(`^case-[a-f0-9]{32}$`)
 
 type project struct {

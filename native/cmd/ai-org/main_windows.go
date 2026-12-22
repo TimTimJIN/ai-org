@@ -81,7 +81,12 @@ func run(args []string, out io.Writer) error {
 	}
 	cmd := args[0]
 	switch cmd {
+	case "autopilot":
+		return autopilotCommand(args[1:], out)
 	case "relay":
+		if len(args) > 1 && args[1] == "research" {
+			return researchCommand(args[2:], out)
+		}
 		return relay.Command(args[1:], os.Stdin, out)
 	case "dev":
 		return (dev.Runtime{ReadToken: readToken, Finish: finish}).Run(args[1:], os.Stdin, out)

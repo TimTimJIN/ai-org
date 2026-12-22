@@ -2,6 +2,7 @@ package dev
 
 import (
 	"bytes"
+	"context"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -41,6 +42,11 @@ func TestJobChild(t *testing.T) {
 	}
 }
 func TestJobTimeout(t *testing.T) {
+	for _, probe := range []bool{false, true} {
+		t.Run(map[bool]string{true: "doctor", false: "check"}[probe], func(t *testing.T) { jobTimeout(t, probe) })
+	}
+}
+func jobTimeout(t *testing.T, probe bool) {
 	dir := t.TempDir()
 	t.Setenv("EXAMPLE_API_KEY", "test")
 	t.Setenv("AI_ORG_TOKEN_FILE", "test")
@@ -48,7 +54,13 @@ func TestJobTimeout(t *testing.T) {
 		t.Fatal(e)
 	}
 	var out bytes.Buffer
-	e := runCheck(dir, []string{os.Args[0], "-test.run=^TestJobChild$"}, &out, 1200*time.Millisecond)
+	args := []string{os.Args[0], "-test.run=^TestJobChild$"}
+	var e error
+	if probe {
+		e = RunProbe(context.Background(), dir, args, []string{"SYSTEMROOT=" + os.Getenv("SYSTEMROOT"), "TEMP=" + dir, "TMP=" + dir}, &out, 1600*time.Millisecond)
+	} else {
+		e = runCheck(dir, args, &out, 1600*time.Millisecond)
+	}
 	if e == nil {
 		t.Fatal("orphan not detected")
 	}

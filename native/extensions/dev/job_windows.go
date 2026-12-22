@@ -1,6 +1,7 @@
 package dev
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -95,10 +96,27 @@ func ordinaryUser() error {
 // Success requires both the root exit code and an empty job. A timeout or
 // unexpected surviving child retains the claim even if termination succeeds.
 func runCheck(dir string, argv []string, out io.Writer, timeout time.Duration) error {
+	return runJob(context.Background(), dir, argv, out, timeout, checkEnvironment(), false)
+}
+
+// RunProbe runs a fixed diagnostic command under the same Windows process-tree
+// boundary as project validation, keeping diagnostics separate from JSON output.
+func RunProbe(ctx context.Context, dir string, argv, environment []string, out io.Writer, timeout time.Duration) error {
+	if len(argv) == 0 || !filepath.IsAbs(argv[0]) || len(environment) == 0 {
+		return errors.New("invalid diagnostic")
+	}
+	sort.Strings(environment)
+	var env []uint16
+	for _, v := range environment {
+		env = append(env, utf16.Encode([]rune(v))...)
+		env = append(env, 0)
+	}
+	return runJob(ctx, dir, argv, out, timeout, append(env, 0), true)
+}
+func runJob(ctx context.Context, dir string, argv []string, out io.Writer, timeout time.Duration, env []uint16, probe bool) error {
 	if e := ordinaryUser(); e != nil {
 		return e
 	}
-	env := checkEnvironment()
 	program := argv[0]
 	if strings.ContainsAny(program, "/\\") && !filepath.IsAbs(program) {
 		program = filepath.Join(dir, program)
@@ -149,7 +167,15 @@ func runCheck(dir string, argv []string, out io.Writer, timeout time.Duration) e
 	if e != nil {
 		return e
 	}
-	var dup syscall.Handle
+	var dup, discard syscall.Handle
+	var nul *os.File
+	if probe {
+		nul, e = os.OpenFile(os.DevNull, os.O_RDWR, 0)
+		if e != nil {
+			return e
+		}
+		defer nul.Close()
+	}
 	var pi syscall.ProcessInformation
 	var si syscall.StartupInfo
 	si.Cb = uint32(unsafe.Sizeof(si))
@@ -159,7 +185,19 @@ func runCheck(dir string, argv []string, out io.Writer, timeout time.Duration) e
 	if e == nil {
 		si.StdOutput = dup
 		si.StdErr = dup
-		e = syscall.CreateProcess(app, line, nil, nil, true, 4|syscall.CREATE_UNICODE_ENVIRONMENT, &env[0], cwd, &si, &pi) // CREATE_SUSPENDED
+		flags := uint32(4 | syscall.CREATE_UNICODE_ENVIRONMENT)
+		if probe {
+			flags |= 0x08000000 // CREATE_NO_WINDOW
+			e = syscall.DuplicateHandle(current, syscall.Handle(nul.Fd()), current, &discard, 0, true, syscall.DUPLICATE_SAME_ACCESS)
+			si.StdErr = discard
+			si.StdInput = discard
+		}
+		if e == nil {
+			e = syscall.CreateProcess(app, line, nil, nil, true, flags, &env[0], cwd, &si, &pi)
+		}
+		if discard != 0 {
+			syscall.CloseHandle(discard)
+		}
 		syscall.CloseHandle(dup)
 	}
 	syscall.ForkLock.Unlock()
@@ -180,7 +218,17 @@ func runCheck(dir string, argv []string, out io.Writer, timeout time.Duration) e
 	copied := make(chan error, 1)
 	go func() { _, err := io.Copy(out, reader); copied <- err }()
 	end := time.Now().Add(timeout)
-	result, e := syscall.WaitForSingleObject(pi.Process, uint32(timeout.Milliseconds()))
+	var result uint32
+	for {
+		if e = ctx.Err(); e != nil {
+			break
+		}
+		left := time.Until(end)
+		result, e = syscall.WaitForSingleObject(pi.Process, uint32(max(0, min(left.Milliseconds(), 200))))
+		if e != nil || result != syscall.WAIT_TIMEOUT || left <= 0 {
+			break
+		}
+	}
 	if e == nil && result != syscall.WAIT_OBJECT_0 {
 		e = errors.New("検証時間を超過しました。")
 	}

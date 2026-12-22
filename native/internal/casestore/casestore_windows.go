@@ -82,6 +82,7 @@ type Store struct {
 	caseDir           syscall.Handle // pinned: no delete sharing, so it cannot be renamed
 	editing           syscall.Handle // pinned .editing, or 0 until it exists
 	feedback, applied syscall.Handle
+	relay, outputs    syscall.Handle
 	reviews           syscall.Handle // pinned reviews, or 0 until it exists
 	caseRoot          *os.Root
 	closed            bool
@@ -164,7 +165,7 @@ func (s *Store) Close() error {
 		return ErrBusy
 	}
 	s.closed = true
-	for _, h := range []*syscall.Handle{&s.editing, &s.reviews, &s.applied, &s.feedback, &s.caseDir} {
+	for _, h := range []*syscall.Handle{&s.editing, &s.reviews, &s.applied, &s.feedback, &s.relay, &s.outputs, &s.caseDir} {
 		if *h != 0 {
 			syscall.CloseHandle(*h)
 			*h = 0
@@ -347,6 +348,10 @@ func (s *Store) subDir(name string, create bool) (string, error) {
 		pin = &s.editing
 	case "reviews":
 		pin = &s.reviews
+	case "outputs":
+		pin = &s.outputs
+	case "relay":
+		pin = &s.relay
 	case "feedback":
 		pin = &s.feedback
 	case `feedback\applied`:
@@ -382,6 +387,10 @@ func (s *Store) dirHandle(name string) syscall.Handle {
 		return s.editing
 	case "reviews":
 		return s.reviews
+	case "outputs":
+		return s.outputs
+	case "relay":
+		return s.relay
 	case "feedback":
 		return s.feedback
 	case `feedback\applied`:

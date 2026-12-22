@@ -1,0 +1,255 @@
+// Package autopilot predicts a tick without activating the scheduler or changing case data.
+package autopilot
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"io"
+	"os"
+	"regexp"
+	"sort"
+	"time"
+	"unicode/utf8"
+)
+
+type window struct{ Start, End, Mode string }
+type limits struct {
+	Windows []window
+	Runs    int `json:"max_runs_per_day"`
+	Minutes int `json:"max_minutes_per_day"`
+	PerCase int `json:"max_runs_per_case_per_day"`
+	Run     int `json:"run_minutes"`
+	Turn    int `json:"turn_minutes"`
+	Reviews int `json:"max_reviews"`
+}
+type entry struct {
+	Case, Project, Mode string
+	Enabled             bool
+	Task                *string
+	Rounds              int
+}
+type record struct {
+	Event, Case, Day string
+	Run              string `json:"run_id"`
+	Minutes          *int
+}
+type Decision struct {
+	Action  string   `json:"action"`
+	Why     string   `json:"why,omitempty"`
+	Case    string   `json:"case,omitempty"`
+	Mode    string   `json:"mode,omitempty"`
+	Minutes int      `json:"minutes,omitempty"`
+	Skipped []string `json:"skipped,omitempty"`
+}
+
+var invalid = errors.New("autopilot: invalid schedule, limits or history")
+var caseID = regexp.MustCompile("^case-[0-9a-f]{32}$")
+
+func validMode(s string) bool { return s == "unattended" || s == "watch" }
+func decode(b []byte, x any) error {
+	dec := json.NewDecoder(bytes.NewReader(b))
+	dec.DisallowUnknownFields()
+	if !utf8.Valid(b) || dec.Decode(x) != nil || dec.Decode(new(any)) != io.EOF {
+		return invalid
+	}
+	return nil
+}
+func parseLimits(b []byte) (limits, error) {
+	l := limits{[]window{{"23:00", "07:00", "unattended"}}, 6, 360, 3, 60, 30, 3}
+	if len(b) > 0 {
+		var obj map[string]json.RawMessage
+		if json.Unmarshal(b, &obj) != nil || obj == nil {
+			return l, invalid
+		}
+		for _, raw := range obj {
+			if string(raw) == "null" {
+				return l, invalid
+			}
+		}
+		// Unmarshal must not reuse a default window for a partially specified item.
+		if _, ok := obj["windows"]; ok {
+			l.Windows = nil
+		}
+		if decode(b, &l) != nil {
+			return l, invalid
+		}
+	}
+	if l.Windows == nil || len(l.Windows) > 12 || l.Runs < 0 || l.Runs > 48 || l.PerCase < 0 || l.PerCase > 48 || l.Minutes < 0 || l.Minutes > 1440 || l.Run < 5 || l.Run > 240 || l.Turn < 5 || l.Turn > 120 || l.Reviews < 1 || l.Reviews > 10 {
+		return l, invalid
+	}
+	for _, w := range l.Windows {
+		if !validMode(w.Mode) || w.Start == w.End {
+			return l, invalid
+		}
+		for _, v := range []string{w.Start, w.End} {
+			if _, err := time.Parse("15:04", v); err != nil || len(v) != 5 {
+				return l, invalid
+			}
+		}
+	}
+	return l, nil
+}
+func (l limits) mode(at time.Time) string {
+	v := at.Format("15:04")
+	for _, w := range l.Windows {
+		if w.Start < w.End && w.Start <= v && v < w.End || w.Start > w.End && (v >= w.Start || v < w.End) {
+			return w.Mode
+		}
+	}
+	return ""
+}
+
+func schedule(b []byte) ([]entry, error) {
+	var data struct{ Entries []json.RawMessage }
+	if decode(b, &data) != nil || data.Entries == nil {
+		return nil, invalid
+	}
+	var all []entry
+	seen := map[string]bool{}
+	for _, row := range data.Entries {
+		e := entry{Enabled: true, Mode: "auto", Rounds: 1}
+		var obj map[string]json.RawMessage
+		if json.Unmarshal(row, &obj) != nil {
+			return nil, invalid
+		}
+		for k, v := range obj {
+			if k != "task" && string(v) == "null" {
+				return nil, invalid
+			}
+		}
+		if decode(row, &e) != nil || !caseID.MatchString(e.Case) || seen[e.Case] || e.Project == "" || e.Rounds < 1 || e.Rounds > 5 || e.Mode != "auto" && !validMode(e.Mode) || e.Task != nil && (*e.Task == "" || utf8.RuneCountInString(*e.Task) > 4000) {
+			return nil, invalid
+		}
+		all = append(all, e)
+		seen[e.Case] = true
+	}
+	return all, nil
+}
+
+func usage(b []byte, day string, l limits) (runs, minutes int, per map[string]int, err error) {
+	per = map[string]int{}
+	starts := map[string]string{}
+	ended := map[string]bool{}
+	for _, line := range bytes.Split(b, []byte{'\n'}) {
+		if len(bytes.TrimSpace(line)) == 0 {
+			continue
+		}
+		var row record
+		if json.Unmarshal(line, &row) != nil || row.Day != day || !caseID.MatchString(row.Case) {
+			return 0, 0, nil, invalid
+		}
+		if row.Event == "release_hold" {
+			continue
+		}
+		if row.Run == "" {
+			return 0, 0, nil, invalid
+		}
+		switch row.Event {
+		case "start":
+			if starts[row.Run] != "" {
+				return 0, 0, nil, invalid
+			}
+			starts[row.Run] = row.Case
+			runs++
+			per[row.Case]++
+			minutes += l.Run
+		case "end":
+			if starts[row.Run] != row.Case || ended[row.Run] || row.Minutes == nil || *row.Minutes < 0 || *row.Minutes > 1440 {
+				return 0, 0, nil, invalid
+			}
+			ended[row.Run] = true
+			minutes += *row.Minutes - l.Run
+		default:
+			return 0, 0, nil, invalid
+		}
+	}
+	return
+}
+
+// Files are read relative to an already selected scheduler root. No secret files are opened.
+func read(root *os.Root, name string, fallback string) ([]byte, error) {
+	f, e := root.Open(name)
+	if errors.Is(e, os.ErrNotExist) {
+		return []byte(fallback), nil
+	}
+	if e != nil {
+		return nil, invalid
+	}
+	defer f.Close()
+	info, e := f.Stat()
+	if e != nil || !info.Mode().IsRegular() {
+		return nil, invalid
+	}
+	b, e := io.ReadAll(io.LimitReader(f, 8<<20+1))
+	if e != nil || len(b) > 8<<20 || len(b) == 0 && fallback != "" {
+		return nil, invalid
+	}
+	return b, nil
+}
+func present(root *os.Root, name string) bool {
+	_, e := root.Lstat(name)
+	return !errors.Is(e, os.ErrNotExist)
+}
+func Preview(root *os.Root, at time.Time, eligible func(string, string) bool) (Decision, error) {
+	d := Decision{Action: "none"}
+	if present(root, "STOP") {
+		d.Why = "stop"
+		return d, nil
+	}
+	if present(root, "LOCK") {
+		d.Why = "lock"
+		return d, nil
+	}
+	b, e := read(root, "limits.json", "{}")
+	if e != nil {
+		return d, e
+	}
+	l, e := parseLimits(b)
+	if e != nil {
+		return d, e
+	}
+	b, e = read(root, "schedule.json", `{"entries":[]}`)
+	if e != nil {
+		return d, e
+	}
+	entries, e := schedule(b)
+	if e != nil {
+		return d, e
+	}
+	mode := l.mode(at)
+	if mode == "" {
+		d.Why = "outside"
+		return d, nil
+	}
+	day := at.Format("2006-01-02")
+	b, e = read(root, "runs/"+day+".jsonl", "")
+	if e != nil {
+		return d, e
+	}
+	runs, minutes, per, e := usage(b, day, l)
+	if e != nil {
+		return d, e
+	}
+	if runs >= l.Runs || minutes >= l.Minutes {
+		d.Why = "limit"
+		return d, nil
+	}
+	sort.SliceStable(entries, func(i, j int) bool { return per[entries[i].Case] < per[entries[j].Case] })
+	for _, item := range entries {
+		if !item.Enabled || per[item.Case] >= l.PerCase || present(root, "holds/"+item.Case+".json") || !eligible(item.Case, item.Project) {
+			d.Skipped = append(d.Skipped, item.Case)
+			continue
+		}
+		if item.Mode != "auto" {
+			mode = item.Mode
+		}
+		d.Action = "would_run"
+		d.Case = item.Case
+		d.Mode = mode
+		d.Minutes = min(l.Run, l.Minutes-minutes)
+		return d, nil
+	}
+	d.Why = "no_candidate"
+	return d, nil
+}

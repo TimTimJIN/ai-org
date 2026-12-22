@@ -1,0 +1,97 @@
+package autopilot
+
+import (
+	"os"
+	"strings"
+	"testing"
+	"time"
+)
+
+const a = "case-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+const b = "case-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+
+func TestNight(t *testing.T) {
+	l, e := parseLimits([]byte("{}"))
+	if e != nil {
+		t.Fatal(e)
+	}
+	for i := 0; i < 1440; i++ {
+		at := time.Date(2026, 12, 22, i/60, i%60, 0, 0, time.Local)
+		if (l.mode(at) == "unattended") != (i < 420 || i >= 1380) {
+			t.Fatal(at)
+		}
+	}
+	for _, bad := range []string{`{"windows":[{"start":"07:00","end":"07:00","mode":"watch"}]}`, `{"windows":[{"start":"23:10"}]}`, `{"run_minutes":null}`, `{"turn_minutes":true}`, `{"max_runs_per_day":49}`, `{"max_minutes_per_day":-1}`} {
+		if _, err := parseLimits([]byte(bad)); err == nil {
+			t.Fatal(bad)
+		}
+	}
+}
+func TestPreview(t *testing.T) {
+	root, e := os.OpenRoot(t.TempDir())
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer root.Close()
+	write := func(name, data string) {
+		if err := root.WriteFile(name, []byte(data), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	at := time.Date(2026, 12, 22, 23, 0, 0, 0, time.Local)
+	preview := func() Decision {
+		d, e := Preview(root, at, func(id, path string) bool { return true })
+		if e != nil {
+			t.Fatal(e)
+		}
+		return d
+	}
+	for _, name := range []string{"runs", "holds"} {
+		if err := root.Mkdir(name, 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	config := `{"entries":[{"case":"` + a + `","project":"a","mode":"watch"},{"case":"` + b + `","project":"b"}]}`
+	write("schedule.json", config)
+	if d := preview(); d.Case != a || d.Mode != "watch" {
+		t.Fatal(d)
+	}
+	log := "runs/2026-12-22.jsonl"
+	start := `{"event":"start","day":"2026-12-22","case":"` + a + `","run_id":"1"}`
+	end := `{"event":"end","day":"2026-12-22","case":"` + a + `","run_id":"1","minutes":15}`
+	release := `{"event":"release_hold","day":"2026-12-22","case":"` + a + `"}`
+	write(log, start)
+	write("limits.json", `{"max_minutes_per_day":65}`)
+	if d := preview(); d.Case != b || d.Minutes != 5 || d.Mode != "unattended" {
+		t.Fatal(d)
+	}
+	write(log, start+"\n"+end+"\n"+release)
+	write("holds/"+b+".json", "{}")
+	if d := preview(); d.Case != a || d.Minutes != 50 {
+		t.Fatal(d)
+	}
+	write("limits.json", `{"max_runs_per_case_per_day":1}`)
+	if d := preview(); d.Why != "no_candidate" {
+		t.Fatal(d)
+	}
+	write("limits.json", `{"max_runs_per_day":1}`)
+	if d := preview(); d.Why != "limit" {
+		t.Fatal(d)
+	}
+	at = at.Add(time.Hour)
+	if d := preview(); d.Case != a || d.Minutes != 60 {
+		t.Fatal(d)
+	}
+	write("schedule.json", strings.Replace(config, b, a, 1))
+	if _, e := Preview(root, at, nil); e == nil {
+		t.Fatal("duplicate")
+	}
+	write("LOCK", "")
+	if d := preview(); d.Why != "lock" {
+		t.Fatal(d)
+	}
+	write("STOP", "")
+	if d := preview(); d.Why != "stop" {
+		t.Fatal(d)
+	}
+}

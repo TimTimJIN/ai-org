@@ -36,6 +36,8 @@ import (
 const MaxBytes = 200000
 
 var (
+	researchOutput = regexp.MustCompile("^outputs/research-[0-9a-f]{32}[.]md$")
+	researchRecord = regexp.MustCompile("^relay/[0-9a-f]{32}-(draft|review|attempt)-[1-9][0-9]?[.]md$")
 	// ErrBusy: another process holds the gate.
 	ErrBusy = errors.New("casestore: the case is being edited by another process")
 	// ErrUnsafe: a path left the case boundary, or a record is a link, a reparse point,
@@ -83,6 +85,22 @@ func locate(name string, op int) (dir, base string, err error) {
 		return false
 	}
 	switch {
+	case name == "relay/RUNNING" || name == "relay/PENDING":
+		if allowed(opRead, opCreate, opRemove) {
+			return "relay", name[6:], nil
+		}
+	case name == "relay/STOP":
+		if allowed(opRead) {
+			return "relay", "STOP", nil
+		}
+	case researchRecord.MatchString(name):
+		if allowed(opCreate, opRead) {
+			return "relay", name[6:], nil
+		}
+	case researchOutput.MatchString(name):
+		if allowed(opCreate, opRead) {
+			return "outputs", name[8:], nil
+		}
 	case name == "owner.json" || name == "work-control.json":
 		if allowed(opRead, opCreate, opReplace, opRemove) {
 			return ".editing", name, nil

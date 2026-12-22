@@ -103,3 +103,10 @@ Go 1.25 以上の Windows で native から go build -o <一時フォルダー>\
 - 通常中継の Python 開発版で `run --max-input-chars 50000` が既定。全ラウンドの送信文に適用。履歴・ツール結果・出力や API 調査は対象外。文字数から実料金は確定できない。input_limit で拒否した1通は未送信。既送信分の実行結果を確認し、依頼を分割する。
 - Go の Run は実送信未接続。呼出側は案件の中継ロックと相手先の権限を検証し、案件専用の relay ディレクトリを渡す。ReadSession は渡された候補記録のスナップショットだけを照合する。実行後の担当交代には編集権と停止状態の再検証が必要。
 - PENDING、delivery_unknown、通信失敗による STOP があれば再送しない。記録が空でも未実行と判断しない。中継停止を確認し、relay-id と相手の履歴、差分、編集権、担当交代履歴を照合する。実行済みなら結果を引き継ぐ。判定不能なら停止を維持。利用者が再開を決めた場合のみ停止中に PENDING を退避し、必要なら clear-stop を実行する。編集権の復旧は別途基盤の recover を使う。
+
+## P1-53 調査と P1-54 自動運転の開発版
+
+- `ai-org.exe relay research` は `--mode api` を明示した場合だけ外部に送る。従量課金の可能性がある。必要な引数は `--case`、`--token-file`、`--task` または `--task-file`、作成とレビュー両方の `--author-provider`、`--author-model`、`--reviewer-provider`、`--reviewer-model`。送信対象は指定した依頼、固定の調査指示、やりとりした稿と指摘。プロバイダーは anthropic か gemini で、キーはそれぞれ ANTHROPIC_API_KEY と GEMINI_API_KEY。Gemini のみ各側の --author-key-env または --reviewer-key-env で JIN_STRATEGY_GEMINI_API_KEY も指定可能。キーそのものは引数に書かない。
+- API の既定は合計8回、1回入力5万字、出力4,096トークン、HTTP 90秒、応答2 MiB。送信前の試行記録には本文を含めない。案件内 relay の稿・指摘、outputs の承認稿は本文を含む。記録は各20万バイトまで。結果不明時は PENDING と RUNNING の両方が残るため、上記手順で確認し、再開の承認後に停止状態で両方を退避する。
+- `ai-org.exe autopilot tick --dry-run` はローカル時刻と開始日で候補を予測する。実行、ロックの解消、保留解除、資格情報の読み出しは行わない。旧版に加え、未登録の案件、方針再確認待ち、PENDING も除外し、壊れた記録では停止する。候補は実行許可を意味しない。実行経路の接続時にブランチ・未コミット差分・停止状態を再検査する。
+- `ai-org.exe autopilot doctor` は同梱 CLI のバージョン確認のみ。`--live` は利用枠を消費し得る。CLI ごとに別の一時フォルダーで合成ファイルを読み取らせる。各1回、最大5分。保存済み長期トークンは読み込まず、ログイン中の CLI を使う。実案件の作業、タスク登録、保留解除は行わない。Go での夜間自動実行はまだ有効にしていない。
