@@ -1,5 +1,13 @@
 # ai-org 開発状況
 
+更新: 2026-12-22（Claude Code ai-org efcf2735、中継 todo-dc6c5230f9ef、P1-42 Go の読み取り競合）
+
+状態: P1-42 の Go 試作の読み取り競合に対策した（比較専用の試作。製品コード・使う版・設定は変更なし）。親案件 outputs/p1-43-win/trial.go を outputs/p1-42-go/trial.go にコピーし、read(name) で Windows の一時的な共有競合（エラー 5・32・33）だけを短く有界に再試行する（待ち 5ms・15ms の計2回、合計20ms。Python の読み手と同じ）。ファイルがないときはすぐ「なし」を返し、それ以外のエラーや再試行後も続く競合は従来どおり io として返す。読み取りだけを繰り返すので書き込みは再実行せず、記録を壊さない。rc.7 の環境で、既存の Go（go1.27.5、GOTOOLCHAIN=local・GOPROXY=off・一時 GOCACHE）で go vet と go build が成功した（実機試験は利用者が別途実施）。Codex のレビュー待ち（中継 todo-dc6c5230f9ef）。push・設定変更・課金なし。
+
+次の作業: 利用者の実機試験と Codex のレビュー。P1-43 は後で交代。子案件の ToDo と Notion は親 Codex が記録。
+
+## 直前の記録（追加比較）
+
 更新: 2026-12-22（Codex ai-org 追加比較）
 
 状態: 使用版は v0.3.0-rc.7。開発版でP1-42（d8db797、daec64d）とP1-43の比較を継続し、Claude CodeとGeminiが再レビュー。重大指摘なし。試験結果は親案件のoutputs/p1-42-win/WRITER.md と outputs/p1-43-win/MIXED.md。比較試作は案件内に限定。
