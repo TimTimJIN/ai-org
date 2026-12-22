@@ -1,5 +1,13 @@
 # ai-org 開発状況
 
+更新: 2026-12-22（Codex ai-org rc7配布）
+
+状態: 利用者の承認で v0.3.0-rc.7（be2749a）をGitHubへpushし、配置先で全試験成功後に切り替えた。6ファイルとgitフックの参照先を変更。控えは %LOCALAPPDATA%\ai-org\backups\before-rc7-20261222-103636。独立運用のMCP pc-releaseは変更なし。
+P1-44は使用版でも無人Claude Code・Codexの応答と実読取が全件成功。登録済みタスクの手動起動は10:37、終了値0で時間外。深夜枠・保留の模擬試験3件成功。既存2件の保留でdoctor総合は未通過。対象案件だけ深夜の定期確認で復旧後の実走を確認する。
+次の作業: Claude CodeがP1-42書き込み競合とP1-43互換性を継続。開発版で検証し、完了時にCodexとGeminiが再確認。
+
+## 前回までの記録
+
 更新: 2026-12-22（Codex ai-org P1-42-43）
 
 状態: 開発版の実装と試験を完了。Claude CodeとGeminiの再レビューで重大指摘なし。P1-44はdfb91ae、P1-42はb1a86cf。比較専用の試作と生の測定結果は親案件のoutputs/p1-42-win、outputs/p1-43-winに保存。
