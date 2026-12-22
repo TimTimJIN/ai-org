@@ -1,10 +1,10 @@
 # ai-org 開発状況
 
-更新: 2026-12-22（Claude Code ai-org efcf2735、中継 todo-040c3ca21d73、P1-44 開発版の再発防止）
+更新: 2026-12-22（Claude Code ai-org efcf2735、中継 todo-a1dcaeec17b3、P1-44 レビュー結果の反映）
 
-状態: P1-44（case-f15dd5c05f6449c1a062b0b85881c4b9）の再発防止を開発版に入れた（使う版・設定・アプリ本体・保留制御・権限は変更なし）。デスクトップの Codex アプリ（親）から中継を動かすと、親専用の目印 CODEX_WINDOWS_REGISTERED_CORE=1 が中継の起動する単体の codex CLI に渡り、応答は通るがコマンド実行だけ「registered Core launch requires an installed app」で失敗していた。extensions/relay/relay.py の CliAdapter.env() で、Codex の子にだけこの変数を渡さない（名前の大文字小文字を問わない。無人・通常とも。Claude の子と親の環境、sandbox の指定は不変）。回帰試験を test_relay.py に追加。autopilot の doctor --live に、読み取り専用の役割で一時フォルダーのランダムな値を読めるかの診断（各 AI 1回の追加呼び出し）を足し、試験を追加。README に説明。Codex のレビュー待ち（中継 todo-040c3ca21d73）。push・設定変更・課金なし。
+状態: P1-44（case-f15dd5c05f6449c1a062b0b85881c4b9）の再発防止を開発版に入れた（使う版・設定・アプリ本体・保留制御・権限は変更なし）。デスクトップの Codex アプリ（親）から中継を動かすと、親専用の目印 CODEX_WINDOWS_REGISTERED_CORE=1 が中継の起動する単体の codex CLI に渡り、応答は通るがコマンド実行だけ「registered Core launch requires an installed app」で失敗していた。extensions/relay/relay.py の CliAdapter.env() で、Codex の子にだけこの変数を渡さない（名前の大文字小文字を問わない。無人・通常とも。Claude の子と親の環境、sandbox の指定は不変）。回帰試験を test_relay.py に追加。autopilot の doctor --live に、読み取り専用の役割で一時フォルダーのランダムな値を読めるかの診断（各 AI 1回の追加呼び出し）を足し、試験を追加。README に説明。レビュー結果：dfb91ae は Codex・Gemini とも重大指摘なし。Codex の実測で、開発版の doctor --live は応答と実際の読み取りの4項目が成功（終了コード1は既存の保留によるものだけ）。子案件 P1-44 の STATUS に実装・試験結果・使う版への反映待ち・Notion（親 Codex が記録）を追記し、子案件は番を Codex に交代した。push・設定変更・課金なし。番を Codex に交代する。
 
-次の作業: Codex のレビュー。使う版への反映（新しいタグ）は利用者の確認後。子案件の ToDo と Notion は親 Codex が担当。続いて P1-42。
+次の作業: Codex の番。使う版への反映（新しいタグの作成と切り替え）は利用者の確認後で、反映後に使う版の doctor --live で読み取り診断を確かめる。子案件の ToDo と Notion は親 Codex が担当。続いて P1-42。
 
 ## 直前の記録（P1-41 夜間の独立確認）
 
