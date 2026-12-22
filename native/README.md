@@ -87,3 +87,12 @@ Go 単独で確認するときは go test -c で各パッケージの検証用 e
 2. 編集権がなくファイルだけが残る場合、Codex は保存先を省いて新規取得する。Claude Code は新しい会話の scratchpad を使う。別案件で有効な可能性があるため、固定パスを上書きしない。
 3. 孤立ファイルの整理は全作業を止め、対象の会話と案件を特定し、該当する全案件で有効な編集権がないことを確認できたものだけを対象にする。時刻や単一案件の照合不一致だけで削除しない。出所不明なら保留する。
 4. 編集権だけが残った場合は停止と承認を確認し、対応する claim_id に対する recover を使う。新しいパスで取得し直し、status で有効性を確かめる。
+
+### 案件管理と開発拡張の先行検証（P1-50〜52）
+
+Go 1.25 以上の Windows で native から go build -o <一時フォルダー>\ai-org.exe ./cmd/ai-org を実行する。検証時は AI_ORG_DATA、AI_ORG_CONFIG、AI_ORG_TOKEN_DIR を一時環境に限定し、空の cases を用意する。個人用の信頼できるローカル NTFS と信頼済みの作業ツリーを前提とする。試験データ以外ではまだ使わない。
+
+- queue-draft --file、confirm-draft --draft --agent、draft-status --draft、create --file、search --query、details --case、comment --case --message、acknowledge --case --comment --agent --note、handoff --case を実装。confirm-draft は案件を一時ディレクトリに作り終えてから置換なしで公開する。強制終了で残った .draft-* と .<乱数>.tmp は案件や下書きの一覧に含めない。整理は全作成元を停止し、同じIDの確定記録と作成履歴を照合した後に行う。未確認のものは残す。
+- snapshot、review-note、work-state、confirm-direction、history、recover は既存の排他処理を利用する。report は自由記述の状態欄を既定で除外する。--include-status は機密情報がないと確認した場合だけ使う。検証用の旧 verify_work と全起動経路の互換は未完了。
+- dev register、dev git-guard commit/push、dev claude-guard、dev finish は先行実装。検証設定が空なら Go 版 finish は返却しない。通常権限かつ登録済みの信頼できるリポジトリだけを対象とし、子の環境変数を限定する。Windows Job で検証を起動し、子孫の終了も確認する。失敗・時間切れ・設定や HEAD の変更・未コミットがあれば権限を保持する。既存ローカルフックとの連鎖、既存の全設定・特殊パス・起動引数の互換、導入手順は切替前の確認対象。
+- 旧版比較は AI_ORG_TEST_LEGACY_HUB を信頼する使用版の hub に指定して go test -count=1 -run 'LegacyCatalog|LegacyRoundTrip|LegacyAuditInterop|WithLockExcludesPython' ./... を実行する。Go 単独試験ではこの変数を外す。一時 Git の試験には PATH 上の Git が必要。

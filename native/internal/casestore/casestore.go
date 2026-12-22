@@ -59,6 +59,7 @@ const (
 )
 
 var (
+	feedbackName   = regexp.MustCompile(`^feedback/(applied/)?[0-9a-f]{32}\.json$`)
 	recoveryName   = regexp.MustCompile(`\Arecovery-[0-9a-f]{32}\.json\z`)
 	reviewCopyName = regexp.MustCompile(`\Areviews/[0-9a-f]{32}\.zip\z`)
 	reviewNoteName = regexp.MustCompile(`\Areviews/[0-9a-f]{32}-[0-9a-f]{32}\.json\z`)
@@ -85,6 +86,13 @@ func locate(name string, op int) (dir, base string, err error) {
 	case name == "owner.json" || name == "work-control.json":
 		if allowed(opRead, opCreate, opReplace, opRemove) {
 			return ".editing", name, nil
+		}
+	case feedbackName.MatchString(name):
+		if allowed(opRead, opCreate) {
+			if len(name) == len("feedback/")+37 {
+				return "feedback", name[len("feedback/"):], nil
+			}
+			return `feedback\applied`, name[len("feedback/applied/"):], nil
 		}
 	case recoveryName.MatchString(name):
 		if allowed(opRead, opCreate) {

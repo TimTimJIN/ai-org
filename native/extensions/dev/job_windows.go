@@ -1,0 +1,212 @@
+package dev
+
+import (
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"sort"
+	"strings"
+	"syscall"
+	"time"
+	"unicode/utf16"
+	"unsafe"
+)
+
+var (
+	kernel       = syscall.NewLazyDLL("kernel32.dll")
+	createJob    = kernel.NewProc("CreateJobObjectW")
+	setJob       = kernel.NewProc("SetInformationJobObject")
+	assignJob    = kernel.NewProc("AssignProcessToJobObject")
+	queryJob     = kernel.NewProc("QueryInformationJobObject")
+	killJob      = kernel.NewProc("TerminateJobObject")
+	resumeThread = kernel.NewProc("ResumeThread")
+)
+
+type basicLimits struct {
+	processTime, jobTime int64
+	flags                uint32
+	minimum, maximum     uintptr
+	count                uint32
+	affinity             uintptr
+	priority, scheduling uint32
+}
+type extendedLimits struct {
+	basic  basicLimits
+	io     [6]uint64
+	memory [4]uintptr
+}
+type accounting struct {
+	times                             [4]int64
+	faults, total, active, terminated uint32
+}
+
+func waitEmpty(job uintptr, until time.Time) error {
+	for {
+		var info accounting
+		ok, _, e := queryJob.Call(job, 1, uintptr(unsafe.Pointer(&info)), unsafe.Sizeof(info), 0)
+		if ok == 0 {
+			return e
+		}
+		if info.active == 0 {
+			return nil
+		}
+		if time.Now().After(until) {
+			return errors.New("検証の子プロセスが終了しません。")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+// Do not propagate parent session tokens, API keys or Git overrides.
+// This is a trusted checkout, not a sandbox for untrusted source code.
+func checkEnvironment() []uint16 {
+	names := []string{"APPDATA", "COMSPEC", "GOARCH", "GOCACHE", "GOMODCACHE", "GOOS", "GOPATH", "GOPROXY", "GOROOT", "GOTOOLCHAIN", "HOMEDRIVE", "HOMEPATH", "JAVA_HOME", "LOCALAPPDATA", "NUMBER_OF_PROCESSORS", "OS", "PATH", "PATHEXT", "PROCESSOR_ARCHITECTURE", "PROGRAMDATA", "PROGRAMFILES", "PROGRAMFILES(X86)", "SYSTEMDRIVE", "SYSTEMROOT", "TEMP", "TMP", "USERDOMAIN", "USERNAME", "USERPROFILE", "WINDIR"}
+	sort.Strings(names)
+	var env []uint16
+	for _, name := range names {
+		if v, ok := os.LookupEnv(name); ok {
+			env = append(env, utf16.Encode([]rune(name+"="+v))...)
+			env = append(env, 0)
+		}
+	}
+	return append(env, 0, 0)
+}
+
+func ordinaryUser() error {
+	t, e := syscall.OpenCurrentProcessToken()
+	if e != nil {
+		return e
+	}
+	defer t.Close()
+	var elevated, size uint32
+	if e = syscall.GetTokenInformation(t, syscall.TokenElevation, (*byte)(unsafe.Pointer(&elevated)), 4, &size); e != nil {
+		return e
+	}
+	if elevated != 0 || size != 4 {
+		return errors.New("検証は通常権限で実行してください。")
+	}
+	return nil
+}
+
+// runCheck starts suspended so no descendant can escape before assignment.
+// Success requires both the root exit code and an empty job. A timeout or
+// unexpected surviving child retains the claim even if termination succeeds.
+func runCheck(dir string, argv []string, out io.Writer, timeout time.Duration) error {
+	if e := ordinaryUser(); e != nil {
+		return e
+	}
+	env := checkEnvironment()
+	program := argv[0]
+	if strings.ContainsAny(program, "/\\") && !filepath.IsAbs(program) {
+		program = filepath.Join(dir, program)
+	}
+	path, e := exec.LookPath(program)
+	if e != nil {
+		return e
+	}
+	args := append([]string{path}, argv[1:]...)
+	if strings.EqualFold(filepath.Base(path), "npm.cmd") {
+		dir := filepath.Dir(path)
+		path = filepath.Join(dir, "node.exe")
+		args = append([]string{path, filepath.Join(dir, "node_modules", "npm", "bin", "npm-cli.js")}, argv[1:]...)
+	}
+	for i := range args {
+		args[i] = syscall.EscapeArg(args[i])
+	}
+	app, e := syscall.UTF16PtrFromString(path)
+	if e != nil {
+		return e
+	}
+	line, e := syscall.UTF16PtrFromString(strings.Join(args, " "))
+	if e != nil {
+		return e
+	}
+	cwd, e := syscall.UTF16PtrFromString(dir)
+	if e != nil {
+		return e
+	}
+	job, _, err := createJob.Call(0, 0)
+	if job == 0 {
+		return err
+	}
+	defer syscall.CloseHandle(syscall.Handle(job))
+	var limits extendedLimits
+	limits.basic.flags = 0x2000 // KILL_ON_JOB_CLOSE
+	if ok, _, err := setJob.Call(job, 9, uintptr(unsafe.Pointer(&limits)), unsafe.Sizeof(limits)); ok == 0 {
+		return err
+	}
+
+	reader, writer, e := os.Pipe()
+	if e != nil {
+		return e
+	}
+	defer reader.Close()
+	defer writer.Close()
+	current, e := syscall.GetCurrentProcess()
+	if e != nil {
+		return e
+	}
+	var dup syscall.Handle
+	var pi syscall.ProcessInformation
+	var si syscall.StartupInfo
+	si.Cb = uint32(unsafe.Sizeof(si))
+	si.Flags = syscall.STARTF_USESTDHANDLES
+	syscall.ForkLock.Lock()
+	e = syscall.DuplicateHandle(current, syscall.Handle(writer.Fd()), current, &dup, 0, true, syscall.DUPLICATE_SAME_ACCESS)
+	if e == nil {
+		si.StdOutput = dup
+		si.StdErr = dup
+		e = syscall.CreateProcess(app, line, nil, nil, true, 4|syscall.CREATE_UNICODE_ENVIRONMENT, &env[0], cwd, &si, &pi) // CREATE_SUSPENDED
+		syscall.CloseHandle(dup)
+	}
+	syscall.ForkLock.Unlock()
+	if e != nil {
+		return e
+	}
+	defer syscall.CloseHandle(pi.Thread)
+	defer syscall.CloseHandle(pi.Process)
+	writer.Close()
+	if ok, _, err := assignJob.Call(job, uintptr(pi.Process)); ok == 0 {
+		syscall.TerminateProcess(pi.Process, 1)
+		syscall.WaitForSingleObject(pi.Process, 5000)
+		return err
+	}
+	if n, _, err := resumeThread.Call(uintptr(pi.Thread)); uint32(n) == 0xffffffff {
+		return err
+	}
+	copied := make(chan error, 1)
+	go func() { _, err := io.Copy(out, reader); copied <- err }()
+	end := time.Now().Add(timeout)
+	result, e := syscall.WaitForSingleObject(pi.Process, uint32(timeout.Milliseconds()))
+	if e == nil && result != syscall.WAIT_OBJECT_0 {
+		e = errors.New("検証時間を超過しました。")
+	}
+	if e == nil {
+		e = waitEmpty(job, end)
+	}
+	if e != nil {
+		if ok, _, err := killJob.Call(job, 1); ok == 0 {
+			return fmt.Errorf("%w、子プロセス停止失敗 %v", e, err)
+		}
+		if err := waitEmpty(job, time.Now().Add(5*time.Second)); err != nil {
+			return err
+		}
+	}
+	if err := <-copied; err != nil {
+		return err
+	}
+	if e != nil {
+		return e
+	}
+	var code uint32
+	if e = syscall.GetExitCodeProcess(pi.Process, &code); e != nil {
+		return e
+	}
+	if code != 0 {
+		return fmt.Errorf("検証の終了コード %d", code)
+	}
+	return nil
+}

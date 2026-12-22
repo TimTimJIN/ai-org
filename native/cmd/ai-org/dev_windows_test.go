@@ -1,0 +1,116 @@
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+// Use an isolated repository, an isolated user policy and the actual Go hook.
+func TestDevLifecycle(t *testing.T) {
+	if _, e := exec.LookPath("git"); e != nil {
+		t.Skip("Git required for project integration")
+	}
+	id, _ := setup(t)
+	dir := t.TempDir()
+	exe := filepath.Join(t.TempDir(), "ai-org.exe")
+	if b, e := exec.Command("go", "build", "-o", exe, ".").CombinedOutput(); e != nil {
+		t.Fatal(e, string(b))
+	}
+	t.Chdir(dir)
+	policy := filepath.Join(t.TempDir(), "policy.json")
+	data, _ := json.Marshal(map[string]any{"dev_roots": []string{dir}, "data": os.Getenv("AI_ORG_DATA")})
+	check(t, os.WriteFile(policy, data, 0600))
+	t.Setenv("AI_ORG_CONFIG", policy)
+	git := func(want bool, args ...string) {
+		t.Helper()
+		b, e := exec.Command("git", args...).CombinedOutput()
+		if (e == nil) != want {
+			t.Fatalf("git %v: %v %s", args, e, b)
+		}
+		if !want && !bytes.Contains(b, []byte("[ai-org]")) {
+			t.Fatal("not our guard", string(b))
+		}
+	}
+	git(true, "init", "-q")
+	git(true, "config", "user.email", "test@example.invalid")
+	git(true, "config", "user.name", "test")
+	hooks := t.TempDir()
+	for name, op := range map[string]string{"prepare-commit-msg": "commit", "pre-push": "push"} {
+		src := "#!/bin/sh\nexec \"" + filepath.ToSlash(exe) + "\" dev git-guard " + op + "\n"
+		check(t, os.WriteFile(filepath.Join(hooks, name), []byte(src), 0700))
+	}
+	git(true, "config", "--local", "core.hooksPath", hooks)
+	check(t, os.WriteFile("STATUS.md", []byte("更新: "+time.Now().Format("2006-01-02")), 0600))
+	git(true, "add", "STATUS.md")
+	git(false, "commit", "-m", "unregistered")
+	dev := func(want bool, args ...string) {
+		t.Helper()
+		var b bytes.Buffer
+		e := run(append([]string{"dev"}, args...), &b)
+		if (e == nil) != want {
+			t.Fatalf("dev %v: %v %s", args, e, b.String())
+		}
+	}
+	dev(false, "register", "--case", id)
+	token := filepath.Join(t.TempDir(), "session.token")
+	command(t, "start", id, "--agent", "Codex", "--token-file", token)
+	t.Setenv("AI_ORG_TOKEN_FILE", token)
+	dev(true, "register", "--case", id, "--status-file", "STATUS.md", "--check-json", `["git","rev-parse","--verify","refs/tags/check-ready"]`)
+	dev(false, "finish", "--case-status-unchanged")
+	command(t, "guard", id)
+	git(true, "add", ".ai-org.json")
+	t.Setenv("AI_ORG_TOKEN_FILE", "")
+	git(false, "commit", "-m", "missing token")
+	t.Setenv("AI_ORG_TOKEN_FILE", token)
+	git(true, "commit", "-m", "test")
+	dev(true, "git-guard", "push")
+	dev(false, "finish", "--case-status-unchanged")
+	command(t, "guard", id)
+	git(true, "tag", "check-ready")
+	check(t, os.WriteFile("untracked", []byte("test"), 0600))
+	dev(false, "finish", "--case-status-unchanged")
+	check(t, os.Remove("untracked"))
+	dev(false, "finish")
+	dev(true, "finish", "--case-status-unchanged")
+	dev(false, "git-guard", "commit")
+	if _, e := os.Stat(token); !os.IsNotExist(e) {
+		t.Fatal("missing cleanup")
+	}
+}
+func TestClaudeGuard(t *testing.T) {
+	id, _ := setup(t)
+	data := os.Getenv("AI_ORG_DATA")
+	tmp := t.TempDir()
+	t.Setenv("TMP", tmp)
+	t.Setenv("TEMP", tmp)
+	t.Setenv("AI_ORG_CONFIG", filepath.Join(tmp, "absent.json"))
+	path := filepath.Join(os.TempDir(), "claude", "proj", "abc", "scratchpad", "ai-org-"+id+".token")
+	command(t, "start", id, "--agent", "Claude Code test", "--token-file", path)
+	for _, v := range []struct {
+		rel, sub string
+		allowed  bool
+	}{{"STATUS.md", "", true}, {"outputs/a.txt", "", true}, {"ROLES.json", "", false}, {".editing/owner.json", "", false}, {"STATUS.md", "sub", false}} {
+		b, _ := json.Marshal(map[string]any{"session_id": "abc", "agent_id": v.sub, "tool_input": map[string]string{"file_path": filepath.Join(data, "cases", id, v.rel)}})
+		cmd := exec.Command(os.Args[0], "-test.run=^TestClaudeGuardChild$")
+		cmd.Env = append(os.Environ(), "GO_AI_ORG_TEST_CHILD=1")
+		cmd.Stdin = strings.NewReader(string(b))
+		if out, e := cmd.CombinedOutput(); (e == nil) != v.allowed {
+			t.Fatal(v, e, string(out))
+		}
+	}
+	command(t, "finish", id, "--token-file", path, "--status-unchanged")
+}
+func TestClaudeGuardChild(t *testing.T) {
+	if os.Getenv("GO_AI_ORG_TEST_CHILD") != "1" {
+		return
+	}
+	if e := run([]string{"dev", "claude-guard"}, &bytes.Buffer{}); e != nil {
+		t.Fatal(e)
+	}
+}

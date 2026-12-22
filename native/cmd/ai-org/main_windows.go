@@ -2,6 +2,7 @@
 package main
 
 import (
+	"ai-org/native/extensions/dev"
 	"ai-org/native/internal/casestore"
 	"ai-org/native/internal/editing"
 	"bufio"
@@ -20,6 +21,9 @@ import (
 func main() {
 	if err := run(os.Args[1:], os.Stdout); err != nil {
 		fmt.Fprintln(os.Stderr, "[ai-org] 中止：", err)
+		if len(os.Args) > 2 && os.Args[1] == "dev" && os.Args[2] == "claude-guard" {
+			os.Exit(2)
+		}
 		os.Exit(1)
 	}
 }
@@ -75,6 +79,16 @@ func run(args []string, out io.Writer) error {
 		return errors.New("start / status / guard / pause-ack / finish を指定してください。")
 	}
 	cmd := args[0]
+	switch cmd {
+	case "dev":
+		return (dev.Runtime{ReadToken: readToken, Finish: finish}).Run(args[1:], os.Stdin, out)
+	case "snapshot", "review-note", "recover", "work-state", "confirm-direction", "history":
+		return auditCommand(args, out)
+	case "report":
+		return reportCommand(args, out)
+	case "create", "queue-draft", "draft-status", "confirm-draft", "search", "details", "comment", "acknowledge", "handoff":
+		return casesCommand(args, out)
+	}
 	fs := flag.NewFlagSet(cmd, flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	id := fs.String("case", "", "")
@@ -196,6 +210,10 @@ func run(args []string, out io.Writer) error {
 		fmt.Fprintln(out, "[ai-org] 停止を報告しました。")
 		return nil
 	}
+	return finish(store, m, path, token, unchanged, turn, out)
+}
+func finish(store *casestore.Store, m *editing.Manager, path, token string, unchanged, turn bool, out io.Writer) error {
+	var e error
 	if !unchanged && !current(store) {
 		return errors.New("案件の STATUS.md 冒頭の更新日を確認してください。")
 	}

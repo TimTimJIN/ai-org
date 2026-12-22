@@ -21,6 +21,9 @@ func allowed(layer, dep string) bool {
 	if layer == "casestore" {
 		return !strings.HasPrefix(dep, "ai-org/")
 	}
+	if layer == "catalog" {
+		return dep == "ai-org/native/internal/casestore" || dep == "ai-org/native/internal/editing" || (!strings.HasPrefix(dep, "ai-org/") && dep != "syscall" && dep != "unsafe" && dep != "os/exec")
+	}
 	if layer == "editing" {
 		switch dep {
 		case "ai-org/native/internal/policy", "ai-org/native/internal/casestore":

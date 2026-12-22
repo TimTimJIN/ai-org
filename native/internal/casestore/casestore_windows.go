@@ -76,15 +76,16 @@ var lockRetryDelays = []time.Duration{1, 2, 3, 4, 5, 6, 7, 8, 8, 8, 8, 8, 8, 8, 
 
 // Store is one opened case. Its methods are safe for use by several goroutines.
 type Store struct {
-	mu       sync.Mutex
-	caseID   string
-	casePath string         // final path of the case folder, \\?\ form
-	caseDir  syscall.Handle // pinned: no delete sharing, so it cannot be renamed
-	editing  syscall.Handle // pinned .editing, or 0 until it exists
-	reviews  syscall.Handle // pinned reviews, or 0 until it exists
-	caseRoot *os.Root
-	closed   bool
-	active   int // operations in progress (WithLock counts until fn returns)
+	mu                sync.Mutex
+	caseID            string
+	casePath          string         // final path of the case folder, \\?\ form
+	caseDir           syscall.Handle // pinned: no delete sharing, so it cannot be renamed
+	editing           syscall.Handle // pinned .editing, or 0 until it exists
+	feedback, applied syscall.Handle
+	reviews           syscall.Handle // pinned reviews, or 0 until it exists
+	caseRoot          *os.Root
+	closed            bool
+	active            int // operations in progress (WithLock counts until fn returns)
 }
 
 // begin registers an operation so that Close cannot unpin the folders under it.
@@ -163,7 +164,7 @@ func (s *Store) Close() error {
 		return ErrBusy
 	}
 	s.closed = true
-	for _, h := range []*syscall.Handle{&s.editing, &s.reviews, &s.caseDir} {
+	for _, h := range []*syscall.Handle{&s.editing, &s.reviews, &s.applied, &s.feedback, &s.caseDir} {
 		if *h != 0 {
 			syscall.CloseHandle(*h)
 			*h = 0
@@ -327,6 +328,11 @@ func (s *Store) recordPath(name string, op int, create bool) (string, error) {
 // subDir pins a folder of the case ("" is the case folder itself; .editing and reviews
 // are created through the case Root when asked) and returns its expected path.
 func (s *Store) subDir(name string, create bool) (string, error) {
+	if name == `feedback\applied` {
+		if _, err := s.subDir("feedback", create); err != nil {
+			return "", err
+		}
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.closed {
@@ -341,6 +347,10 @@ func (s *Store) subDir(name string, create bool) (string, error) {
 		pin = &s.editing
 	case "reviews":
 		pin = &s.reviews
+	case "feedback":
+		pin = &s.feedback
+	case `feedback\applied`:
+		pin = &s.applied
 	default:
 		return "", fmt.Errorf("%w: folder %q", ErrName, name)
 	}
@@ -372,6 +382,10 @@ func (s *Store) dirHandle(name string) syscall.Handle {
 		return s.editing
 	case "reviews":
 		return s.reviews
+	case "feedback":
+		return s.feedback
+	case `feedback\applied`:
+		return s.applied
 	}
 	return 0
 }
@@ -688,7 +702,7 @@ func (s *Store) List(folder string) ([]string, error) {
 		return nil, err
 	}
 	defer s.end()
-	if folder != ".editing" && folder != "reviews" {
+	if folder != ".editing" && folder != "reviews" && folder != "feedback" {
 		return nil, fmt.Errorf("%w: folder %q", ErrName, folder)
 	}
 	if _, err := s.subDir(folder, false); errors.Is(err, fs.ErrNotExist) {
@@ -711,6 +725,12 @@ func (s *Store) List(folder string) ([]string, error) {
 	var names []string
 	for _, entry := range entries {
 		name := entry.Name()
+		if folder == "feedback" {
+			if feedbackName.MatchString("feedback/" + name) {
+				names = append(names, "feedback/"+name)
+			}
+			continue
+		}
 		if folder == "reviews" {
 			name = "reviews/" + name
 		}

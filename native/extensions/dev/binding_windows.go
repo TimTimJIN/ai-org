@@ -1,0 +1,215 @@
+// Package dev contains project and Git policy. It is not imported by the case core.
+package dev
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"time"
+)
+
+const configName = ".ai-org.json"
+
+var casePattern = regexp.MustCompile(`^case-[a-f0-9]{32}$`)
+
+type project struct {
+	Case   string   `json:"case"`
+	Data   string   `json:"data"`
+	Status []string `json:"status_files"`
+	Check  []string `json:"check"`
+}
+type policy struct {
+	Roots   []string `json:"dev_roots"`
+	Exclude []string `json:"exclude"`
+	Data    string   `json:"data"`
+}
+
+func loadPolicy() (policy, error) {
+	var p policy
+	path := os.Getenv("AI_ORG_CONFIG")
+	if path == "" {
+		home, e := os.UserHomeDir()
+		if e != nil {
+			return p, e
+		}
+		path = filepath.Join(home, ".ai-org", "config.json")
+	}
+	b, e := os.ReadFile(path)
+	if os.IsNotExist(e) {
+		return p, nil
+	}
+	if e != nil {
+		return p, e
+	}
+	b = bytes.TrimSpace(bytes.TrimPrefix(b, []byte{239, 187, 191}))
+	if len(b) == 0 || b[0] != '{' {
+		return p, errors.New("共通設定の形式が不正です。")
+	}
+	e = json.Unmarshal(b, &p)
+	return p, e
+}
+func git(dir string, args ...string) (string, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "git", append([]string{"-C", dir}, args...)...)
+	b, e := cmd.Output()
+	return strings.TrimSpace(string(b)), e
+}
+func decode(b []byte) (project, error) {
+	var p project
+	if json.Unmarshal(bytes.TrimPrefix(b, []byte{239, 187, 191}), &p) != nil || !casePattern.MatchString(p.Case) {
+		return p, errors.New("案件の結び付けが不正です。")
+	}
+	return p, nil
+}
+func worktree(dir string) (project, error) {
+	path := filepath.Join(dir, configName)
+	info, e := os.Lstat(path)
+	if os.IsNotExist(e) {
+		return project{}, nil
+	}
+	if e != nil || !info.Mode().IsRegular() || info.Size() > 200000 {
+		return project{}, errors.New("案件の設定を読み取れません。")
+	}
+	b, e := os.ReadFile(path)
+	if e != nil {
+		return project{}, e
+	}
+	return decode(b)
+}
+func option(dir, k string) (string, error) {
+	s, e := git(dir, "config", "--local", "--get-all", k)
+	var ex *exec.ExitError
+	if errors.As(e, &ex) && ex.ExitCode() == 1 {
+		return "", nil
+	}
+	if strings.ContainsAny(s, "\r\n") {
+		return "", fmt.Errorf("設定の重複 %s", k)
+	}
+	return s, e
+}
+func binding(dir string) (project, error) {
+	work, e := worktree(dir)
+	if e != nil {
+		return work, e
+	}
+	local, e := option(dir, "ai-org.case")
+	if e != nil {
+		return work, e
+	}
+	data, e := option(dir, "ai-org.data")
+	if e != nil {
+		return work, e
+	}
+	var head project
+	if _, err := git(dir, "rev-parse", "--verify", "--quiet", "HEAD"); err == nil {
+		s, err := git(dir, "ls-tree", "HEAD", "--", configName)
+		if err != nil {
+			return work, err
+		}
+		if s != "" {
+			raw, err := git(dir, "show", "HEAD:"+configName)
+			if err != nil {
+				return work, err
+			}
+			head, e = decode([]byte(raw))
+			if e != nil {
+				return work, e
+			}
+		}
+	} else {
+		var ex *exec.ExitError
+		if !errors.As(err, &ex) || ex.ExitCode() != 1 {
+			return work, err
+		}
+	}
+	for _, id := range []string{local, head.Case} {
+		if id == "" {
+			continue
+		}
+		if !casePattern.MatchString(id) || work.Case != "" && work.Case != id {
+			return work, errors.New("git 設定・作業ツリー・直前コミットの案件が一致しません。")
+		}
+		work.Case = id
+	}
+	if data != "" {
+		work.Data = data
+	} else if work.Data == "" {
+		work.Data = head.Data
+	}
+	return work, nil
+}
+
+// Resolve existing ancestors of a possibly new file. Refuse ambiguous device
+// paths and unresolved junctions rather than silently treating them as external.
+func resolve(path string) (string, error) {
+	if path == "" {
+		return "", errors.New("対象の場所が未指定です。")
+	}
+	path = filepath.FromSlash(path)
+	if strings.HasPrefix(path, `\\?\`) && len(path) > 6 && path[5] == ':' {
+		path = path[4:]
+	}
+	if strings.HasPrefix(path, `\\`) {
+		return "", errors.New("ローカルの通常パスを指定してください。")
+	}
+	abs, e := filepath.Abs(path)
+	if e != nil {
+		return "", e
+	}
+	if strings.Contains(strings.TrimPrefix(abs, filepath.VolumeName(abs)), ":") {
+		return "", errors.New("不正なパスです。")
+	}
+	var tail string
+	for {
+		if _, e = os.Lstat(abs); e == nil {
+			real, e := filepath.EvalSymlinks(abs)
+			if e != nil {
+				return "", e
+			}
+			return filepath.Join(real, tail), nil
+		}
+		if !os.IsNotExist(e) || filepath.Dir(abs) == abs {
+			return "", e
+		}
+		tail = filepath.Join(filepath.Base(abs), tail)
+		abs = filepath.Dir(abs)
+	}
+}
+func (p policy) unregistered(path string) error {
+	for i, dirs := range [][]string{p.Exclude, p.Roots} {
+		for _, base := range dirs {
+			root, e := resolve(base)
+			if e != nil {
+				return e
+			}
+			if r, e := filepath.Rel(root, path); e == nil && filepath.IsLocal(r) {
+				if i == 0 {
+					return nil
+				}
+				return errors.New("案件と結び付いていない開発リポジトリです。")
+			}
+		}
+	}
+	return nil
+}
+func dataFor(p project, c policy) (string, error) {
+	data := p.Data
+	if data == "" {
+		data = os.Getenv("AI_ORG_DATA")
+	}
+	if data == "" {
+		data = c.Data
+	}
+	if !filepath.IsAbs(data) {
+		return "", errors.New("データの絶対パスが必要です。")
+	}
+	return resolve(data)
+}
