@@ -232,6 +232,7 @@ class CliAdapter:
         find_exe(self.side)
 
     def send(self, prompt, role, should_stop=None):
+        self.last_usage = {}
         exe = str(find_exe(self.side))
         if self.side == CLAUDE:
             cmd = [exe, "-p", "--output-format", "json"]
@@ -257,6 +258,7 @@ class CliAdapter:
                 data = json.loads(result.stdout)
             except ValueError as error:
                 raise RelayStopped(f"Claude の出力を読めません：{result.stderr.strip()[:300]}") from error
+            self.record_usage(data.get("usage"))
             self.session = data.get("session_id") or self.session
             if data.get("is_error"):
                 raise RelayStopped(f"Claude がエラーを返しました：{str(data.get('result'))[:300]}")
@@ -277,6 +279,13 @@ class CliAdapter:
         try:
             result = self.run(cmd, prompt, should_stop)
             for line in result.stdout.splitlines():
+                if '"turn.completed"' in line:
+                    try:
+                        event = json.loads(line)
+                    except ValueError:
+                        continue
+                    if isinstance(event, dict) and event.get("type") == "turn.completed":
+                        self.record_usage(event.get("usage"))
                 if '"thread.started"' in line:
                     self.session = json.loads(line).get("thread_id") or self.session
             if not out.is_file():
@@ -285,6 +294,16 @@ class CliAdapter:
             return out.read_text(encoding="utf-8")
         finally:
             out.unlink(missing_ok=True)
+
+    def record_usage(self, usage):
+        # 数値だけを記録。ベンダーごとにキャッシュの内訳が異なるので合算しない。
+        if not isinstance(usage, dict):
+            return
+        for key in ("input_tokens", "output_tokens", "cached_input_tokens",
+                    "cache_read_input_tokens", "cache_creation_input_tokens", "reasoning_output_tokens"):
+            n = usage.get(key)
+            if type(n) is int and n >= 0:
+                self.last_usage[key] = self.last_usage.get(key, 0) + n
 
     def run(self, cmd, prompt, should_stop=None):
         if self.runner is not subprocess.run:  # テスト用の差し替え
@@ -539,7 +558,7 @@ class AppAdapter:
 # 中継 ---------------------------------------------------------------------
 class Relay:
     def __init__(self, store, case_id, project, adapters, *, max_reviews=4, max_minutes=180,
-                 clock=time.monotonic, home=HOME, data=None, stamp=None, head=None, plan_first=True):
+                 clock=time.monotonic, home=HOME, data=None, stamp=None, head=None, plan_first=True, max_input_chars=50000):
         from case_editing import CaseEditing
 
         self.store, self.case_id, self.project = store, case_id, Path(project)
@@ -554,6 +573,10 @@ class Relay:
         self.run_dir = self.relay_dir / self.run_id
         self.home, self.data = Path(home), Path(data or store.root.parent)
         self.head = head or self.git_head
+        if type(max_input_chars) is not int or max_input_chars <= 0:
+            raise RelayStopped("累積入力文字数の上限は正の整数で指定してください。")
+        self.max_input_chars = max_input_chars
+        self.input_chars = 0
         self.count = 0
         # 会話ごとに最後に送った relay-id を、実行をまたいで覚える（サイドバーに同じ題名が複数あるとき、開いた会話を確かめる）。
         self.sent_file = self.relay_dir / "last_sent.json"
@@ -623,21 +646,42 @@ class Relay:
         nonce = f"{self.run_id}-{self.count}-{secrets.token_hex(3)}"
         self.run_dir.mkdir(parents=True, exist_ok=True)
         report_file = self.run_dir / f"{nonce}.md"
+        adapter = self.adapters[endpoint]
+        # CLI already returns the complete final message. Only screen capture needs a file.
+        use_file = role == "implementer" and not isinstance(adapter, CliAdapter)
         # 印の形は文の途中に書く（行頭に置くと、送った文そのものを返答の印と取り違える）。
         rules = (f"（返答の最後の行は、印のあとに空白と relay-id を付けて `RELAY: <印> {nonce}` の形にしてください。"
                  + (f"返答と同じ全文を \"{report_file}\" にも保存してください。画面では長い返答が途中までしか読めないため、"
-                    "中継はこのファイルを相手に渡します。）" if role == "implementer" else "）"))
+                    "中継はこのファイルを相手に渡します。）" if use_file else "）"))
         if getattr(self, "strict_markers", False):
             rules += (f"\n返答の最初の行は `RESEARCH_BEGIN {nonce}` としてください。"
                       "開始行の後と終了行の前に必ず空行を置き、どちらも箇条書き・表・コードブロックの外の独立した段落にしてください。"
                       "開始と終了の両方が読めない返答は受理しません。")
+        else:
+            rules += " 重複する背景説明は省き、結果・根拠・未解決点を原則500字以内で。必要な指摘は省略しない。"
         # 先頭と末尾に同じ relay-id。読めれば、返答の始まりがここから分かる。
         text = f"relay-id: {nonce}\n" + prompt.rstrip() + f"\n\n{rules}\n\nrelay-id: {nonce}"
-        self.log("send", to=side, role=role, text=text)
-        adapter = self.adapters[endpoint]
+        # Keep research drafts intact. The explicit API adapter owns its own limits.
+        if not getattr(self, "strict_markers", False) and self.input_chars + len(text) > self.max_input_chars:
+            self.log("input_limit", to=side, used=self.input_chars, requested=len(text), limit=self.max_input_chars)
+            raise RelayStopped("累積入力文字数の上限に達するため送信前に停止しました。")
+        self.input_chars += len(text)
+        self.log("send", to=side, role=role, text=text, input_chars=len(text), total_input_chars=self.input_chars)
         try:
             reply = adapter.send(text, role, should_stop=self.should_stop)
+        except Exception:
+            if not getattr(self, "strict_markers", False):
+                # The adapter may have delivered the request before losing its response.
+                try:
+                    with self.stop_file().open("x", encoding="utf-8") as stream:
+                        stream.write(f"確認待ち relay-id: {nonce}\n")
+                except FileExistsError:
+                    pass
+                self.log("delivery_unknown", endpoint=endpoint, relay_id=nonce)
+            raise
         finally:
+            if isinstance(adapter, CliAdapter) and getattr(adapter, "last_usage", None):
+                self.log("cli_usage", endpoint=endpoint, role=role, usage=adapter.last_usage)
             if getattr(adapter, "provider", None):
                 self.log("api_usage", provider=adapter.provider, model=adapter.model,
                          calls=adapter.budget.used, status=adapter.last_status,
@@ -660,14 +704,19 @@ class Relay:
                 reply = "\n".join(raw_lines[start:])
         else:
             marker = marker or final_line_marker(reply)
-        if role == "implementer" and report_file.is_file():
+        if use_file and report_file.is_file():
             # 画面から読めた部分より、AI が保存した全文を優先する（印は画面・CLI の返答のものを使う）。
             saved = report_file.read_text(encoding="utf-8", errors="replace").strip()
             if saved:
                 reply = saved if find_marker(saved) else saved + f"\n\nRELAY: {marker} {nonce}"
-        self.log("reply", **{"from": side}, role=role, marker=marker, text=reply)
+        self.log("reply", **{"from": side}, role=role, marker=marker, text=reply, reply_chars=len(reply or ""))
         if marker is None:
             raise RelayStopped(f"{side} の返答に終わりの印（RELAY: …）がありません。記録を確認してください。")
+        if not getattr(self, "strict_markers", False):
+            # 旧メッセージの制御行だけを除き、次の担当に本文をそのまま渡す。
+            lines = reply.rstrip().splitlines()
+            if lines and lines[-1].strip() in (f"RELAY: {marker}", f"RELAY: {marker} {nonce}"):
+                reply = "\n".join(lines[:-1])
         return reply, marker
 
     # 依頼文 -----------------------------------------------------------------
@@ -859,6 +908,8 @@ class Relay:
     def run(self, task, rounds=1):
         lock = self.relay_dir / "RUNNING"
         self.relay_dir.mkdir(exist_ok=True)
+        if (self.relay_dir / "PENDING").exists():
+            raise UserStop("Go 中継の送信結果が未確認です。相手の実行状況を確認してください。")
         if self.stop_file().exists():
             raise UserStop("停止ファイルがあります。再開してよければ relay.py clear-stop を実行してください。")
         try:
@@ -930,6 +981,7 @@ def main(argv=None):
     run.add_argument("--no-switch", action="store_true", help="表示中の会話を中継が切り替えない（表示されていなければ止まる）")
     run.add_argument("--rounds", type=int, default=1, help="実装とレビューの組を何回続けるか（毎回、担当が入れ替わる）")
     run.add_argument("--max-reviews", type=int, default=4, help="1ラウンドのレビューの往復の上限")
+    run.add_argument("--max-input-chars", type=int, default=50000, help="通常中継の全ラウンドで送信する累積文字数の上限")
     run.add_argument("--max-minutes", type=int, default=180)
     run.add_argument("--turn-minutes", type=int, default=60, help="1通の返答を待つ上限")
     run.add_argument("--unattended", action="store_true",
@@ -1011,7 +1063,7 @@ def main(argv=None):
         for adapter in adapters.values():
             adapter.check()
         relay = Relay(store, args.case, args.project, adapters, max_reviews=args.max_reviews, max_minutes=args.max_minutes,
-                      plan_first=not args.no_plan)
+                      plan_first=not args.no_plan, max_input_chars=args.max_input_chars)
         started = relay
         write_result(args, relay, "started", "", "")
         print(f"[ai-org relay] 開始：{relay.run_id}　記録：{relay.run_dir}")

@@ -96,3 +96,10 @@ Go 1.25 以上の Windows で native から go build -o <一時フォルダー>\
 - snapshot、review-note、work-state、confirm-direction、history、recover は既存の排他処理を利用する。report は自由記述の状態欄を既定で除外する。--include-status は機密情報がないと確認した場合だけ使う。検証用の旧 verify_work と全起動経路の互換は未完了。
 - dev register、dev git-guard commit/push、dev claude-guard、dev finish は先行実装。検証設定が空なら Go 版 finish は返却しない。通常権限かつ登録済みの信頼できるリポジトリだけを対象とし、子の環境変数を限定する。Windows Job で検証を起動し、子孫の終了も確認する。失敗・時間切れ・設定や HEAD の変更・未コミットがあれば権限を保持する。既存ローカルフックとの連鎖、既存の全設定・特殊パス・起動引数の互換、導入手順は切替前の確認対象。
 - 旧版比較は AI_ORG_TEST_LEGACY_HUB を信頼する使用版の hub に指定して go test -count=1 -run 'LegacyCatalog|LegacyRoundTrip|LegacyAuditInterop|WithLockExcludesPython' ./... を実行する。Go 単独試験ではこの変数を外す。一時 Git の試験には PATH 上の Git が必要。
+
+## P1-53 中継の開発版
+
+- Go 単独で集計する場合は cmd.exe で `ai-org.exe relay usage < events.jsonl` を実行する。標準入力は UTF-8 の中継記録1件。出力は送信試行・返信の件数と文字数、入力上限停止回数、CLI が報告したトークン内訳だけ。CLI 欄のない記録の消費量は不明。キャッシュや推論分は重複し得るため加算しない。会話本文は出力しない。入力ログそのものには本文を含むので共有しない。
+- 通常中継の Python 開発版で `run --max-input-chars 50000` が既定。全ラウンドの送信文に適用。履歴・ツール結果・出力や API 調査は対象外。文字数から実料金は確定できない。input_limit で拒否した1通は未送信。既送信分の実行結果を確認し、依頼を分割する。
+- Go の Run は実送信未接続。呼出側は案件の中継ロックと相手先の権限を検証し、案件専用の relay ディレクトリを渡す。ReadSession は渡された候補記録のスナップショットだけを照合する。実行後の担当交代には編集権と停止状態の再検証が必要。
+- PENDING、delivery_unknown、通信失敗による STOP があれば再送しない。記録が空でも未実行と判断しない。中継停止を確認し、relay-id と相手の履歴、差分、編集権、担当交代履歴を照合する。実行済みなら結果を引き継ぐ。判定不能なら停止を維持。利用者が再開を決めた場合のみ停止中に PENDING を退避し、必要なら clear-stop を実行する。編集権の復旧は別途基盤の recover を使う。

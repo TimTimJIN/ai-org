@@ -56,6 +56,61 @@ class RelayTests(unittest.TestCase):
         return Relay(self.store, self.case_id, self.root, {CLAUDE: claude, CODEX: codex}, clock=self.clock,
                      stamp="run1", head=lambda: "base123", **options)
 
+    def test_cumulative_limit_before_send(self):
+        claude = FakeAI(CLAUDE, [f"試験\nRELAY: {READY}"])
+        codex = FakeAI(CODEX, [])
+        relay = self.relay(claude, codex)
+        with self.assertRaisesRegex(RelayStopped, "累積入力"):
+            relay.run("X" * 50000)
+        self.assertEqual((claude.received, codex.received), ([], []))
+        self.assertEqual(relay.input_chars, 0)
+        self.assertEqual(self.store.roles(self.case_id)["plan"], "claude-implements")
+        body, marker = relay.ask("claude-code", "implementer", "変更を確認")
+        self.assertEqual((body, marker), ("試験", READY))
+        self.assertEqual(relay.input_chars, len(claude.received[0][1]))
+        relay.max_input_chars = relay.input_chars + 1
+        with self.assertRaisesRegex(RelayStopped, "累積入力"):
+            relay.ask("codex", "reviewer", "続き")
+        self.assertFalse(codex.received)
+
+    def test_pending_blocks_python(self):
+        run = self.relay(FakeAI(CLAUDE, []), FakeAI(CODEX, []))
+        run.relay_dir.mkdir(exist_ok=True)
+        (run.relay_dir / "PENDING").touch()
+        with self.assertRaisesRegex(relay.UserStop, "未確認"):
+            run.run("試験")
+
+    def test_delivery_unknown_blocks_restart(self):
+        claude = FakeAI(CLAUDE, [])
+        codex = FakeAI(CODEX, [])
+        run = self.relay(claude, codex)
+        with mock.patch.object(claude, "send", side_effect=RelayStopped("通信失敗")) as send:
+            with self.assertRaisesRegex(RelayStopped, "通信失敗"):
+                run.run("試験")
+            with self.assertRaises(relay.UserStop):
+                self.relay(claude, codex).run("試験")
+            self.assertEqual(send.call_count, 1)
+        self.assertIn("relay-id", run.stop_file().read_text(encoding="utf-8"))
+
+    def test_cli_single_report_and_numeric_usage(self):
+        cli = CliAdapter(CLAUDE, ".", [])
+        reviewer = FakeAI(CODEX, [f"承認\nRELAY: {APPROVED}"])
+        def fake(prompt, role, should_stop):
+            self.assertNotIn("全文を", prompt)
+            cli.last_usage = {}
+            cli.record_usage({"input_tokens": 35, "output_tokens": 4, "key": "private",
+                              "cached_input_tokens": -1, "cache_read_input_tokens": True})
+            return f"変更点\nRELAY: {READY}"
+        with mock.patch.object(cli, "send", fake):
+            run_dir = self.relay(cli, reviewer).run("機能追加")
+        entries = [json.loads(s) for s in (run_dir / "events.jsonl").read_text(encoding="utf-8").splitlines()]
+        usage, = [x["usage"] for x in entries if x["kind"] == "cli_usage"]
+        self.assertEqual(usage, {"input_tokens": 35, "output_tokens": 4})
+        sends = [x for x in entries if x["kind"] == "send"]
+        self.assertEqual(sends[-1]["total_input_chars"], sum(len(x["text"]) for x in sends))
+        self.assertIn("変更点", reviewer.received[0][1])
+        self.assertNotIn(READY, reviewer.received[0][1])
+
     def test_markers(self):
         self.assertEqual(last_marker(f"本文\nRELAY: {READY}"), READY)
         self.assertEqual(last_marker(f"> **RELAY: {APPROVED}**"), APPROVED)

@@ -3,6 +3,7 @@ package main
 
 import (
 	"ai-org/native/extensions/dev"
+	"ai-org/native/extensions/relay"
 	"ai-org/native/internal/casestore"
 	"ai-org/native/internal/editing"
 	"bufio"
@@ -80,6 +81,8 @@ func run(args []string, out io.Writer) error {
 	}
 	cmd := args[0]
 	switch cmd {
+	case "relay":
+		return relay.Command(args[1:], os.Stdin, out)
 	case "dev":
 		return (dev.Runtime{ReadToken: readToken, Finish: finish}).Run(args[1:], os.Stdin, out)
 	case "snapshot", "review-note", "recover", "work-state", "confirm-direction", "history":
