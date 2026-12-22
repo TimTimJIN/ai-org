@@ -61,20 +61,26 @@ def write_new_json(path, value):
         temp.unlink(missing_ok=True)
 
 
+# 置換の待ち（秒）。読み手が記録を開いている間の共有違反はふつう数ミリ秒で解けるので、短い待ちから始めて
+# 段階的に延ばす。合計は従来（50ms＋100ms）と同じ150msを超えない。
+REPLACE_RETRY_DELAYS = (0.005, 0.01, 0.015, 0.025, 0.04, 0.055)
+
+
 def replace_json(path, value):
     """Atomically replace a small mutable JSON document (write, then os.replace)."""
     path = Path(path)
     temporary = path.with_name(f".{uuid.uuid4().hex}.tmp")
     try:
+        # 書き込みは1回だけ。共有違反のときは、書き終えた一時ファイルの置換だけをやり直す。
         write_new_json(temporary, value)
-        for attempt in range(3):
+        for delay in (*REPLACE_RETRY_DELAYS, None):
             try:
                 os.replace(temporary, path)
                 break
             except PermissionError:
-                if attempt == 2:
+                if delay is None:
                     raise
-                time.sleep(0.05 * (attempt + 1))
+                time.sleep(delay)
     finally:
         temporary.unlink(missing_ok=True)
 

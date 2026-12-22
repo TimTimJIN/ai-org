@@ -155,6 +155,49 @@ class CaseTests(unittest.TestCase):
         self.assertFalse(path.exists())
         self.assertEqual(list(self.store.root.glob(".*.tmp")), [])
 
+    def test_replace_retries_only_the_rename_with_growing_waits_within_150ms(self):
+        # P1-42：共有違反のときは置換だけを、短い待ちから段階的にやり直す。書き込みは1回、合計の待ちは150ms以内。
+        import workspace_hub
+        delays = workspace_hub.REPLACE_RETRY_DELAYS
+        self.assertGreater(len(delays), 2)
+        self.assertEqual(list(delays), sorted(delays))
+        self.assertLessEqual(sum(delays), 0.15 + 1e-9)
+        path = self.store.root / "control.json"
+        path.write_text('{"old": true}', encoding="utf-8")
+        real_replace = workspace_hub.os.replace
+        for failures in (1, len(delays)):
+            attempts = []
+
+            def flaky(src, dst):
+                attempts.append(Path(src).read_bytes())  # 一時ファイルは書き直されない
+                if len(attempts) <= failures:
+                    raise PermissionError(13, "busy", str(dst), 32)
+                return real_replace(src, dst)
+            with patch("workspace_hub.os.replace", side_effect=flaky), \
+                    patch("workspace_hub.write_new_json", wraps=write_new_json) as write, \
+                    patch("workspace_hub.time.sleep") as sleep:
+                workspace_hub.replace_json(path, {"n": failures})
+            self.assertEqual(write.call_count, 1)
+            self.assertEqual(len(set(attempts)), 1)
+            self.assertEqual(len(attempts), failures + 1)
+            self.assertEqual([c.args[0] for c in sleep.call_args_list], list(delays[:failures]))
+            self.assertEqual(json.loads(path.read_text(encoding="utf-8")), {"n": failures})
+        # 上限まで失敗したら、元の記録を残したまま PermissionError を返し、一時ファイルも残さない。
+        with patch("workspace_hub.os.replace", side_effect=PermissionError(13, "busy", str(path), 32)) as replace, \
+                patch("workspace_hub.time.sleep") as sleep:
+            with self.assertRaises(PermissionError):
+                workspace_hub.replace_json(path, {"n": "new"})
+        self.assertEqual(replace.call_count, len(delays) + 1)
+        self.assertEqual([c.args[0] for c in sleep.call_args_list], list(delays))
+        self.assertEqual(json.loads(path.read_text(encoding="utf-8")), {"n": len(delays)})
+        self.assertEqual(list(self.store.root.glob(".*.tmp")), [])
+        # 共有違反以外の失敗は待たずにそのまま返す。
+        with patch("workspace_hub.os.replace", side_effect=FileNotFoundError("gone")) as replace, \
+                patch("workspace_hub.time.sleep") as sleep:
+            with self.assertRaises(FileNotFoundError):
+                workspace_hub.replace_json(path, {"n": "x"})
+        self.assertEqual((replace.call_count, sleep.call_count), (1, 0))
+
     def test_incomplete_case_reported_without_deletion(self):
         path = self.store.root / ("case-" + "a" * 32)
         path.mkdir()
