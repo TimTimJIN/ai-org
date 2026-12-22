@@ -1,5 +1,19 @@
 # ai-org 開発状況
 
+更新: 2026-12-23（Claude Code P1-54 起動直前の Git 再確認）
+
+状態: Codex のレビュー待ち（中継 20261223-025057-6a67）。使用版 v0.3.0-rc.10 は変更なし。
+
+開発版 P1-54 進行中: Go の夜間候補判定に、選択時の Git 状態の記録と直前の再確認を接続（dev.ReadLaunchState、LaunchState.Recheck、autopilot.Confirm）。選択時に未コミット・未追跡・detached・コミットなし・読取失敗（Git の警告だけの場合を含む）なら候補から除外。選択後にブランチ・HEAD・差分が変わるか読取に失敗すれば git_changed で拒否。接続先は tick --dry-run のみで、実ジョブは起動しない。
+
+検証: 一時 Git で正常系2・拒否系10とコミットなし、選択から再確認までの結合試験、go vet、Go 全パッケージの試験に合格。Go 全体 check（TLC・Z3・変異検出）は今回未実施。Claude・Gemini の実モデルレビューも未実施。
+
+rc.10 の doctor --live は無人4項目合格（中継の依頼文による。今回は再実行なし）。Go 版の --live は別件で未実施。
+
+残り: 夜間実走、資格情報連携、保留・再開の操作、起動経路の接続時の停止状態の再検査。assume-unchanged・skip-worktree で隠した変更は検出対象外。未push。
+
+## 前回の記録
+
 更新: 2026-12-22（Codex ai-org Web継続認可）
 
 独立配布MCPの本人専用クライアントだけ continuous_refresh を有効化。新規ローカル承認後、更新ごとに180日延長、累積上限なし。アクセス15分、失効・再利用検知・PC操作の追加承認を維持。予備は mcp/private/before-continuous-*。起動 ready、health ok、MCP 64件合格。Claude・Geminiで設計確認。更新情報の漏えい時に長期利用され得るため取消方法をdocs/MCP.mdに明記。実接続は旧認証失効のため本人の再接続待ち。基盤の版とGo開発には変更なし。

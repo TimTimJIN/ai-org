@@ -40,12 +40,22 @@ func autopilotCommand(args []string, out io.Writer) error {
 	if err != nil {
 		return err
 	}
-	data := filepath.Dir(cases)
-	root, err := os.OpenRoot(filepath.Join(data, "autopilot"))
+	root, err := os.OpenRoot(filepath.Join(filepath.Dir(cases), "autopilot"))
 	if err != nil {
 		return err
 	}
 	defer root.Close()
+	decision, recheck, err := selectCandidate(root, cases)
+	if err != nil {
+		return err
+	}
+	return json.NewEncoder(out).Encode(autopilot.Confirm(decision, recheck))
+}
+
+// selectCandidate also returns the Git check to repeat immediately before launch.
+func selectCandidate(root *os.Root, cases string) (autopilot.Decision, func() error, error) {
+	data := filepath.Dir(cases)
+	var state dev.LaunchState
 	decision, err := autopilot.Preview(root, time.Now(), func(id, dir string) bool {
 		store, e := casestore.Open(cases, id)
 		if e != nil {
@@ -58,10 +68,11 @@ func autopilotCommand(args []string, out io.Writer) error {
 			}
 		}
 		status, e := editing.New(store).Observe()
-		return e == nil && status.State == "active" && !status.Needs && status.Owner == nil && dev.MatchesCase(dir, id, data)
+		if e != nil || status.State != "active" || status.Needs || status.Owner != nil || !dev.MatchesCase(dir, id, data) {
+			return false
+		}
+		state, e = dev.ReadLaunchState(dir)
+		return e == nil
 	})
-	if err != nil {
-		return err
-	}
-	return json.NewEncoder(out).Encode(decision)
+	return decision, func() error { return state.Recheck() }, err
 }

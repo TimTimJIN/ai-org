@@ -191,6 +191,14 @@ func present(root *os.Root, name string) bool {
 	_, e := root.Lstat(name)
 	return !errors.Is(e, os.ErrNotExist)
 }
+
+// Confirm rechecks the selected project. A failed or missing check refuses the launch.
+func Confirm(d Decision, recheck func() error) Decision {
+	if d.Action == "would_run" && (recheck == nil || recheck() != nil) {
+		return Decision{Action: "none", Why: "git_changed", Case: d.Case, Skipped: d.Skipped}
+	}
+	return d
+}
 func Preview(root *os.Root, at time.Time, eligible func(string, string) bool) (Decision, error) {
 	d := Decision{Action: "none"}
 	if present(root, "STOP") {

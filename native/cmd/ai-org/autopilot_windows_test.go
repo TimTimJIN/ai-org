@@ -1,6 +1,7 @@
 package main
 
 import (
+	"ai-org/native/extensions/autopilot"
 	"bytes"
 	"encoding/json"
 	"os"
@@ -29,7 +30,31 @@ func TestAutopilotDryRun(t *testing.T) {
 	}
 	preview("no_candidate")
 	check(t, os.WriteFile(filepath.Join(dir, ".ai-org.json"), []byte(`{"case":"`+id+`"}`), 0600))
+	preview("no_candidate") // The registration is still untracked.
+	git := func(args ...string) {
+		t.Helper()
+		check(t, exec.Command("git", append([]string{"-C", dir, "-c", "user.name=test", "-c", "user.email=test@example.invalid", "-c", "commit.gpgsign=false", "-c", "core.hooksPath=" + filepath.Join(dir, "no-hooks")}, args...)...).Run())
+	}
+	git("add", ".ai-org.json")
+	git("commit", "-q", "-m", "register")
 	preview("would_run")
+	r, e := os.OpenRoot(folder)
+	check(t, e)
+	defer r.Close()
+	for _, change := range []bool{false, true} {
+		d, recheck, e := selectCandidate(r, filepath.Join(root, "cases"))
+		check(t, e)
+		if d.Action != "would_run" {
+			t.Fatal(d)
+		}
+		if change {
+			git("switch", "-q", "-c", "other")
+		}
+		d = autopilot.Confirm(d, recheck)
+		if (d.Why == "git_changed" && d.Action == "none") != change {
+			t.Fatal(d)
+		}
+	}
 	caseDir := filepath.Join(root, "cases", id)
 	if _, e := os.Stat(filepath.Join(caseDir, ".editing")); !os.IsNotExist(e) {
 		t.Fatal("dry run wrote editing state")
