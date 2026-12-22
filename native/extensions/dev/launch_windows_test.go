@@ -4,6 +4,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -83,6 +84,81 @@ func TestLaunchState(t *testing.T) {
 			}
 		})
 	}
+	t.Run("redirected to a clean repository", func(t *testing.T) {
+		const id = "case-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+		dir, other := t.TempDir(), t.TempDir()
+		for _, d := range []string{dir, other} {
+			git(t, d, "init", "-q", "-b", "main")
+			file(t, filepath.Join(d, configName), `{"case":"`+id+`"}`)
+			git(t, d, "add", ".")
+			git(t, d, "commit", "-q", "-m", "first")
+		}
+		state, err := ReadLaunchState(dir)
+		if err != nil || !MatchesCase(dir, id, "") {
+			t.Fatal("clean target refused", err)
+		}
+		cleanState, err := ReadLaunchState(other)
+		if err != nil {
+			t.Fatal(err)
+		}
+		refused := func(t *testing.T) {
+			t.Helper()
+			if _, err := ReadLaunchState(dir); err == nil {
+				t.Fatal("selection accepted")
+			}
+			// The second state has the commit that a redirected read would return.
+			for _, s := range []LaunchState{state, {dir, cleanState.branch, cleanState.head}} {
+				if s.Recheck() == nil {
+					t.Fatal("recheck accepted")
+				}
+			}
+		}
+		file(t, filepath.Join(dir, "new.txt"), "x")
+		refused(t)
+		t.Run("environment", func(t *testing.T) {
+			t.Setenv("GIT_DIR", filepath.Join(other, ".git"))
+			t.Setenv("GIT_WORK_TREE", other)
+			t.Setenv("GIT_INDEX_FILE", filepath.Join(other, ".git", "index"))
+			refused(t)
+			if MatchesCase(dir, id, "") {
+				t.Fatal("case accepted")
+			}
+		})
+		t.Run("core.worktree", func(t *testing.T) {
+			git(t, dir, "config", "core.worktree", other)
+			refused(t)
+			git(t, dir, "config", "--unset", "core.worktree")
+		})
+		if err := os.Remove(filepath.Join(dir, "new.txt")); err != nil {
+			t.Fatal(err)
+		}
+		if err := state.Recheck(); err != nil {
+			t.Fatal(err)
+		}
+		for key, ok := range map[string]bool{"credential.helper": true, "core.excludesFile": false} {
+			t.Run(key, func(t *testing.T) {
+				t.Setenv("GIT_CONFIG_COUNT", "1")
+				t.Setenv("GIT_CONFIG_KEY_0", key)
+				t.Setenv("GIT_CONFIG_VALUE_0", "")
+				if (state.Recheck() == nil) != ok || MatchesCase(dir, id, "") != ok {
+					t.Fatal("wrong decision")
+				}
+			})
+		}
+		// Each variable alone is refused even when the target itself is clean.
+		names, err := exec.Command("git", "rev-parse", "--local-env-vars").Output()
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, name := range strings.Fields(string(names)) {
+			t.Run(name, func(t *testing.T) {
+				t.Setenv(name, "")
+				if state.Recheck() == nil || MatchesCase(dir, id, "") {
+					t.Fatal("accepted")
+				}
+			})
+		}
+	})
 	if (LaunchState{}).Recheck() == nil {
 		t.Fatal("zero value accepted")
 	}

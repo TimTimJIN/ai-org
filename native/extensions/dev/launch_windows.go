@@ -4,10 +4,43 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"os"
 	"os/exec"
+	"strconv"
 	"strings"
 	"time"
 )
+
+// redirected reports variables that make Git read something other than the given
+// directory (git rev-parse --local-env-vars). Unattended selection refuses them, so
+// neither the checks nor a later job can inherit them. Git hooks set some of these
+// legitimately, so the shared git helper used by git-guard is not changed.
+func redirected() bool {
+	for _, name := range []string{
+		"GIT_DIR", "GIT_WORK_TREE", "GIT_IMPLICIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_PREFIX",
+		"GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_NAMESPACE", "GIT_SHALLOW_FILE",
+		"GIT_GRAFT_FILE", "GIT_REPLACE_REF_BASE", "GIT_NO_REPLACE_OBJECTS",
+		"GIT_CONFIG", "GIT_CONFIG_PARAMETERS",
+	} {
+		if _, ok := os.LookupEnv(name); ok {
+			return true
+		}
+	}
+	// The relay disables credential helpers this way. Other injected settings are refused.
+	if v, ok := os.LookupEnv("GIT_CONFIG_COUNT"); ok {
+		n, err := strconv.Atoi(v)
+		if err != nil || n < 0 {
+			return true
+		}
+		for i := range n {
+			key := strings.ToLower(os.Getenv("GIT_CONFIG_KEY_" + strconv.Itoa(i)))
+			if !strings.HasPrefix(key, "credential.") && !strings.HasPrefix(key, "http.") {
+				return true
+			}
+		}
+	}
+	return false
+}
 
 // LaunchState identifies the clean branch and commit seen when a project was selected.
 type LaunchState struct{ dir, branch, head string }
@@ -15,6 +48,13 @@ type LaunchState struct{ dir, branch, head string }
 // ReadLaunchState refuses unborn, detached, dirty or partly unreadable repositories.
 // One status call supplies branch, commit and changes. It does not refresh the index.
 func ReadLaunchState(dir string) (LaunchState, error) {
+	if redirected() {
+		return LaunchState{}, errors.New("Git の参照先を変える環境変数があります。")
+	}
+	// core.worktree in the repository can also point status at another directory.
+	if inside, err := git(dir, "rev-parse", "--is-inside-work-tree"); err != nil || inside != "true" {
+		return LaunchState{}, errors.New("対象が Git の作業ツリー内にありません。")
+	}
 	s := LaunchState{dir: dir}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()

@@ -19,7 +19,7 @@ const configName = ".ai-org.json"
 
 // MatchesCase is read-only. An unregistered project cannot be selected for unattended work.
 func MatchesCase(dir, id, data string) bool {
-	if !filepath.IsAbs(dir) {
+	if !filepath.IsAbs(dir) || redirected() {
 		return false
 	}
 	p, e := binding(dir)

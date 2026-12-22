@@ -6,6 +6,8 @@
 
 開発版 P1-54 進行中: Go の夜間候補判定に、選択時の Git 状態の記録と直前の再確認を接続（dev.ReadLaunchState、LaunchState.Recheck、autopilot.Confirm）。選択時に未コミット・未追跡・detached・コミットなし・読取失敗（Git の警告だけの場合を含む）なら候補から除外。選択後にブランチ・HEAD・差分が変わるか読取に失敗すれば git_changed で拒否。接続先は tick --dry-run のみで、実ジョブは起動しない。
 
+レビュー指摘の修正（重大1件）: 案件照合・選択・再確認の前に、GIT_DIR・GIT_WORK_TREE・GIT_INDEX_FILE など Git の参照先を変える環境変数があれば拒否。環境変数経由の Git 設定は、中継が使う credential.* と http.* だけ許可。リポジトリの core.worktree が対象の外を指す場合も拒否。git-guard はフックが同じ変数を正規に使うため対象外。別リポジトリを指す環境での拒否試験を追加し、確認を外すと試験が失敗することも確認。
+
 検証: 一時 Git で正常系2・拒否系10とコミットなし、選択から再確認までの結合試験、go vet、Go 全パッケージの試験に合格。Go 全体 check（TLC・Z3・変異検出）は今回未実施。Claude・Gemini の実モデルレビューも未実施。
 
 rc.10 の doctor --live は無人4項目合格（中継の依頼文による。今回は再実行なし）。Go 版の --live は別件で未実施。
