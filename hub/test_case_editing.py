@@ -5,6 +5,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Barrier
 import unittest
+from unittest.mock import patch
 from zipfile import ZipFile
 
 from case_editing import CaseEditing
@@ -18,6 +19,42 @@ class CaseEditingTests(unittest.TestCase):
         self.store = CaseStore(Path(temp.name) / "cases")
         self.case_id = self.store.create("Parallel work", "Review a saved copy")["id"]
         self.editing = CaseEditing(self.store, self.case_id)
+
+    def test_revalidate_before_retrying_a_shared_record(self):
+        e = self.editing
+        e.request_pause()
+        with patch.object(self.store, "inside", wraps=self.store.inside) as check, \
+                patch("workspace_hub.bounded_stream", side_effect=[
+                    PermissionError(13, "busy", "record", 32), PermissionError(13, "busy"),
+                    e.control.read_text(encoding="utf-8")]):
+            self.assertEqual(e.work_control()["state"], "paused")
+            self.assertEqual(check.call_count, 6)
+
+    def test_path_refusal_never_reads_outside_or_defaults_to_active(self):
+        e = self.editing
+        e.control = self.store.folder(self.case_id).parent / "outside.json"
+        with patch("workspace_hub.bounded_stream") as read:
+            with self.assertRaisesRegex(ValueError, "作業フォルダー外"):
+                e.work_control()
+            read.assert_not_called()
+        with patch.object(self.store, "inside", side_effect=[ValueError("outside"), None]), \
+                self.assertRaisesRegex(ValueError, "outside"):
+            e.current()
+
+    def test_transient_path_refusal_and_persistent_sharing_failure(self):
+        e = self.editing
+        e.acquire("Codex")
+        with patch.object(self.store, "inside", side_effect=[ValueError("moved"), None, None]):
+            self.assertEqual(e.current()["agent"], "Codex")
+        e.request_pause()
+        with patch("os.path.samestat", return_value=False), patch("workspace_hub.bounded_stream") as read:
+            with self.assertRaisesRegex(ValueError, "参照先"):
+                e.work_control()
+            read.assert_not_called()
+        with patch("workspace_hub.bounded_stream", side_effect=PermissionError(13, "busy", "record", 5)) as read:
+            with self.assertRaises(PermissionError):
+                e.work_control()
+            self.assertEqual(read.call_count, 3)
 
     def test_two_sessions_cannot_both_claim_even_with_same_display_name(self):
         start = Barrier(2)

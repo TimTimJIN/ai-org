@@ -81,7 +81,11 @@ def replace_json(path, value):
 
 def bounded_text(path):
     with Path(path).open("rb") as stream:
-        data = stream.read(MAX_BYTES + 1)
+        return bounded_stream(stream)
+
+
+def bounded_stream(stream):
+    data = stream.read(MAX_BYTES + 1)
     if len(data) > MAX_BYTES:
         raise ValueError("ファイルが200KBを超えています。")
     return data.decode("utf-8")

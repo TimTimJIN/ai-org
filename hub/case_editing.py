@@ -1,5 +1,6 @@
 """Coordinate writers and publish copies for reviewers on the local Windows PC."""
 from contextlib import contextmanager
+import errno
 from hashlib import sha256
 import json
 import msvcrt
@@ -7,6 +8,7 @@ import os
 from pathlib import Path, PureWindowsPath
 import secrets
 import tempfile
+import time
 import uuid
 from zipfile import BadZipFile, ZIP_DEFLATED, ZipFile
 
@@ -41,13 +43,48 @@ class CaseEditing:
                 stream.seek(0)
                 msvcrt.locking(stream.fileno(), msvcrt.LK_UNLCK, 1)
 
+    def _read_record(self, path, reader):
+        # During replacement Windows can resolve the old name under
+        # $Extend/$Deleted. Never use that path or skip the boundary check.
+        failure = None
+        for delay in (0, 0.005, 0.015):
+            if delay:
+                time.sleep(delay)
+            try:
+                reading = False
+                self.store.inside(self.case, path)
+                try:
+                    stream = path.open("rb")
+                except FileNotFoundError:
+                    # Disappearance after refusal cannot mean active/unclaimed.
+                    if failure is not None:
+                        break
+                    return None
+                with stream:
+                    # Verify the opened file before consuming any bytes.
+                    target = path.resolve(strict=True)
+                    self.store.inside(self.case, target)
+                    if not os.path.samestat(os.fstat(stream.fileno()), target.stat()):
+                        raise ValueError("読み取り中に編集記録の参照先が変わりました。")
+                    reading = True
+                    return reader(stream)
+            except ValueError as error:
+                if reading:
+                    raise
+                failure = error
+            except PermissionError as error:
+                # The CRT can report sharing conflicts as EACCES alone.
+                code = getattr(error, "winerror", None)
+                if code not in (5, 32, 33) and not (code is None and error.errno == errno.EACCES):
+                    raise
+                failure = error
+        raise failure
+
     def current(self):
-        self.store.inside(self.case, self.owner)
-        try:
-            with self.owner.open("r", encoding="utf-8") as stream:
-                owner = json.load(stream)
-        except FileNotFoundError:
+        raw = self._read_record(self.owner, lambda stream: stream.read().decode("utf-8"))
+        if raw is None:
             return None
+        owner = json.loads(raw)
         if (not isinstance(owner, dict) or not all(
                 isinstance(owner.get(key), str) for key in ("agent", "proof", "since", "claim_id"))):
             raise ValueError("編集権の記録を読み取れません。作業状況を確認してください。")
@@ -100,13 +137,12 @@ class CaseEditing:
                 return f"交互：担当予定を入れ替えられませんでした（{error}）。案件画面で確認してください。"
 
     def work_control(self):
-        from workspace_hub import RECORD_ID, bounded_text
+        from workspace_hub import RECORD_ID, bounded_stream
 
-        self.store.inside(self.case, self.control)
-        try:
-            state = json.loads(bounded_text(self.control))
-        except FileNotFoundError:
+        raw = self._read_record(self.control, bounded_stream)
+        if raw is None:
             return {"state": "active", "direction": ""}
+        state = json.loads(raw)
         if (not isinstance(state, dict) or state.get("state") not in {"active", "paused"}
                 or not isinstance(state.get("direction"), str)
                 or not isinstance(state.get("request_id"), str)
