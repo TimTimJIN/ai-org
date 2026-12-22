@@ -1,10 +1,10 @@
 # ai-org 開発状況
 
-更新: 2026-12-22（Claude Code ai-org efcf2735、中継 todo-dc6c5230f9ef、P1-42 Go の読み取り競合）
+更新: 2026-12-22（Claude Code ai-org efcf2735、中継 todo-9bbabc5d67a9、P1-42 Go の読み取り競合のレビュー結果）
 
-状態: P1-42 の Go 試作の読み取り競合に対策した（比較専用の試作。製品コード・使う版・設定は変更なし）。親案件 outputs/p1-43-win/trial.go を outputs/p1-42-go/trial.go にコピーし、read(name) で Windows の一時的な共有競合（エラー 5・32・33）だけを短く有界に再試行する（待ち 5ms・15ms の計2回、合計20ms。Python の読み手と同じ）。ファイルがないときはすぐ「なし」を返し、それ以外のエラーや再試行後も続く競合は従来どおり io として返す。読み取りだけを繰り返すので書き込みは再実行せず、記録を壊さない。rc.7 の環境で、既存の Go（go1.27.5、GOTOOLCHAIN=local・GOPROXY=off・一時 GOCACHE）で go vet と go build が成功した（実機試験は利用者が別途実施）。Codex のレビュー待ち（中継 todo-dc6c5230f9ef）。push・設定変更・課金なし。
+状態: P1-42 の Go 試作の読み取り競合に対策した（比較専用の試作。製品コード・使う版・設定は変更なし）。親案件 outputs/p1-43-win/trial.go を outputs/p1-42-go/trial.go にコピーし、read(name) で Windows の一時的な共有競合（エラー 5・32・33）だけを短く有界に再試行する（待ち 5ms・15ms の計2回、合計20ms。Python の読み手と同じ）。ファイルがないときはすぐ「なし」を返し、それ以外のエラーや再試行後も続く競合は従来どおり io として返す。読み取りだけを繰り返すので書き込みは再実行せず、記録を壊さない。rc.7 の環境で、既存の Go（go1.27.5、GOTOOLCHAIN=local・GOPROXY=off・一時 GOCACHE）で go vet と go build が成功した（実機試験は利用者が別途実施）。レビュー結果：33eb5e4 は Codex・Gemini とも比較試作として重大指摘なし。Codex が Windows の一時案件で、既存の3言語が同時に読み取る中で各言語が順に60回書き込む比較を行い、Go の読み取りの I/O 失敗が 142→0 件になった。push・設定変更・課金なし。番を Codex に交代する。
 
-次の作業: 利用者の実機試験と Codex のレビュー。P1-43 は後で交代。子案件の ToDo と Notion は親 Codex が記録。
+次の作業: Codex の番。P1-43 の Go 単独化を Codex が実装。子案件は Codex が管理（ToDo と Notion も親 Codex が記録）。
 
 ## 直前の記録（追加比較）
 
