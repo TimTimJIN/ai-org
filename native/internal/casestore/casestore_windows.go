@@ -3,6 +3,7 @@
 package casestore
 
 import (
+	"bytes"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
@@ -17,6 +18,7 @@ import (
 	"sync"
 	"syscall"
 	"time"
+	"unicode/utf8"
 	"unsafe"
 )
 
@@ -80,6 +82,24 @@ type Store struct {
 	editing  syscall.Handle // pinned .editing, or 0 until it exists
 	caseRoot *os.Root
 	closed   bool
+	active   int // operations in progress (WithLock counts until fn returns)
+}
+
+// begin registers an operation so that Close cannot unpin the folders under it.
+func (s *Store) begin() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return os.ErrClosed
+	}
+	s.active++
+	return nil
+}
+
+func (s *Store) end() {
+	s.mu.Lock()
+	s.active--
+	s.mu.Unlock()
 }
 
 // Open binds a Store to casesDir\caseID. casesDir is a trusted absolute path.
@@ -118,11 +138,8 @@ func Open(casesDir, caseID string) (*Store, error) {
 	if err != nil {
 		return nil, fmt.Errorf("%w: TASK.json: %w", ErrCase, err)
 	}
-	var meta struct {
-		ID *string `json:"id"`
-	}
-	if json.Unmarshal(task, &meta) != nil || meta.ID == nil || *meta.ID != caseID {
-		return nil, fmt.Errorf("%w: TASK.json id does not match %s", ErrCase, caseID)
+	if err := checkTask(task, caseID); err != nil {
+		return nil, err
 	}
 	if _, err := s.editingDir(false); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return nil, err
@@ -131,10 +148,15 @@ func Open(casesDir, caseID string) (*Store, error) {
 	return s, nil
 }
 
-// Close releases the pinned folders. The Store cannot be used afterwards.
+// Close releases the pinned folders. The Store cannot be used afterwards. While an
+// operation is in progress (including inside WithLock) Close returns ErrBusy and keeps
+// the folders pinned. Closing twice is allowed.
 func (s *Store) Close() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.active > 0 {
+		return ErrBusy
+	}
 	s.closed = true
 	for _, h := range []*syscall.Handle{&s.editing, &s.caseDir} {
 		if *h != 0 {
@@ -151,6 +173,10 @@ func (s *Store) Close() error {
 
 // Read returns a record. A missing record (or a missing .editing) is fs.ErrNotExist.
 func (s *Store) Read(name string) ([]byte, error) {
+	if err := s.begin(); err != nil {
+		return nil, err
+	}
+	defer s.end()
 	path, err := s.recordPath(name, false)
 	if err != nil {
 		return nil, err
@@ -168,6 +194,10 @@ func (s *Store) Replace(name string, data []byte) error { return s.publish(name,
 
 // Remove deletes exactly the checked record. A missing record is fs.ErrNotExist.
 func (s *Store) Remove(name string) error {
+	if err := s.begin(); err != nil {
+		return err
+	}
+	defer s.end()
 	path, err := s.recordPath(name, false)
 	if err != nil {
 		return err
@@ -184,6 +214,10 @@ func (s *Store) Remove(name string) error {
 // WithLock runs fn while holding an exclusive lock on the first byte of .editing\gate.
 // It waits about 124ms for another holder, then returns ErrBusy without running fn.
 func (s *Store) WithLock(fn func() error) error {
+	if err := s.begin(); err != nil {
+		return err
+	}
+	defer s.end()
 	dir, err := s.editingDir(true)
 	if err != nil {
 		return err
@@ -215,6 +249,60 @@ func (s *Store) WithLock(fn func() error) error {
 }
 
 // ---- internals ------------------------------------------------------------------------
+
+// checkTask matches CaseStore.read in hub/workspace_hub.py: a JSON object in UTF-8 (no
+// BOM) with id equal to the case, schema_version 1, and string title, objective,
+// acceptance and created_at. Keys match exactly (encoding/json would ignore case) and a
+// key may appear only once. Other keys, such as confirmed_by, are allowed.
+func checkTask(raw []byte, caseID string) error {
+	bad := func(why string) error { return fmt.Errorf("%w: TASK.json %s", ErrCase, why) }
+	if !utf8.Valid(raw) || bytes.HasPrefix(raw, []byte("\xef\xbb\xbf")) {
+		return bad("is not UTF-8 JSON")
+	}
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	if tok, err := dec.Token(); err != nil || tok != json.Delim('{') {
+		return bad("is not a JSON object")
+	}
+	fields := map[string]json.RawMessage{}
+	for dec.More() {
+		tok, err := dec.Token()
+		if err != nil {
+			return bad("is not valid JSON")
+		}
+		key := tok.(string)
+		var value json.RawMessage
+		if err := dec.Decode(&value); err != nil {
+			return bad("is not valid JSON")
+		}
+		if _, dup := fields[key]; dup {
+			return bad("repeats the key " + key)
+		}
+		fields[key] = value
+	}
+	if tok, err := dec.Token(); err != nil || tok != json.Delim('}') {
+		return bad("is not valid JSON")
+	}
+	if _, err := dec.Token(); err != io.EOF {
+		return bad("has data after the object")
+	}
+	text := func(key string) (string, bool) {
+		var s string
+		v, ok := fields[key]
+		return s, ok && len(v) > 0 && v[0] == '"' && json.Unmarshal(v, &s) == nil
+	}
+	if id, ok := text("id"); !ok || id != caseID {
+		return bad("id does not match " + caseID)
+	}
+	if string(fields["schema_version"]) != "1" {
+		return bad("schema_version is not 1")
+	}
+	for _, key := range []string{"title", "objective", "acceptance", "created_at"} {
+		if _, ok := text(key); !ok {
+			return bad(key + " is not a string")
+		}
+	}
+	return nil
+}
 
 func (s *Store) recordPath(name string, create bool) (string, error) {
 	if !records[name] {
@@ -271,6 +359,10 @@ func (s *Store) readFile(path string) ([]byte, error) {
 }
 
 func (s *Store) publish(name string, data []byte, replace bool) error {
+	if err := s.begin(); err != nil {
+		return err
+	}
+	defer s.end()
 	if len(data) > MaxBytes {
 		return ErrTooLarge
 	}
@@ -307,6 +399,13 @@ func (s *Store) publish(name string, data []byte, replace bool) error {
 	editing := s.editing
 	s.mu.Unlock()
 	for attempt := 0; ; attempt++ {
+		if replace {
+			// Replace only a record that passes the same checks as Read: never a hard link
+			// (its other names would keep the old data) or a reparse point.
+			if err := s.checkExisting(target); err != nil {
+				return err
+			}
+		}
 		err = renameRelative(h, editing, name, replace)
 		if err == nil {
 			break
@@ -319,12 +418,24 @@ func (s *Store) publish(name string, data []byte, replace bool) error {
 		}
 		time.Sleep(renameRetryDelays[attempt])
 	}
+	// Commit point: the rename succeeded relative to the pinned .editing handle, so the
+	// record is published exactly there. Nothing after this may report failure, or a
+	// caller would discard (for example) the token of an owner record that now exists.
 	published = true
-	// The handle now names the record: confirm where it landed.
-	if final, err := finalPath(h); err != nil || !strings.EqualFold(final, target) {
-		return fmt.Errorf("%w: published record moved", ErrUnsafe)
-	}
 	return nil
+}
+
+// checkExisting verifies the record that Replace is about to replace. A missing record
+// is fine (Replace then creates it).
+func (s *Store) checkExisting(path string) error {
+	h, err := s.openFileChecked(path, accessReadAttributes, shareRWD, syscall.OPEN_EXISTING)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	return syscall.CloseHandle(h)
 }
 
 // openFileChecked opens a record (or the gate, or a temporary file) without following

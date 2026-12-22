@@ -26,8 +26,14 @@ func newCase(t *testing.T, id string) (casesDir, caseDir string) {
 	if err := os.Mkdir(caseDir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	writeFile(t, filepath.Join(caseDir, "TASK.json"), fmt.Sprintf(`{"id": %q, "title": "test"}`, id))
+	writeFile(t, filepath.Join(caseDir, "TASK.json"), task(id, ""))
 	return casesDir, caseDir
+}
+
+// task is a TASK.json as CaseStore.write_case writes it, with optional extra members.
+func task(id, extra string) string {
+	return fmt.Sprintf(`{"id": %q, "title": "t", "objective": "o", "acceptance": "a", `+
+		`"created_at": "2026-12-22T00:00:00+00:00", "schema_version": 1%s}`, id, extra)
 }
 
 func writeFile(t *testing.T, path, text string) {
@@ -77,21 +83,51 @@ func TestOpenRejectsBadArguments(t *testing.T) {
 	}
 }
 
-func TestOpenChecksTaskID(t *testing.T) {
+func TestOpenChecksTask(t *testing.T) {
 	casesDir, caseDir := newCase(t, testID)
-	task := filepath.Join(caseDir, "TASK.json")
-	for _, text := range []string{`{"id": "case-ffffffffffffffffffffffffffffffff"}`, `{"title": "no id"}`, `[]`, `{broken`,
-		`{"id": 1}`} {
-		writeFile(t, task, text)
+	path := filepath.Join(caseDir, "TASK.json")
+	good := task(testID, "")
+	// Accepted: the written form and extra members such as confirmed_by.
+	for _, text := range []string{good, task(testID, `, "confirmed_by": {"agent": "a", "via": "b"}`),
+		strings.ReplaceAll(good, ", ", ",\n  ")} {
+		writeFile(t, path, text)
+		s, err := Open(casesDir, testID)
+		if err != nil {
+			t.Fatalf("%s: %v", text, err)
+		}
+		s.Close()
+	}
+	bad := map[string]string{
+		"other id":        task("case-ffffffffffffffffffffffffffffffff", ""),
+		"id key case":     strings.Replace(good, `"id"`, `"ID"`, 1),
+		"repeated id":     `{"id": "case-ffffffffffffffffffffffffffffffff", ` + good[1:],
+		"repeated title":  task(testID, `, "title": "u"`),
+		"schema string":   strings.Replace(good, `"schema_version": 1`, `"schema_version": "1"`, 1),
+		"schema float":    strings.Replace(good, `"schema_version": 1`, `"schema_version": 1.0`, 1),
+		"schema bool":     strings.Replace(good, `"schema_version": 1`, `"schema_version": true`, 1),
+		"schema 2":        strings.Replace(good, `"schema_version": 1`, `"schema_version": 2`, 1),
+		"no schema":       strings.Replace(good, `, "schema_version": 1`, ``, 1),
+		"title number":    strings.Replace(good, `"title": "t"`, `"title": 1`, 1),
+		"no objective":    strings.Replace(good, `"objective": "o", `, ``, 1),
+		"acceptance null": strings.Replace(good, `"acceptance": "a"`, `"acceptance": null`, 1),
+		"created_at list": strings.Replace(good, `"created_at": "2026-12-22T00:00:00+00:00"`, `"created_at": []`, 1),
+		"bom":             "\xef\xbb\xbf" + good,
+		"not utf-8":       strings.Replace(good, `"t"`, "\"\xff\"", 1),
+		"trailing data":   good + ` {}`,
+		"array":           `[]`,
+		"broken":          `{broken`,
+	}
+	for why, text := range bad {
+		writeFile(t, path, text)
 		if _, err := Open(casesDir, testID); !errors.Is(err, ErrCase) {
-			t.Errorf("%s: %v", text, err)
+			t.Errorf("%s: %v", why, err)
 		}
 	}
-	os.Remove(task)
+	os.Remove(path)
 	if _, err := Open(casesDir, testID); !errors.Is(err, ErrCase) {
 		t.Errorf("missing TASK.json: %v", err)
 	}
-	writeFile(t, task, `{"id": "`+testID+`", "pad": "`+strings.Repeat("x", MaxBytes)+`"}`)
+	writeFile(t, path, task(testID, `, "pad": "`+strings.Repeat("x", MaxBytes)+`"`))
 	if _, err := Open(casesDir, testID); !errors.Is(err, ErrTooLarge) {
 		t.Errorf("oversized TASK.json: %v", err)
 	}
@@ -243,6 +279,84 @@ func TestHardLinkAndSymlinkRejected(t *testing.T) {
 	}
 	if _, err := os.Stat(outside); err != nil {
 		t.Error("symlink target removed")
+	}
+}
+
+func TestReplaceRefusesLinkedRecordAndKeepsIt(t *testing.T) {
+	casesDir, caseDir := newCase(t, testID)
+	s := open(t, casesDir)
+	if err := s.Replace("work-control.json", []byte("old")); err != nil {
+		t.Fatal(err)
+	}
+	control := filepath.Join(caseDir, ".editing", "work-control.json")
+	other := filepath.Join(t.TempDir(), "other.json")
+	if err := os.Link(control, other); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Replace("work-control.json", []byte("new")); !errors.Is(err, ErrUnsafe) {
+		t.Fatalf("replace of a hard-linked record: %v", err)
+	}
+	for _, p := range []string{control, other} {
+		if got, _ := os.ReadFile(p); string(got) != "old" {
+			t.Fatalf("%s changed: %q", p, got)
+		}
+	}
+	if left := tempFiles(t, filepath.Join(caseDir, ".editing")); len(left) != 0 {
+		t.Fatal("temporary files left", left)
+	}
+	os.Remove(other)
+	if err := s.Replace("work-control.json", []byte("new")); err != nil {
+		t.Fatal("replace after the link is gone:", err)
+	}
+}
+
+func TestCloseWaitsForOperations(t *testing.T) {
+	casesDir, caseDir := newCase(t, testID)
+	s, err := Open(casesDir, testID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Create("owner.json", []byte("{}")); err != nil {
+		t.Fatal(err)
+	}
+	inside, release := make(chan struct{}), make(chan struct{})
+	done := make(chan error, 1)
+	go func() {
+		done <- s.WithLock(func() error {
+			// Reads and writes work while the lock is held.
+			if got, err := s.Read("owner.json"); err != nil || string(got) != "{}" {
+				return fmt.Errorf("read in lock: %q %v", got, err)
+			}
+			if err := s.Replace("work-control.json", []byte("x")); err != nil {
+				return err
+			}
+			close(inside)
+			<-release
+			return nil
+		})
+	}()
+	<-inside
+	if err := s.Close(); !errors.Is(err, ErrBusy) {
+		t.Fatalf("close during WithLock: %v", err)
+	}
+	if got, err := s.Read("owner.json"); err != nil || string(got) != "{}" {
+		t.Fatalf("store unusable after refused close: %q %v", got, err)
+	}
+	if err := os.Rename(filepath.Join(caseDir, ".editing"), filepath.Join(caseDir, ".moved")); err == nil {
+		t.Fatal("pin released by a refused close")
+	}
+	close(release)
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal("second close:", err)
+	}
+	if err := s.WithLock(func() error { return nil }); !errors.Is(err, os.ErrClosed) {
+		t.Fatal("lock after close:", err)
 	}
 }
 
