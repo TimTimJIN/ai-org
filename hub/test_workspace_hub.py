@@ -198,6 +198,26 @@ class CaseTests(unittest.TestCase):
                 workspace_hub.replace_json(path, {"n": "x"})
         self.assertEqual((replace.call_count, sleep.call_count), (1, 0))
 
+    def test_open_windows_reader_delays_replace_without_rewriting(self):
+        import workspace_hub
+        path = self.store.root / "control.json"
+        original = b'{"state": "active"}'
+        path.write_bytes(original)
+        waits = []
+        with path.open("rb") as reader:
+            def release_after_contention(delay):
+                waits.append(delay)
+                self.assertEqual(path.read_bytes(), original)
+                if len(waits) == 7:
+                    reader.close()
+
+            with patch("workspace_hub.time.sleep", side_effect=release_after_contention):
+                workspace_hub.replace_json(path, {"state": "paused"})
+        self.assertEqual(len(waits), 7)
+        self.assertLessEqual(sum(waits), 0.03)
+        self.assertEqual(json.loads(path.read_bytes()), {"state": "paused"})
+        self.assertEqual(list(self.store.root.glob(".*.tmp")), [])
+
     def test_incomplete_case_reported_without_deletion(self):
         path = self.store.root / ("case-" + "a" * 32)
         path.mkdir()

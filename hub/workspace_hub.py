@@ -63,7 +63,7 @@ def write_new_json(path, value):
 
 # 置換の待ち（秒）。読み手が記録を開いている間の共有違反はふつう数ミリ秒で解けるので、短い待ちから始めて
 # 段階的に延ばす。合計は従来（50ms＋100ms）と同じ150msを超えない。
-REPLACE_RETRY_DELAYS = (0.005, 0.01, 0.015, 0.025, 0.04, 0.055)
+REPLACE_RETRY_DELAYS = tuple(ms / 1000 for ms in (*range(1, 16), 30))
 
 
 def replace_json(path, value):
