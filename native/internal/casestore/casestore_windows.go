@@ -288,7 +288,10 @@ func checkTask(raw []byte, caseID string) error {
 	text := func(key string) (string, bool) {
 		var s string
 		v, ok := fields[key]
-		return s, ok && len(v) > 0 && v[0] == '"' && json.Unmarshal(v, &s) == nil
+		if !ok || len(v) == 0 || v[0] != '"' || json.Unmarshal(v, &s) != nil {
+			return "", false
+		}
+		return s, true
 	}
 	if id, ok := text("id"); !ok || id != caseID {
 		return bad("id does not match " + caseID)
