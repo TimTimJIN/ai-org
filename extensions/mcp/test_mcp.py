@@ -532,6 +532,34 @@ class HTTPTests(Fixture):
         self.assertIsNone(asyncio.run(self.auth.load_access_token(fresh["access_token"])))
         self.assertNotIn(token["access_token"].encode(), self.state.path.read_bytes())
 
+    def test_continuous_refresh(self):
+        settings = self.config["clients"]["alpha"]
+        old = self.http.post("/token", data=self.grant()).json()
+        settings["continuous_refresh"] = True
+        token = self.http.post("/token", data=self.grant()).json()
+        self.assertLessEqual(token["expires_in"], 900)
+        def rotate(t):
+            return self.http.post("/token", data={"grant_type": "refresh_token",
+                "refresh_token": t["refresh_token"], "client_id": "alpha", "resource": self.auth.resource})
+        start = time.time()
+        with patch("oauth.time.time", return_value=start + 100 * 86400):
+            self.assertEqual(rotate(old).status_code, 400)
+            fresh = rotate(token).json()
+        with patch("oauth.time.time", return_value=start + 200 * 86400):
+            renewed = rotate(fresh).json()
+            settings["continuous_refresh"] = False
+            self.assertEqual(rotate(renewed).status_code, 400)
+            settings["continuous_refresh"] = True
+            self.auth.revoke_client("alpha")
+            self.assertEqual(rotate(renewed).status_code, 400)
+
+    def test_continuous_idle_expiry_and_replay(self):
+        self.config["clients"]["alpha"]["continuous_refresh"] = True
+        self.test_refresh_replay_revokes_new_family()
+        token = self.http.post("/token", data=self.grant()).json()
+        with patch("oauth.time.time", return_value=time.time() + 181 * 86400):
+            self.assertIsNone(self.auth.load("refresh", token["refresh_token"]))
+
     def test_refresh_replay_revokes_new_family(self):
         token = self.http.post("/token", data=self.grant()).json()
         form = {"grant_type": "refresh_token", "refresh_token": token["refresh_token"],

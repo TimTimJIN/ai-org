@@ -1,5 +1,11 @@
 # ai-org 開発状況
 
+更新: 2026-12-22（Codex ai-org Web継続認可）
+
+独立配布MCPの本人専用クライアントだけ continuous_refresh を有効化。新規ローカル承認後、更新ごとに180日延長、累積上限なし。アクセス15分、失効・再利用検知・PC操作の追加承認を維持。予備は mcp/private/before-continuous-*。起動 ready、health ok、MCP 64件合格。Claude・Geminiで設計確認。更新情報の漏えい時に長期利用され得るため取消方法をdocs/MCP.mdに明記。実接続は旧認証失効のため本人の再接続待ち。基盤の版とGo開発には変更なし。
+
+## 前回の記録
+
 更新: 2026-12-22（Codex ai-org rc.10 と Go 調査・夜間判定）
 
 使用版: v0.3.0-rc.10。承認対象の2コミットをタグと同時にpushし、origin/main とタグの 046e9c7 を照合。バックアップは %LOCALAPPDATA%\ai-org\backups\before-rc10-20261222-1639。共通設定と tick.cmd、Git フックを切替。配置先6群371件、案件画面再起動、編集権とGit判定確認済み。独立配布MCPは未変更。使用版はPython主体。

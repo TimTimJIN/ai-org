@@ -15,6 +15,7 @@ from mcp.shared.auth import OAuthClientInformationFull, OAuthToken
 from storage import digest
 
 SCOPES = ["cases:read", "cases:write", "research:run", "artifacts:read", "cases:control"]
+SESSION_IDLE_SECONDS = 180 * 86400
 PC_SCOPE = "pc:run"  # Never included in new installations by default.
 request_source = ContextVar("oauth_request_source", default="local")
 
@@ -90,6 +91,7 @@ class OAuth:
                     raise ValueError("PC permission requires the designated owner and all base scopes")
                 data["pc_operations"] = policy["operations"]
                 self.state.event(db, "local-operator", project, "pc.approve", row["client"], "ok")
+            data["continuous"] = self.config["clients"][row["client"]].get("continuous_refresh") is True
             data["status"] = "approved"
             db.execute("UPDATE oauth SET data=? WHERE kind='pending' AND proof=?",
                        (json.dumps(data), request_id))
@@ -108,6 +110,7 @@ class OAuth:
             stored = {k: data[k] for k in ("scopes", "code_challenge", "redirect_uri",
                       "redirect_uri_provided_explicitly", "resource")}
             stored.update(client_id=row["client"], subject=data["project"], expires_at=time.time() + 60)
+            stored["continuous"] = data.get("continuous", False)
             stored["pc_operations"] = data.get("pc_operations", [])
             db.execute("INSERT INTO oauth VALUES(?,?,?,?,?)", ("code", digest(code), row["client"],
                        json.dumps(stored), stored["expires_at"]))
@@ -153,14 +156,18 @@ class OAuth:
         data = await anyio.to_thread.run_sync(self.load, "access", token)
         return AccessToken(token=token, **data) if data else None
 
-    def issue(self, db, client_id, subject, scopes, family, family_expires=None, pc_operations=None):
+    def issue(self, db, client_id, subject, scopes, family, family_expires=None, pc_operations=None, *, continuous=False):
         access, refresh = secrets.token_urlsafe(32), secrets.token_urlsafe(32)
-        family_expires = family_expires or int(time.time()) + 7 * 86400
-        for kind, token, lifetime in (("access", access, 900), ("refresh", refresh, 86400)):
-            expires = min(int(time.time()) + lifetime, family_expires)
+        now = int(time.time())
+        if continuous and self.config["clients"][client_id].get("continuous_refresh") is not True:
+            raise TokenError("invalid_grant", "Continuous session disabled")
+        family_expires = now + SESSION_IDLE_SECONDS if continuous else (family_expires or now + 7 * 86400)
+        refresh_lifetime = SESSION_IDLE_SECONDS if continuous else 86400
+        for kind, token, lifetime in (("access", access, 900), ("refresh", refresh, refresh_lifetime)):
+            expires = min(now + lifetime, family_expires)
             data = {"client_id": client_id, "subject": subject, "scopes": scopes,
                     "resource": self.resource, "expires_at": expires, "family": family,
-                    "family_expires_at": family_expires,
+                    "family_expires_at": family_expires, "continuous": continuous,
                     "pc_operations": (pc_operations or []) if set(SCOPES) <= set(scopes) else []}
             db.execute("INSERT INTO oauth VALUES(?,?,?,?,?)",
                        (kind, digest(token), client_id, json.dumps(data), expires))
@@ -175,9 +182,10 @@ class OAuth:
                              (digest(authorization_code.code), time.time())).fetchone()
             if not row:
                 raise TokenError("invalid_grant", "Code already used or expired")
+            grant = json.loads(row[0])
             return self.issue(db, client.client_id, authorization_code.subject,
                               authorization_code.scopes, secrets.token_hex(16),
-                              pc_operations=json.loads(row[0]).get("pc_operations"))
+                              pc_operations=grant.get("pc_operations"), continuous=grant.get("continuous", False))
 
     @offload
     def exchange_refresh_token(self, client, refresh_token, scopes):
@@ -191,9 +199,11 @@ class OAuth:
             if not scopes or not set(scopes) <= set(data["scopes"]):
                 raise TokenError("invalid_scope", "Scope expansion is forbidden")
             db.execute("DELETE FROM oauth WHERE json_extract(data,'$.family')=? AND kind!='used_refresh'", (data["family"],))
+            db.execute("DELETE FROM oauth WHERE kind='used_refresh' AND expires<=?", (time.time(),))
             db.execute("INSERT INTO oauth VALUES(?,?,?,?,?)", ("used_refresh", row["proof"], row["client"], row["data"], row["expires"]))
             return self.issue(db, client.client_id, refresh_token.subject, scopes, data["family"],
-                              data["family_expires_at"], data.get("pc_operations"))
+                              data["family_expires_at"], data.get("pc_operations"),
+                              continuous=data.get("continuous", False))
 
     @offload
     def revoke_token(self, token):
