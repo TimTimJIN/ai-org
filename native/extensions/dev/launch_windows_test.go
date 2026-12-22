@@ -86,7 +86,11 @@ func TestLaunchState(t *testing.T) {
 	}
 	t.Run("redirected to a clean repository", func(t *testing.T) {
 		const id = "case-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
-		dir, other := t.TempDir(), t.TempDir()
+		parent, other := t.TempDir(), t.TempDir()
+		dir := filepath.Join(parent, "target")
+		if err := os.Mkdir(dir, 0700); err != nil {
+			t.Fatal(err)
+		}
 		for _, d := range []string{dir, other} {
 			git(t, d, "init", "-q", "-b", "main")
 			file(t, filepath.Join(d, configName), `{"case":"`+id+`"}`)
@@ -125,8 +129,16 @@ func TestLaunchState(t *testing.T) {
 			}
 		})
 		t.Run("core.worktree", func(t *testing.T) {
-			git(t, dir, "config", "core.worktree", other)
-			refused(t)
+			// The parent looks clean: it has the committed file and hides the target.
+			file(t, filepath.Join(parent, configName), `{"case":"`+id+`"}`)
+			file(t, filepath.Join(dir, ".git", "info", "exclude"), "/target/\n")
+			for _, tree := range []string{other, parent} {
+				git(t, dir, "config", "core.worktree", tree)
+				refused(t)
+				if MatchesCase(dir, id, "") {
+					t.Fatal("case accepted", tree)
+				}
+			}
 			git(t, dir, "config", "--unset", "core.worktree")
 		})
 		if err := os.Remove(filepath.Join(dir, "new.txt")); err != nil {

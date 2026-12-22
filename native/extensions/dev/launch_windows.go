@@ -42,18 +42,32 @@ func redirected() bool {
 	return false
 }
 
+// isRoot confirms that Git reads exactly dir. Environment variables, core.worktree
+// (even when it names a parent) and subdirectories of a repository are refused.
+func isRoot(dir string) bool {
+	if redirected() {
+		return false
+	}
+	top, err := git(dir, "rev-parse", "--show-toplevel")
+	if err != nil {
+		return false
+	}
+	root, err := resolve(top)
+	if err != nil {
+		return false
+	}
+	want, err := resolve(dir)
+	return err == nil && strings.EqualFold(root, want)
+}
+
 // LaunchState identifies the clean branch and commit seen when a project was selected.
 type LaunchState struct{ dir, branch, head string }
 
 // ReadLaunchState refuses unborn, detached, dirty or partly unreadable repositories.
 // One status call supplies branch, commit and changes. It does not refresh the index.
 func ReadLaunchState(dir string) (LaunchState, error) {
-	if redirected() {
-		return LaunchState{}, errors.New("Git の参照先を変える環境変数があります。")
-	}
-	// core.worktree in the repository can also point status at another directory.
-	if inside, err := git(dir, "rev-parse", "--is-inside-work-tree"); err != nil || inside != "true" {
-		return LaunchState{}, errors.New("対象が Git の作業ツリー内にありません。")
+	if !isRoot(dir) {
+		return LaunchState{}, errors.New("対象と Git の作業ツリーのルートが一致しません。")
 	}
 	s := LaunchState{dir: dir}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
