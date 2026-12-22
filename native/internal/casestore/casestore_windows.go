@@ -1,0 +1,479 @@
+//go:build windows
+
+package casestore
+
+import (
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"sync"
+	"syscall"
+	"time"
+	"unsafe"
+)
+
+var caseIDPattern = regexp.MustCompile(`\Acase-[0-9a-f]{32}\z`)
+
+var (
+	kernel32                  = syscall.NewLazyDLL("kernel32.dll")
+	ntdll                     = syscall.NewLazyDLL("ntdll.dll")
+	procGetFinalPathName      = kernel32.NewProc("GetFinalPathNameByHandleW")
+	procSetFileInformation    = kernel32.NewProc("SetFileInformationByHandle")
+	procLockFileEx            = kernel32.NewProc("LockFileEx")
+	procUnlockFileEx          = kernel32.NewProc("UnlockFileEx")
+	procNtSetInformationFile  = ntdll.NewProc("NtSetInformationFile")
+	procRtlNtStatusToDosError = ntdll.NewProc("RtlNtStatusToDosError")
+)
+
+const (
+	accessDelete         = 0x00010000
+	accessSynchronize    = 0x00100000
+	accessReadAttributes = 0x00000080
+	accessListDirectory  = 0x00000001
+
+	shareRW  = syscall.FILE_SHARE_READ | syscall.FILE_SHARE_WRITE
+	shareRWD = shareRW | syscall.FILE_SHARE_DELETE
+
+	flagNoFollow = syscall.FILE_FLAG_OPEN_REPARSE_POINT | syscall.FILE_FLAG_BACKUP_SEMANTICS
+
+	errAccessDenied     = syscall.Errno(5)
+	errSharingViolation = syscall.Errno(32)
+	errLockViolation    = syscall.Errno(33)
+
+	fileDispositionInfo   = 4  // FILE_INFO_BY_HANDLE_CLASS for SetFileInformationByHandle
+	fileRenameInformation = 10 // FILE_INFORMATION_CLASS for NtSetInformationFile
+	lockExclusive         = 0x2
+	lockFailImmediately   = 0x1
+)
+
+// Waits before retrying an open that hit a transient Windows sharing conflict (P1-42):
+// at most 20ms, like the Python reader.
+var openRetryDelays = []time.Duration{5 * time.Millisecond, 15 * time.Millisecond}
+
+// Waits before retrying the publishing rename: 1..15ms and 30ms, 150ms in all, like the
+// Python replace_json. Only the rename is repeated, never the write.
+var renameRetryDelays = func() []time.Duration {
+	var d []time.Duration
+	for ms := 1; ms <= 15; ms++ {
+		d = append(d, time.Duration(ms)*time.Millisecond)
+	}
+	return append(d, 30*time.Millisecond)
+}()
+
+// Waits before retrying the gate lock: about 124ms in all.
+var lockRetryDelays = []time.Duration{1, 2, 3, 4, 5, 6, 7, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8}
+
+// Store is one opened case. Its methods are safe for use by several goroutines.
+type Store struct {
+	mu       sync.Mutex
+	caseID   string
+	casePath string         // final path of the case folder, \\?\ form
+	caseDir  syscall.Handle // pinned: no delete sharing, so it cannot be renamed
+	editing  syscall.Handle // pinned .editing, or 0 until it exists
+	caseRoot *os.Root
+	closed   bool
+}
+
+// Open binds a Store to casesDir\caseID. casesDir is a trusted absolute path.
+func Open(casesDir, caseID string) (*Store, error) {
+	if !caseIDPattern.MatchString(caseID) {
+		return nil, fmt.Errorf("%w: case id %q", ErrCase, caseID)
+	}
+	if !filepath.IsAbs(casesDir) {
+		return nil, fmt.Errorf("%w: casesDir must be absolute", ErrUnsafe)
+	}
+	root, err := os.OpenRoot(casesDir)
+	if err != nil {
+		return nil, err
+	}
+	defer root.Close()
+	base, err := finalPathOf(casesDir)
+	if err != nil {
+		return nil, err
+	}
+	s := &Store{caseID: caseID, casePath: base + `\` + caseID}
+	ok := false
+	defer func() {
+		if !ok {
+			s.Close()
+		}
+	}()
+	// Pin the case folder first, then open it as a Root: once pinned it cannot be swapped.
+	if s.caseDir, err = s.openChecked(s.casePath, true, accessListDirectory|accessReadAttributes, shareRW,
+		syscall.OPEN_EXISTING); err != nil {
+		return nil, err
+	}
+	if s.caseRoot, err = root.OpenRoot(caseID); err != nil {
+		return nil, err
+	}
+	task, err := s.readFile(s.casePath + `\TASK.json`)
+	if err != nil {
+		return nil, fmt.Errorf("%w: TASK.json: %w", ErrCase, err)
+	}
+	var meta struct {
+		ID *string `json:"id"`
+	}
+	if json.Unmarshal(task, &meta) != nil || meta.ID == nil || *meta.ID != caseID {
+		return nil, fmt.Errorf("%w: TASK.json id does not match %s", ErrCase, caseID)
+	}
+	if _, err := s.editingDir(false); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return nil, err
+	}
+	ok = true
+	return s, nil
+}
+
+// Close releases the pinned folders. The Store cannot be used afterwards.
+func (s *Store) Close() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.closed = true
+	for _, h := range []*syscall.Handle{&s.editing, &s.caseDir} {
+		if *h != 0 {
+			syscall.CloseHandle(*h)
+			*h = 0
+		}
+	}
+	if s.caseRoot != nil {
+		s.caseRoot.Close()
+		s.caseRoot = nil
+	}
+	return nil
+}
+
+// Read returns a record. A missing record (or a missing .editing) is fs.ErrNotExist.
+func (s *Store) Read(name string) ([]byte, error) {
+	path, err := s.recordPath(name, false)
+	if err != nil {
+		return nil, err
+	}
+	return s.readFile(path)
+}
+
+// Create publishes a new record. It never overwrites: an existing record is fs.ErrExist
+// and stays unchanged.
+func (s *Store) Create(name string, data []byte) error { return s.publish(name, data, false) }
+
+// Replace atomically replaces a record (or creates it). On any failure the previous
+// record stays unchanged. It is the update the Python hub does with replace_json.
+func (s *Store) Replace(name string, data []byte) error { return s.publish(name, data, true) }
+
+// Remove deletes exactly the checked record. A missing record is fs.ErrNotExist.
+func (s *Store) Remove(name string) error {
+	path, err := s.recordPath(name, false)
+	if err != nil {
+		return err
+	}
+	h, err := s.openFileChecked(path, accessDelete|accessReadAttributes|accessSynchronize, shareRWD,
+		syscall.OPEN_EXISTING)
+	if err != nil {
+		return err
+	}
+	defer syscall.CloseHandle(h)
+	return setDisposition(h)
+}
+
+// WithLock runs fn while holding an exclusive lock on the first byte of .editing\gate.
+// It waits about 124ms for another holder, then returns ErrBusy without running fn.
+func (s *Store) WithLock(fn func() error) error {
+	dir, err := s.editingDir(true)
+	if err != nil {
+		return err
+	}
+	// The gate is opened like Python's open("a+b"): read/write sharing, created if missing.
+	h, err := s.openFileChecked(dir+`\gate`, syscall.GENERIC_READ|syscall.GENERIC_WRITE, shareRW,
+		syscall.OPEN_ALWAYS)
+	if err != nil {
+		return err
+	}
+	defer syscall.CloseHandle(h)
+	var ov syscall.Overlapped // offset 0, length 1: the byte msvcrt.locking locks
+	for attempt := 0; ; attempt++ {
+		r, _, e := procLockFileEx.Call(uintptr(h), lockExclusive|lockFailImmediately, 0, 1, 0,
+			uintptr(unsafe.Pointer(&ov)))
+		if r != 0 {
+			break
+		}
+		if e != errLockViolation {
+			return e
+		}
+		if attempt >= len(lockRetryDelays) {
+			return ErrBusy
+		}
+		time.Sleep(lockRetryDelays[attempt] * time.Millisecond)
+	}
+	defer procUnlockFileEx.Call(uintptr(h), 0, 1, 0, uintptr(unsafe.Pointer(&ov)))
+	return fn()
+}
+
+// ---- internals ------------------------------------------------------------------------
+
+func (s *Store) recordPath(name string, create bool) (string, error) {
+	if !records[name] {
+		return "", fmt.Errorf("%w: %q", ErrName, name)
+	}
+	dir, err := s.editingDir(create)
+	if err != nil {
+		return "", err
+	}
+	return dir + `\` + name, nil
+}
+
+// editingDir pins .editing (creating it through the case Root when asked) and returns
+// its expected path.
+func (s *Store) editingDir(create bool) (string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return "", os.ErrClosed
+	}
+	path := s.casePath + `\.editing`
+	if s.editing != 0 {
+		return path, nil
+	}
+	h, err := s.openChecked(path, true, accessListDirectory|accessReadAttributes, shareRW, syscall.OPEN_EXISTING)
+	if errors.Is(err, fs.ErrNotExist) && create {
+		if err = s.caseRoot.Mkdir(".editing", 0o700); err != nil && !errors.Is(err, fs.ErrExist) {
+			return "", err
+		}
+		h, err = s.openChecked(path, true, accessListDirectory|accessReadAttributes, shareRW, syscall.OPEN_EXISTING)
+	}
+	if err != nil {
+		return "", err
+	}
+	s.editing = h
+	return path, nil
+}
+
+func (s *Store) readFile(path string) ([]byte, error) {
+	h, err := s.openFileChecked(path, syscall.GENERIC_READ, shareRWD, syscall.OPEN_EXISTING)
+	if err != nil {
+		return nil, err
+	}
+	f := os.NewFile(uintptr(h), path)
+	defer f.Close()
+	data, err := io.ReadAll(io.LimitReader(f, MaxBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(data) > MaxBytes {
+		return nil, ErrTooLarge
+	}
+	return data, nil
+}
+
+func (s *Store) publish(name string, data []byte, replace bool) error {
+	if len(data) > MaxBytes {
+		return ErrTooLarge
+	}
+	target, err := s.recordPath(name, true)
+	if err != nil {
+		return err
+	}
+	dir := target[:strings.LastIndexByte(target, '\\')]
+	var id [16]byte
+	if _, err := rand.Read(id[:]); err != nil {
+		return err
+	}
+	// Same temporary naming as the Python hub. No sharing: nobody else can touch it.
+	temp := dir + `\.` + hex.EncodeToString(id[:]) + ".tmp"
+	h, err := s.openFileChecked(temp, syscall.GENERIC_WRITE|accessDelete|accessReadAttributes|accessSynchronize, 0,
+		syscall.CREATE_NEW)
+	if err != nil {
+		return err
+	}
+	published := false
+	defer func() {
+		if !published {
+			setDisposition(h) // the temporary file never becomes the record
+		}
+		syscall.CloseHandle(h)
+	}()
+	if err := writeAll(h, data); err != nil {
+		return err
+	}
+	if err := syscall.FlushFileBuffers(h); err != nil {
+		return err
+	}
+	s.mu.Lock()
+	editing := s.editing
+	s.mu.Unlock()
+	for attempt := 0; ; attempt++ {
+		err = renameRelative(h, editing, name, replace)
+		if err == nil {
+			break
+		}
+		if !isTransient(err) || attempt >= len(renameRetryDelays) {
+			if err == syscall.ERROR_ALREADY_EXISTS || err == syscall.ERROR_FILE_EXISTS {
+				return fmt.Errorf("%s: %w", name, fs.ErrExist)
+			}
+			return err
+		}
+		time.Sleep(renameRetryDelays[attempt])
+	}
+	published = true
+	// The handle now names the record: confirm where it landed.
+	if final, err := finalPath(h); err != nil || !strings.EqualFold(final, target) {
+		return fmt.Errorf("%w: published record moved", ErrUnsafe)
+	}
+	return nil
+}
+
+// openFileChecked opens a record (or the gate, or a temporary file) without following
+// reparse points and checks the handle, retrying briefly on transient sharing conflicts.
+func (s *Store) openFileChecked(path string, access, share, disposition uint32) (syscall.Handle, error) {
+	for attempt := 0; ; attempt++ {
+		h, err := s.openChecked(path, false, access, share, disposition)
+		if err == nil || !isTransient(err) || attempt >= len(openRetryDelays) {
+			return h, err
+		}
+		time.Sleep(openRetryDelays[attempt])
+	}
+}
+
+// openChecked opens path without following a final reparse point and verifies the handle:
+// the right kind, no reparse point, one link for files, and exactly the expected final path
+// (so no parent was a link and nothing was swapped in).
+func (s *Store) openChecked(path string, dir bool, access, share, disposition uint32) (syscall.Handle, error) {
+	p16, err := syscall.UTF16PtrFromString(path)
+	if err != nil {
+		return 0, err
+	}
+	h, err := syscall.CreateFile(p16, access, share, nil, disposition, syscall.FILE_ATTRIBUTE_NORMAL|flagNoFollow, 0)
+	if err != nil {
+		if err == syscall.ERROR_FILE_NOT_FOUND || err == syscall.ERROR_PATH_NOT_FOUND {
+			return 0, fmt.Errorf("%s: %w", filepath.Base(path), fs.ErrNotExist)
+		}
+		if err == syscall.ERROR_FILE_EXISTS {
+			return 0, fmt.Errorf("%s: %w", filepath.Base(path), fs.ErrExist)
+		}
+		return 0, err
+	}
+	if err := verify(h, path, dir); err != nil {
+		if disposition == syscall.CREATE_NEW {
+			setDisposition(h)
+		}
+		syscall.CloseHandle(h)
+		return 0, err
+	}
+	return h, nil
+}
+
+func verify(h syscall.Handle, want string, dir bool) error {
+	var info syscall.ByHandleFileInformation
+	if err := syscall.GetFileInformationByHandle(h, &info); err != nil {
+		return err
+	}
+	isDir := info.FileAttributes&syscall.FILE_ATTRIBUTE_DIRECTORY != 0
+	switch {
+	case info.FileAttributes&syscall.FILE_ATTRIBUTE_REPARSE_POINT != 0:
+		return fmt.Errorf("%w: %s is a reparse point", ErrUnsafe, filepath.Base(want))
+	case isDir != dir:
+		return fmt.Errorf("%w: %s has the wrong type", ErrUnsafe, filepath.Base(want))
+	case !dir && info.NumberOfLinks != 1:
+		return fmt.Errorf("%w: %s has %d links", ErrUnsafe, filepath.Base(want), info.NumberOfLinks)
+	}
+	final, err := finalPath(h)
+	if err != nil {
+		return err
+	}
+	if !strings.EqualFold(final, want) {
+		return fmt.Errorf("%w: %s resolves elsewhere", ErrUnsafe, filepath.Base(want))
+	}
+	return nil
+}
+
+// finalPathOf resolves the trusted casesDir (following its links, if any) once.
+func finalPathOf(path string) (string, error) {
+	p16, err := syscall.UTF16PtrFromString(path)
+	if err != nil {
+		return "", err
+	}
+	h, err := syscall.CreateFile(p16, accessReadAttributes, shareRWD, nil, syscall.OPEN_EXISTING,
+		syscall.FILE_FLAG_BACKUP_SEMANTICS, 0)
+	if err != nil {
+		return "", err
+	}
+	defer syscall.CloseHandle(h)
+	return finalPath(h)
+}
+
+func finalPath(h syscall.Handle) (string, error) {
+	buf := make([]uint16, 512)
+	for {
+		n, _, e := procGetFinalPathName.Call(uintptr(h), uintptr(unsafe.Pointer(&buf[0])), uintptr(len(buf)), 0)
+		if n == 0 {
+			return "", e
+		}
+		if int(n) < len(buf) {
+			return syscall.UTF16ToString(buf[:n]), nil
+		}
+		buf = make([]uint16, n+1)
+	}
+}
+
+// renameRelative renames the open handle to name inside the directory handle dir.
+// With replace false an existing entry is refused (STATUS_OBJECT_NAME_COLLISION).
+func renameRelative(h, dir syscall.Handle, name string, replace bool) error {
+	if dir == 0 {
+		return fmt.Errorf("%w: .editing is not pinned", ErrUnsafe)
+	}
+	var info struct {
+		ReplaceIfExists byte
+		RootDirectory   syscall.Handle
+		FileNameLength  uint32
+		FileName        [syscall.MAX_PATH]uint16
+	}
+	n16, err := syscall.UTF16FromString(name)
+	if err != nil {
+		return err
+	}
+	if replace {
+		info.ReplaceIfExists = 1
+	}
+	info.RootDirectory = dir
+	copy(info.FileName[:], n16)
+	info.FileNameLength = uint32((len(n16) - 1) * 2)
+	var iosb struct{ Status, Information uintptr }
+	status, _, _ := procNtSetInformationFile.Call(uintptr(h), uintptr(unsafe.Pointer(&iosb)),
+		uintptr(unsafe.Pointer(&info)), unsafe.Sizeof(info), fileRenameInformation)
+	if status == 0 {
+		return nil
+	}
+	code, _, _ := procRtlNtStatusToDosError.Call(status)
+	return syscall.Errno(code)
+}
+
+func setDisposition(h syscall.Handle) error {
+	info := struct{ DeleteFile byte }{1}
+	r, _, e := procSetFileInformation.Call(uintptr(h), fileDispositionInfo, uintptr(unsafe.Pointer(&info)),
+		unsafe.Sizeof(info))
+	if r == 0 {
+		return e
+	}
+	return nil
+}
+
+func writeAll(h syscall.Handle, data []byte) error {
+	for len(data) > 0 {
+		var n uint32
+		if err := syscall.WriteFile(h, data, &n, nil); err != nil {
+			return err
+		}
+		data = data[n:]
+	}
+	return nil
+}
+
+func isTransient(err error) bool {
+	var code syscall.Errno
+	return errors.As(err, &code) && (code == errAccessDenied || code == errSharingViolation || code == errLockViolation)
+}

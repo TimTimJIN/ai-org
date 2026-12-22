@@ -1,5 +1,13 @@
 # ai-org 開発状況
 
+更新: 2026-12-22（Claude Code ai-org efcf2735、中継 todo-521503e299c7、P1-45 本番用 Windows ファイル境界）
+
+状態: P1-45（case-423146d4c02047b2bed8acd05206f08c）の本番用ファイル境界を Go の標準ライブラリで実装した（新モジュール native/go.mod、module ai-org/native、Go 1.25 以上。製品の既存コード・使う版・設定は変更なし、実データには未接続）。native/internal/casestore：Open(casesDir, caseID)・Close・Read・Create（既存は上書きせず fs.ErrExist）・Remove・WithLock に加え、work-control.json の更新用に Replace（原子的な置換）を追加。信頼済みの絶対パス casesDir 直下の case-＋小文字16進32桁だけを受け付け、案件フォルダーが再解析点でない実フォルダーで TASK.json の id が一致することを確かめる。扱うのは .editing の owner.json・work-control.json と gate だけ。境界は os.Root（案件フォルダー・.editing の作成）と Windows のハンドルで守る：再解析点を辿らずに開き、再解析点でない・ファイルはリンク数1・ハンドルの最終パスが期待どおりかを使う前に確かめる。開いている間は案件フォルダーと .editing を削除共有なしで保持して入れ替えを防ぐ。書き込みは一時ファイルに書いて fsync し、.editing のハンドルを基準にした名前の変更（NtSetInformationFile、Create は上書きなし）で公開。上限200,000バイト、失敗時は原本を保持し一時ファイルを残さない。削除は確かめたハンドルを削除指定する。gate は Python と同じ先頭1バイトの排他ロック（約124ms 待って ErrBusy）。一時的な共有競合（5・32・33）は短く有界に再試行。一時フォルダーの試験12件（引数・TASK.json の id・案件と .editing のジャンクション・名前の制限・上限と原本保持・ハードリンク・保持中の入れ替え拒否・保持中の置換失敗と原本保持・ロックの排他・Python の msvcrt.locking との相互排他・8並列の Create で1件だけ公開）が成功（5回反復も成功、go vet 成功、Linux 向けのビルドも成功）。ファイルのシンボリックリンクの試験は権限がなく省略された。説明は native/README.md。Codex のレビュー待ち（中継 todo-521503e299c7）。push・設定変更・課金なし。
+
+次の作業: Codex のレビュー。P1-46（作業コマンドへの接続）は交代後に Codex。子案件の ToDo と Notion は親 Codex が記録。
+
+## 直前の記録（Go 単独化）
+
 更新: 2026-12-22（Codex ai-org Go単独化）
 
 状態: P1-42・P1-43（33eb5e4、fcd32ed）。Claude CodeとGemini再レビュー済み。親案件outputs/p1-43-native-goにログ、tools/experiments/native_goに再現手順を保存。

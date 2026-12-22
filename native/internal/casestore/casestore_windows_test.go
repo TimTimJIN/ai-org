@@ -1,0 +1,401 @@
+//go:build windows
+
+package casestore
+
+import (
+	"bufio"
+	"bytes"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+// All tests use a fresh temporary cases folder. They never touch real case data.
+
+const testID = "case-0123456789abcdef0123456789abcdef"
+
+func newCase(t *testing.T, id string) (casesDir, caseDir string) {
+	t.Helper()
+	casesDir = t.TempDir()
+	caseDir = filepath.Join(casesDir, id)
+	if err := os.Mkdir(caseDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, filepath.Join(caseDir, "TASK.json"), fmt.Sprintf(`{"id": %q, "title": "test"}`, id))
+	return casesDir, caseDir
+}
+
+func writeFile(t *testing.T, path, text string) {
+	t.Helper()
+	if err := os.WriteFile(path, []byte(text), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func open(t *testing.T, casesDir string) *Store {
+	t.Helper()
+	s, err := Open(casesDir, testID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { s.Close() })
+	return s
+}
+
+func junction(t *testing.T, link, target string) {
+	t.Helper()
+	out, err := exec.Command("cmd", "/c", "mklink", "/J", link, target).CombinedOutput()
+	if err != nil {
+		t.Fatalf("mklink /J: %v %s", err, out)
+	}
+}
+
+func tempFiles(t *testing.T, dir string) []string {
+	t.Helper()
+	found, _ := filepath.Glob(filepath.Join(dir, ".*.tmp"))
+	return found
+}
+
+func TestOpenRejectsBadArguments(t *testing.T) {
+	casesDir, _ := newCase(t, testID)
+	for _, id := range []string{"", "case-0123456789ABCDEF0123456789abcdef", "case-0123456789abcdef0123456789abcde",
+		"case-0123456789abcdef0123456789abcdef0", `..\` + testID, testID + `\..`, "case-0123456789abcdef0123456789abcdeg"} {
+		if _, err := Open(casesDir, id); !errors.Is(err, ErrCase) {
+			t.Errorf("%q: %v", id, err)
+		}
+	}
+	if _, err := Open(`relative\cases`, testID); !errors.Is(err, ErrUnsafe) {
+		t.Errorf("relative casesDir: %v", err)
+	}
+	if _, err := Open(casesDir, "case-ffffffffffffffffffffffffffffffff"); err == nil {
+		t.Error("missing case folder opened")
+	}
+}
+
+func TestOpenChecksTaskID(t *testing.T) {
+	casesDir, caseDir := newCase(t, testID)
+	task := filepath.Join(caseDir, "TASK.json")
+	for _, text := range []string{`{"id": "case-ffffffffffffffffffffffffffffffff"}`, `{"title": "no id"}`, `[]`, `{broken`,
+		`{"id": 1}`} {
+		writeFile(t, task, text)
+		if _, err := Open(casesDir, testID); !errors.Is(err, ErrCase) {
+			t.Errorf("%s: %v", text, err)
+		}
+	}
+	os.Remove(task)
+	if _, err := Open(casesDir, testID); !errors.Is(err, ErrCase) {
+		t.Errorf("missing TASK.json: %v", err)
+	}
+	writeFile(t, task, `{"id": "`+testID+`", "pad": "`+strings.Repeat("x", MaxBytes)+`"}`)
+	if _, err := Open(casesDir, testID); !errors.Is(err, ErrTooLarge) {
+		t.Errorf("oversized TASK.json: %v", err)
+	}
+}
+
+func TestOpenRejectsCaseJunctionAndEditingJunction(t *testing.T) {
+	// The case folder itself is a junction to a real case elsewhere.
+	elsewhere, _ := newCase(t, testID)
+	casesDir := t.TempDir()
+	junction(t, filepath.Join(casesDir, testID), filepath.Join(elsewhere, testID))
+	if _, err := Open(casesDir, testID); !errors.Is(err, ErrUnsafe) {
+		t.Errorf("case junction: %v", err)
+	}
+	// .editing is a junction to a folder outside the case.
+	casesDir, caseDir := newCase(t, testID)
+	outside := t.TempDir()
+	writeFile(t, filepath.Join(outside, "owner.json"), `{"agent": "outside"}`)
+	junction(t, filepath.Join(caseDir, ".editing"), outside)
+	if _, err := Open(casesDir, testID); !errors.Is(err, ErrUnsafe) {
+		t.Errorf(".editing junction: %v", err)
+	}
+	// A case folder that is a file.
+	casesDir = t.TempDir()
+	writeFile(t, filepath.Join(casesDir, testID), "not a folder")
+	if _, err := Open(casesDir, testID); err == nil {
+		t.Error("file opened as a case")
+	}
+}
+
+func TestCreateReadReplaceRemove(t *testing.T) {
+	casesDir, caseDir := newCase(t, testID)
+	s := open(t, casesDir)
+	if _, err := s.Read("owner.json"); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("read before .editing exists: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(caseDir, ".editing")); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatal("Read created .editing")
+	}
+	if err := s.Create("owner.json", []byte(`{"agent": "A"}`)); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := s.Read("owner.json"); err != nil || string(got) != `{"agent": "A"}` {
+		t.Fatalf("%q %v", got, err)
+	}
+	if err := s.Create("owner.json", []byte(`{"agent": "B"}`)); !errors.Is(err, fs.ErrExist) {
+		t.Fatalf("second create: %v", err)
+	}
+	if got, _ := s.Read("owner.json"); string(got) != `{"agent": "A"}` {
+		t.Fatalf("create overwrote: %q", got)
+	}
+	for i, text := range []string{`{"state": "active"}`, `{"state": "paused"}`} {
+		if err := s.Replace("work-control.json", []byte(text)); err != nil {
+			t.Fatal(i, err)
+		}
+		if got, _ := s.Read("work-control.json"); string(got) != text {
+			t.Fatalf("replace %d: %q", i, got)
+		}
+	}
+	if err := s.Remove("owner.json"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Read("owner.json"); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("after remove: %v", err)
+	}
+	if err := s.Remove("owner.json"); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("second remove: %v", err)
+	}
+	if left := tempFiles(t, filepath.Join(caseDir, ".editing")); len(left) != 0 {
+		t.Fatal("temporary files left", left)
+	}
+}
+
+func TestOnlyEditingRecordNames(t *testing.T) {
+	casesDir, _ := newCase(t, testID)
+	s := open(t, casesDir)
+	for _, name := range []string{"gate", "TASK.json", `..\TASK.json`, `owner.json\`, "OWNER.JSON", "owner.json:stream",
+		"", ".", `sub\owner.json`, "owner.json "} {
+		if _, err := s.Read(name); !errors.Is(err, ErrName) {
+			t.Errorf("read %q: %v", name, err)
+		}
+		if err := s.Create(name, []byte("x")); !errors.Is(err, ErrName) {
+			t.Errorf("create %q: %v", name, err)
+		}
+		if err := s.Remove(name); !errors.Is(err, ErrName) {
+			t.Errorf("remove %q: %v", name, err)
+		}
+	}
+}
+
+func TestSizeLimitKeepsOriginal(t *testing.T) {
+	casesDir, caseDir := newCase(t, testID)
+	s := open(t, casesDir)
+	exact := bytes.Repeat([]byte("x"), MaxBytes)
+	if err := s.Replace("work-control.json", exact); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Replace("work-control.json", append(exact, 'x')); !errors.Is(err, ErrTooLarge) {
+		t.Fatal(err)
+	}
+	if err := s.Create("owner.json", append(exact, 'x')); !errors.Is(err, ErrTooLarge) {
+		t.Fatal(err)
+	}
+	if got, err := s.Read("work-control.json"); err != nil || !bytes.Equal(got, exact) {
+		t.Fatal("original changed", len(got), err)
+	}
+	if _, err := s.Read("owner.json"); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatal("oversized create published", err)
+	}
+	writeFile(t, filepath.Join(caseDir, ".editing", "owner.json"), strings.Repeat("y", MaxBytes+1))
+	if _, err := s.Read("owner.json"); !errors.Is(err, ErrTooLarge) {
+		t.Fatal(err)
+	}
+}
+
+func TestHardLinkAndSymlinkRejected(t *testing.T) {
+	casesDir, caseDir := newCase(t, testID)
+	s := open(t, casesDir)
+	if err := s.Create("owner.json", []byte(`{"agent": "A"}`)); err != nil {
+		t.Fatal(err)
+	}
+	owner := filepath.Join(caseDir, ".editing", "owner.json")
+	other := filepath.Join(t.TempDir(), "other.json")
+	if err := os.Link(owner, other); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Read("owner.json"); !errors.Is(err, ErrUnsafe) {
+		t.Errorf("hard link read: %v", err)
+	}
+	if err := s.Remove("owner.json"); !errors.Is(err, ErrUnsafe) {
+		t.Errorf("hard link remove: %v", err)
+	}
+	if got, _ := os.ReadFile(other); string(got) != `{"agent": "A"}` {
+		t.Error("linked data changed")
+	}
+	os.Remove(other)
+	// A file symlink to a record outside the case (needs the symlink privilege).
+	outside := filepath.Join(t.TempDir(), "outside.json")
+	writeFile(t, outside, `{"state": "active"}`)
+	control := filepath.Join(caseDir, ".editing", "work-control.json")
+	if err := os.Symlink(outside, control); err != nil {
+		t.Logf("symlink case skipped: %v", err)
+		return
+	}
+	if _, err := s.Read("work-control.json"); !errors.Is(err, ErrUnsafe) {
+		t.Errorf("symlink read: %v", err)
+	}
+	if err := s.Remove("work-control.json"); !errors.Is(err, ErrUnsafe) {
+		t.Errorf("symlink remove: %v", err)
+	}
+	if _, err := os.Stat(outside); err != nil {
+		t.Error("symlink target removed")
+	}
+}
+
+func TestPinnedFoldersCannotBeSwapped(t *testing.T) {
+	casesDir, caseDir := newCase(t, testID)
+	s := open(t, casesDir)
+	if err := s.Create("owner.json", []byte("{}")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(filepath.Join(caseDir, ".editing"), filepath.Join(caseDir, ".moved")); err == nil {
+		t.Fatal(".editing was renamed while open")
+	}
+	if err := os.Rename(caseDir, caseDir+"-moved"); err == nil {
+		t.Fatal("case folder was renamed while open")
+	}
+	s.Close()
+	if _, err := s.Read("owner.json"); err == nil {
+		t.Fatal("read after close")
+	}
+	if err := os.Rename(filepath.Join(caseDir, ".editing"), filepath.Join(caseDir, ".moved")); err != nil {
+		t.Fatal("still pinned after Close:", err)
+	}
+}
+
+func TestReplaceKeepsOriginalWhileHeldOpen(t *testing.T) {
+	casesDir, caseDir := newCase(t, testID)
+	s := open(t, casesDir)
+	if err := s.Replace("work-control.json", []byte("old")); err != nil {
+		t.Fatal(err)
+	}
+	// os.Open shares read/write but not delete, like Python's open: the rename must fail.
+	held, err := os.Open(filepath.Join(caseDir, ".editing", "work-control.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Replace("work-control.json", []byte("new")); err == nil {
+		t.Fatal("replaced a file held without delete sharing")
+	}
+	held.Close()
+	if got, _ := s.Read("work-control.json"); string(got) != "old" {
+		t.Fatalf("original changed: %q", got)
+	}
+	if left := tempFiles(t, filepath.Join(caseDir, ".editing")); len(left) != 0 {
+		t.Fatal("temporary files left", left)
+	}
+	if err := s.Replace("work-control.json", []byte("new")); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestWithLockIsExclusive(t *testing.T) {
+	casesDir, _ := newCase(t, testID)
+	a, b := open(t, casesDir), open(t, casesDir)
+	ran := false
+	err := a.WithLock(func() error {
+		if err := b.WithLock(func() error { ran = true; return nil }); !errors.Is(err, ErrBusy) {
+			t.Errorf("nested lock: %v", err)
+		}
+		return errors.New("inner")
+	})
+	if err == nil || err.Error() != "inner" || ran {
+		t.Fatalf("WithLock: %v ran=%v", err, ran)
+	}
+	if err := b.WithLock(func() error { return nil }); err != nil {
+		t.Fatal("lock not released:", err)
+	}
+}
+
+// The Python hub locks the first byte of .editing\gate with msvcrt.locking. Both sides
+// must exclude each other.
+func TestWithLockExcludesPythonHub(t *testing.T) {
+	python, err := exec.LookPath("python")
+	if err != nil {
+		t.Skip("python not found")
+	}
+	casesDir, caseDir := newCase(t, testID)
+	s := open(t, casesDir)
+	if err := s.WithLock(func() error { return nil }); err != nil { // creates .editing\gate
+		t.Fatal(err)
+	}
+	gate := filepath.Join(caseDir, ".editing", "gate")
+	script := `import msvcrt, sys
+with open(sys.argv[1], "a+b") as f:
+    f.seek(0)
+    try:
+        msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
+    except OSError:
+        print("busy", flush=True)
+        sys.exit(0)
+    print("locked", flush=True)
+    sys.stdin.readline()
+    f.seek(0)
+    msvcrt.locking(f.fileno(), msvcrt.LK_UNLCK, 1)
+`
+	run := func() (*exec.Cmd, *bufio.Reader, func()) {
+		cmd := exec.Command(python, "-I", "-c", script, gate)
+		in, _ := cmd.StdinPipe()
+		out, _ := cmd.StdoutPipe()
+		if err := cmd.Start(); err != nil {
+			t.Fatal(err)
+		}
+		return cmd, bufio.NewReader(out), func() { in.Close(); cmd.Wait() }
+	}
+	// Python holds the byte: Go waits briefly, then reports busy.
+	_, out, done := run()
+	if line, _ := out.ReadString('\n'); strings.TrimSpace(line) != "locked" {
+		t.Fatal("python did not lock:", line)
+	}
+	if err := s.WithLock(func() error { return nil }); !errors.Is(err, ErrBusy) {
+		t.Errorf("go while python holds: %v", err)
+	}
+	done()
+	// Go holds the byte: Python's non-blocking lock fails.
+	err = s.WithLock(func() error {
+		_, out, done := run()
+		defer done()
+		if line, _ := out.ReadString('\n'); strings.TrimSpace(line) != "busy" {
+			t.Errorf("python while go holds: %q", line)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestCreateFromSeveralStoresPublishesOnce(t *testing.T) {
+	casesDir, _ := newCase(t, testID)
+	const n = 8
+	errs := make(chan error, n)
+	for i := 0; i < n; i++ {
+		go func() {
+			s, err := Open(casesDir, testID)
+			if err != nil {
+				errs <- err
+				return
+			}
+			defer s.Close()
+			errs <- s.Create("owner.json", []byte(fmt.Sprintf(`{"agent": "%d"}`, i)))
+		}()
+	}
+	created, exists := 0, 0
+	for i := 0; i < n; i++ {
+		switch err := <-errs; {
+		case err == nil:
+			created++
+		case errors.Is(err, fs.ErrExist):
+			exists++
+		default:
+			t.Error(err)
+		}
+	}
+	if created != 1 || exists != n-1 {
+		t.Fatalf("created=%d exists=%d", created, exists)
+	}
+}
