@@ -13,21 +13,26 @@ import (
 func main() {
 	from := flag.String("from-run", "", "first run after resuming")
 	pair := flag.Bool("review-pair", false, "compare two sanitized reviews without adding work time")
+	batch := flag.Bool("review-batch", false, "aggregate named review pairs for one item and model")
 	flag.Parse()
 	if flag.NArg() != 0 {
 		os.Exit(2)
 	}
 	var m any
 	var err error
-	if *pair {
-		if *from != "" {
+	if *pair || *batch {
+		if *from != "" || *pair && *batch {
 			os.Exit(2)
 		}
 		raw, e := io.ReadAll(os.Stdin)
 		if e != nil {
 			os.Exit(1)
 		}
-		m, err = autopilot.ParseReviewPair(raw)
+		if *batch {
+			m, err = autopilot.ParseReviewBatch(raw)
+		} else {
+			m, err = autopilot.ParseReviewPair(raw)
+		}
 	} else {
 		m, err = autopilot.MeasureFrom(os.Stdin, *from)
 	}

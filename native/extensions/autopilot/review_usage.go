@@ -79,10 +79,14 @@ func CompareReviews(item string, full, delta ReviewCounters) (ReviewComparison, 
 		*x.input = input
 		*x.sample = &UsageSample{Completed: v.Accepted, Tokens: total, CostMicros: v.CostMicrosUSD}
 	}
-	if full.Accepted && delta.Accepted {
+	r.computeSavings()
+	return r, nil
+}
+
+func (r *ReviewComparison) computeSavings() {
+	if r.Full.Completed && r.Delta.Completed {
 		r.InputSavingPercent = saving(r.FullInput, r.DeltaInput)
 		r.TokenSavingPercent = saving(r.Full.Tokens, r.Delta.Tokens)
-		r.CostSavingPercent = saving(full.CostMicrosUSD, delta.CostMicrosUSD)
+		r.CostSavingPercent = saving(r.Full.CostMicros, r.Delta.CostMicros)
 	}
-	return r, nil
 }
