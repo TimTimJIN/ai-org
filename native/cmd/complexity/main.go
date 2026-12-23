@@ -2,10 +2,12 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"go/ast"
 	"go/parser"
+	"go/printer"
 	"go/token"
 	"io/fs"
 	"os"
@@ -13,7 +15,7 @@ import (
 	"strings"
 )
 
-type score struct{ Files, Functions, Branches, Max, Edges int }
+type score struct{ Files, Functions, Branches, Max, Edges, DuplicateBodies int }
 
 func paths(body *ast.BlockStmt) int {
 	n := 1
@@ -42,6 +44,7 @@ func paths(body *ast.BlockStmt) int {
 }
 func scan(root string) (map[string]score, error) {
 	result := map[string]score{}
+	seen := map[string]map[string]bool{}
 	err := filepath.WalkDir(root, func(name string, d fs.DirEntry, e error) error {
 		if e != nil {
 			return e
@@ -64,6 +67,9 @@ func scan(root string) (map[string]score, error) {
 			return e
 		}
 		key := filepath.ToSlash(dir)
+		if seen[key] == nil {
+			seen[key] = map[string]bool{}
+		}
 		s := result[key]
 		s.Files++
 		s.Edges += len(f.Imports)
@@ -76,6 +82,19 @@ func scan(root string) (map[string]score, error) {
 				body = fn.Body
 			}
 			if body != nil {
+				// Count copies beyond the first within each package. Ignore
+				// trivial bodies and normalize comments and source positions.
+				if len(body.List) >= 3 {
+					var buf bytes.Buffer
+					if err := printer.Fprint(&buf, token.NewFileSet(), body); err != nil {
+						e = err
+						return false
+					}
+					if seen[key][buf.String()] {
+						s.DuplicateBodies++
+					}
+					seen[key][buf.String()] = true
+				}
 				n := paths(body)
 				s.Max = max(s.Max, n)
 				s.Branches += n - 1
@@ -84,7 +103,7 @@ func scan(root string) (map[string]score, error) {
 			return true
 		})
 		result[key] = s
-		return nil
+		return e
 	})
 	if len(result) == 0 && err == nil {
 		err = fmt.Errorf("no Go sources")
@@ -94,7 +113,7 @@ func scan(root string) (map[string]score, error) {
 func regress(now, base map[string]score) bool {
 	for pkg, s := range now {
 		old, ok := base[pkg]
-		if !ok || s.Functions > old.Functions || s.Max > old.Max || s.Branches > old.Branches || s.Edges > old.Edges || s.Files > old.Files {
+		if !ok || s.DuplicateBodies > old.DuplicateBodies || s.Functions > old.Functions || s.Max > old.Max || s.Branches > old.Branches || s.Edges > old.Edges || s.Files > old.Files {
 			return true
 		}
 	}

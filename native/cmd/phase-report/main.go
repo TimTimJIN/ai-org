@@ -1,0 +1,153 @@
+// Command phase-report is read-only. It uses local tracking refs, not a network
+// lookup, and does not authorize or execute a push, switch, or rollback.
+package main
+
+import (
+	"ai-org/native/extensions/autopilot"
+	"encoding/json"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"strconv"
+	"strings"
+	"time"
+)
+
+type delta struct {
+	Base          string
+	Ahead, Behind int
+}
+type report struct {
+	AsOf     time.Time
+	Revision int
+	Stages   map[string][]string
+	Next     autopilot.Selection
+	Runs     autopilot.Metrics
+	Monitor  string
+	Release  release
+}
+type release struct {
+	Head, InstalledTag     string
+	Tracking, Installed    delta
+	Push, Switch, Rollback string
+}
+
+func git(args ...string) (string, error) {
+	b, e := exec.Command("git", args...).Output()
+	return strings.TrimSpace(string(b)), e
+}
+func compare(base, head string) (delta, error) {
+	s, e := git("rev-list", "--left-right", "--count", base+"..."+head)
+	var d delta
+	if e != nil {
+		return d, e
+	}
+	d.Base = base
+	if n, e := fmt.Sscan(s, &d.Behind, &d.Ahead); e != nil || n != 2 {
+		return d, fmt.Errorf("bad counts")
+	}
+	return d, nil
+}
+func gate(d delta) string {
+	switch {
+	case d.Behind != 0:
+		return "reconcile"
+	case d.Ahead == 0:
+		return "aligned"
+	default:
+		return "approval_required"
+	}
+}
+func inspect(tag string) (release, error) {
+	var r release
+	if !regexp.MustCompile(`^v[0-9]+\.[0-9]+\.[0-9]+(-[a-z]+\.[0-9]+)?$`).MatchString(tag) {
+		return r, fmt.Errorf("unknown tag")
+	}
+	r.InstalledTag = tag
+	var e error
+	if r.Head, e = git("rev-parse", "--verify", "HEAD^{commit}"); e != nil {
+		return r, e
+	}
+	remote, e := git("rev-parse", "--verify", "refs/remotes/origin/main^{commit}")
+	if e != nil {
+		return r, e
+	}
+	installed, e := git("rev-parse", "--verify", "refs/tags/"+tag+"^{commit}")
+	if e != nil {
+		return r, e
+	}
+	if r.Tracking, e = compare(remote, r.Head); e != nil {
+		return r, e
+	}
+	if r.Installed, e = compare(installed, r.Head); e != nil {
+		return r, e
+	}
+	r.Push = gate(r.Tracking)
+	r.Switch = gate(r.Installed)
+	r.Rollback = "separate_approval_required"
+	if r.Switch == "approval_required" && r.Push != "aligned" {
+		r.Switch = "pending_remote_verification"
+	}
+	return r, nil
+}
+func watch(path string, at time.Time) string {
+	info, e := os.Stat(path)
+	if e != nil || !info.Mode().IsRegular() || info.Size() > 64 {
+		return "unknown"
+	}
+	if age := at.Sub(info.ModTime()); age < 0 || age > time.Minute {
+		return "stale_or_clock_error"
+	}
+	b, e := os.ReadFile(path)
+	if e != nil || !regexp.MustCompile("^[a-z_]{1,64}$").Match(b) {
+		return "unknown"
+	}
+	return string(b)
+}
+func run(args []string) error {
+	if len(args) != 4 {
+		return fmt.Errorf("usage: phase-report PARENT_OUTPUTS OWNER REVISION WATCH_FILE")
+	}
+	rev, e := strconv.Atoi(args[2])
+	if e != nil {
+		return e
+	}
+	dir := args[0]
+	b, e := autopilot.LoadBoard(filepath.Join(dir, "phase1-board"), rev)
+	if e != nil {
+		return e
+	}
+	r := report{AsOf: time.Now(), Revision: rev, Stages: map[string][]string{}}
+	if r.Next, e = b.Select(args[1], r.AsOf); e != nil {
+		return e
+	}
+	for _, w := range b.Items {
+		stage := w.Stage(r.AsOf)
+		r.Stages[stage] = append(r.Stages[stage], w.ID)
+	}
+	f, e := os.Open(filepath.Join(dir, "phase1-codex-runs.jsonl"))
+	if e != nil {
+		return e
+	}
+	defer f.Close()
+	if r.Runs, e = autopilot.Measure(f); e != nil {
+		return e
+	}
+	raw, e := os.ReadFile(filepath.Join(dir, "..", "..", "..", "ai-org-home.txt"))
+	if e != nil {
+		return e
+	}
+	if r.Release, e = inspect(filepath.Base(strings.TrimSpace(string(raw)))); e != nil {
+		return e
+	}
+	r.Monitor = watch(args[3], time.Now())
+	return json.NewEncoder(os.Stdout).Encode(r)
+}
+func main() {
+	if e := run(os.Args[1:]); e != nil {
+		fmt.Fprintln(os.Stderr, e)
+		os.Exit(1)
+	}
+}

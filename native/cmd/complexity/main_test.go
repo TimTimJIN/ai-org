@@ -6,6 +6,28 @@ import (
 	"testing"
 )
 
+func TestCopies(t *testing.T) {
+	dir := t.TempDir()
+	for _, name := range []string{"a", "b", "c"} {
+		src := "package p\nfunc " + name + "(){x:=1;x++;println(x)}"
+		if name == "b" {
+			src = "package p\nfunc b(){x := 1\n// comment\nx++\nprintln(x)}"
+		}
+		if err := os.WriteFile(filepath.Join(dir, name+".go"), []byte(src), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got, err := scan(dir)
+	if err != nil || got["."].DuplicateBodies != 2 {
+		t.Fatal(got, err)
+	}
+	base := got["."]
+	base.DuplicateBodies = 1
+	if !regress(got, map[string]score{".": base}) {
+		t.Fatal("missed increase")
+	}
+}
+
 func TestClosures(t *testing.T) {
 	dir := t.TempDir()
 	code := "package example\nvar f=func(){if true{};g:=func(){if false{} };g()}"
