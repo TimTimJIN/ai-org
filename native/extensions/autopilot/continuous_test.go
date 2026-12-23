@@ -201,3 +201,46 @@ func TestDrainStopAtEmptySelection(t *testing.T) {
 		})
 	}
 }
+
+func TestDrainOwnership(t *testing.T) {
+	for _, stage := range []string{"select", "execute", "empty"} {
+		t.Run(stage, func(t *testing.T) {
+			root, e := os.OpenRoot(t.TempDir())
+			if e != nil {
+				t.Fatal(e)
+			}
+			defer root.Close()
+			lock := "continuous-" + a + ".lock"
+			replace := func() {
+				if e := root.WriteFile(lock, []byte("another owner"), 0600); e != nil {
+					t.Fatal(e)
+				}
+			}
+			calls, ran := 0, 0
+			c := Continuous{Root: root, Case: a, Next: func(context.Context) (string, error) {
+				calls++
+				if stage != "execute" {
+					replace()
+				}
+				if stage == "empty" || calls > 1 {
+					return "", nil
+				}
+				return "sample", nil
+			}, Run: func(context.Context, string) error {
+				ran++
+				if stage == "execute" {
+					replace()
+				}
+				return nil
+			}}
+			err := c.Drain(context.Background())
+			data, e := root.ReadFile(lock)
+			if !errors.Is(err, ErrBlocked) || e != nil || string(data) != "another owner" || calls != 1 || (ran == 1) != (stage == "execute") {
+				t.Fatal(err, e, calls, ran)
+			}
+			if !errors.Is(c.Drain(context.Background()), ErrBlocked) || calls != 1 {
+				t.Fatal("replayed")
+			}
+		})
+	}
+}

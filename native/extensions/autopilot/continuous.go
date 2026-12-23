@@ -1,7 +1,9 @@
 package autopilot
 
 import (
+	"bytes"
 	"context"
+	"crypto/rand"
 	"errors"
 	"os"
 	"time"
@@ -19,6 +21,45 @@ type Continuous struct {
 	Run func(context.Context, string) error
 }
 
+// Pin the identity and contents of this acquisition. A failed write or
+// ownership change leaves the marker for independent reconciliation.
+func acquireContinuous(root *os.Root, name string) (func() bool, func() error, error) {
+	var tag [24]byte
+	if _, err := rand.Read(tag[:]); err != nil {
+		return nil, nil, ErrBlocked
+	}
+	f, err := root.OpenFile(name, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+	if err != nil {
+		return nil, nil, ErrBlocked
+	}
+	original, err := f.Stat()
+	if err == nil {
+		_, err = f.Write(tag[:])
+	}
+	if err != nil || f.Sync() != nil {
+		_ = f.Close()
+		return nil, nil, ErrBlocked
+	}
+	owns := func() bool {
+		st, err := root.Lstat(name)
+		if err != nil || !st.Mode().IsRegular() || !os.SameFile(st, original) || st.Size() != int64(len(tag)) {
+			return false
+		}
+		data, err := read(root, name, "")
+		return err == nil && bytes.Equal(data, tag[:])
+	}
+	release := func() error {
+		if err := f.Close(); err != nil {
+			return err
+		}
+		if !owns() {
+			return ErrBlocked
+		}
+		return root.Remove(name)
+	}
+	return owns, release, nil
+}
+
 func (c Continuous) Drain(ctx context.Context) (err error) {
 	if !caseID.MatchString(c.Case) || c.Root == nil || c.Next == nil || c.Run == nil {
 		return invalid
@@ -30,21 +71,21 @@ func (c Continuous) Drain(ctx context.Context) (err error) {
 		return ErrBlocked
 	}
 	lock := "continuous-" + c.Case + ".lock"
-	f, e := c.Root.OpenFile(lock, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+	owns, release, e := acquireContinuous(c.Root, lock)
 	if e != nil {
 		return ErrBlocked
 	}
-	defer func() { err = errors.Join(err, f.Close(), c.Root.Remove(lock)) }()
+	defer func() { err = errors.Join(err, release()) }()
 	seen := map[string]bool{}
 	for {
-		if blocked() {
+		if blocked() || !owns() {
 			return ErrBlocked
 		}
 		step, e := c.Next(ctx)
 		if e != nil {
 			return e
 		}
-		if blocked() {
+		if blocked() || !owns() {
 			return ErrBlocked
 		}
 		if step == "" {
