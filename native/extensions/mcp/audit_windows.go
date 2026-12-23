@@ -61,21 +61,12 @@ func (e auditEvent) proof() string {
 	}
 	return fmt.Sprintf("%x", sha256.Sum256([]byte(ascii.String())))
 }
-func (s *AuditSummary) consume(ctx context.Context, b []byte) error {
+func (s *AuditSummary) consume(ctx context.Context, b []byte, visit func(auditEvent)) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if !utf8.Valid(b) {
-		return ErrAudit
-	}
-	var fields map[string]json.RawMessage
-	if json.Unmarshal(b, &fields) != nil || len(fields) != 9 {
-		return ErrAudit
-	}
-	for _, k := range []string{"seq", "at", "actor", "project", "action", "target", "outcome", "previous", "hash"} {
-		if len(fields[k]) == 0 || string(fields[k]) == "null" {
-			return ErrAudit
-		}
+	if err := validateEventFields(b); err != nil {
+		return err
 	}
 	var e auditEvent
 	if json.Unmarshal(b, &e) != nil || e.Seq != s.Events+1 || e.Previous != s.Head || e.At < 0 || math.IsInf(e.At, 0) || e.Hash != e.proof() {
@@ -83,10 +74,13 @@ func (s *AuditSummary) consume(ctx context.Context, b []byte) error {
 	}
 	s.Events = e.Seq
 	s.Head = e.Hash
+	if visit != nil {
+		visit(e)
+	}
 	return nil
 }
 
-func (s *AuditSummary) segment(ctx context.Context, root *os.Root, b []byte) error {
+func (s *AuditSummary) segment(ctx context.Context, root *os.Root, b []byte, visit func(auditEvent)) error {
 	var part struct {
 		Name, Digest string
 		Last         int64
@@ -108,7 +102,7 @@ func (s *AuditSummary) segment(ctx context.Context, root *os.Root, b []byte) err
 	scan := bufio.NewScanner(io.TeeReader(f, h))
 	scan.Buffer(make([]byte, 4096), 1<<20)
 	for scan.Scan() {
-		if err := s.consume(ctx, scan.Bytes()); err != nil {
+		if err := s.consume(ctx, scan.Bytes(), visit); err != nil {
 			return err
 		}
 	}
@@ -129,11 +123,17 @@ const currentSQL = `SELECT json_object('seq',seq,'at',CASE WHEN typeof(at)='real
  FROM audit ORDER BY seq`
 
 func history(ctx context.Context, db connection, root *os.Root) (AuditSummary, int64, error) {
+	return visitHistory(ctx, db, root, nil)
+}
+
+// The observer may update private accumulators only. Discard all observed
+// results if a later segment checksum, anchor or event fails verification.
+func visitHistory(ctx context.Context, db connection, root *os.Root, visit func(auditEvent)) (AuditSummary, int64, error) {
 	s := AuditSummary{Head: strings.Repeat("0", 64)}
 	if err := ctx.Err(); err != nil {
 		return AuditSummary{}, 0, err
 	}
-	if err := db.rows(archivedSQL, func(b []byte) error { return s.segment(ctx, root, b) }); err != nil {
+	if err := db.rows(archivedSQL, func(b []byte) error { return s.segment(ctx, root, b, visit) }); err != nil {
 		return AuditSummary{}, 0, err
 	}
 	b, err := db.one(anchorSQL)
@@ -144,7 +144,7 @@ func history(ctx context.Context, db connection, root *os.Root) (AuditSummary, i
 	if err != nil || json.Unmarshal(b, &a) != nil || a.Seq == nil || *a.Seq != s.Events || a.Hash != s.Head {
 		return AuditSummary{}, 0, ErrAudit
 	}
-	if err := db.rows(currentSQL, func(b []byte) error { return s.consume(ctx, b) }); err != nil {
+	if err := db.rows(currentSQL, func(b []byte) error { return s.consume(ctx, b, visit) }); err != nil {
 		return AuditSummary{}, 0, err
 	}
 	return s, s.Events - *a.Seq, ctx.Err()
@@ -168,4 +168,20 @@ func (s Store) VerifyAudit(ctx context.Context) (AuditSummary, error) {
 		return AuditSummary{}, err
 	}
 	return result, nil
+}
+
+func validateEventFields(b []byte) error {
+	if !utf8.Valid(b) {
+		return ErrAudit
+	}
+	var fields map[string]json.RawMessage
+	if json.Unmarshal(b, &fields) != nil || len(fields) != 9 {
+		return ErrAudit
+	}
+	for _, k := range []string{"seq", "at", "actor", "project", "action", "target", "outcome", "previous", "hash"} {
+		if len(fields[k]) == 0 || string(fields[k]) == "null" {
+			return ErrAudit
+		}
+	}
+	return nil
 }

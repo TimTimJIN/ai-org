@@ -42,6 +42,10 @@ def main(source):
                             "PRIVATE_INPUT", "done", None if i % 2 else "照合😀", i, i + .125))
             expected = [dict(r) for r in db.execute(
                 "SELECT id,project,status,detail,updated FROM jobs ORDER BY created DESC LIMIT 30")]
+        issues = [dict(job_id=f"{i:032x}", reason="missing_history") for i in range(34)]
+        if call("check-jobs") != dict(scope="offline_registered_research_jobs_and_job_id_reports_only",
+                                      checked=34, issues=issues):
+            raise ValueError("job history mismatch")
         state.audit("client", "one", "fixture", "PRIVATE_INPUT", "ok")
         before = state.verify_audit()
         if call("verify-audit") != before or call("status") != dict(
@@ -93,7 +97,7 @@ def main(source):
             raise ValueError("audit mismatch")
         print("PASS pending, bound, published unbound, content and owner conflicts")
         next((directory / "audit-archive").glob("*.jsonl")).write_bytes(b"broken")
-        for cmd in ("status", "verify-audit", "check-bindings", "archive-audit"):
+        for cmd in ("status", "verify-audit", "check-bindings", "check-jobs", "archive-audit"):
             call(cmd, 1)
         print("PASS empty, latest 30/34, status, verify, lock, archive, reopen, corruption, exits")
 
