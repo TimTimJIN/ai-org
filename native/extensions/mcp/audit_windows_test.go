@@ -19,6 +19,22 @@ func TestLegacyAudit(t *testing.T) {
 	}
 	s := Store{filepath.Join(dir, "state.sqlite3"), map[string]bool{"one": true}}
 	ctx := context.Background()
+	if os.Getenv("AI_ORG_AUDIT_INVALID") == "rotate" {
+		a, e := s.VerifyAudit(ctx)
+		if e != nil || a.Events != 5001 || a.Segments != 1 {
+			t.Fatal("pre", a, e)
+		}
+		p := Principal{"one", "client", []string{"cases:read"}}
+		r, e := s.AuditedRegistration(ctx, p, "one", strings.Repeat("1", 32))
+		if e != nil || r.Status != "confirmed" {
+			t.Fatal("rotate", r, e)
+		}
+		a, e = s.VerifyAudit(ctx)
+		if e != nil || a.Events != 5003 || a.Segments != 2 {
+			t.Fatal("post", a, e)
+		}
+		return
+	}
 	if os.Getenv("AI_ORG_AUDIT_INVALID") == "1" {
 		if _, err := s.VerifyAudit(ctx); err == nil {
 			t.Fatal("accepted invalid archive")

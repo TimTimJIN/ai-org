@@ -71,6 +71,24 @@ def main():
         check(1)
         with state.connect() as db:
             db.execute("UPDATE audit_anchor SET seq=1")
+        with state.connect() as db:
+            for i in range(5000-6):
+                state.event(db,"client","one","fixture",str(i),"ok")
+        check("rotate")
+        report=state.verify_audit()
+        if report["events"]!=5003 or report["segments"]!=2:
+            raise ValueError("legacy rotation readback failed")
+        with state.connect() as db:
+            try:
+                db.execute("DELETE FROM audit")
+            except sqlite3.IntegrityError:
+                pass
+            else:
+                raise ValueError("delete guard missing")
+        state.audit("client","one","fixture","continued","ok")
+        if state.verify_audit()["events"]!=5004:
+            raise ValueError("legacy append failed")
+        print("PASS 5004 events, 2 segments, delete guard",flush=True)
         next((Path(directory)/"audit-archive").glob("*.jsonl")).write_bytes(b"broken")
         check(1)
 if __name__=="__main__":

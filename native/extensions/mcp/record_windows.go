@@ -37,8 +37,10 @@ func (s Store) recordLookup(ctx context.Context, p Principal, project, action, i
 			if err != nil {
 				return err
 			}
-			if n >= 5000 {
-				return ErrRotation
+			if n >= rotateAfter {
+				if e := rotate(ctx, db, root, summary); e != nil {
+					return e
+				}
 			}
 			now := time.Now()
 			at := float64(now.Unix()) + float64(now.Nanosecond())/1e9
@@ -62,19 +64,28 @@ func (s Store) recordLookup(ctx context.Context, p Principal, project, action, i
 // AuditedJob is for an isolated writable migration copy only. The read result
 // is never returned if audit persistence fails. No production route calls it.
 func (s Store) AuditedJob(ctx context.Context, p Principal, project, id string) (Job, error) {
-	if err := s.recordLookup(ctx, p, project, "get_job", id, "attempt"); err != nil {
-		return Job{}, err
+	return audited(ctx, s, p, project, id, "get_job", s.GetJob)
+}
+
+func (s Store) AuditedRegistration(ctx context.Context, p Principal, project, id string) (Registration, error) {
+	return audited(ctx, s, p, project, id, "get_registration", s.GetRegistration)
+}
+
+func audited[T any](ctx context.Context, s Store, p Principal, project, id, action string, read func(context.Context, Principal, string, string) (T, error)) (T, error) {
+	var zero T
+	if err := s.recordLookup(ctx, p, project, action, id, "attempt"); err != nil {
+		return zero, err
 	}
 	if !s.readAllowed(p, project, id) {
-		return Job{}, ErrUnavailable
+		return zero, ErrUnavailable
 	}
-	j, err := s.GetJob(ctx, p, project, id)
+	j, err := read(ctx, p, project, id)
 	outcome := "ok"
 	if err != nil {
 		outcome = "failed"
 	}
-	if e := s.recordLookup(ctx, p, project, "get_job", id, outcome); e != nil {
-		return Job{}, e
+	if e := s.recordLookup(ctx, p, project, action, id, outcome); e != nil {
+		return zero, e
 	}
 	return j, err
 }

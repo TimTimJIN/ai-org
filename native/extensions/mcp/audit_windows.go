@@ -21,7 +21,7 @@ import (
 )
 
 var ErrAudit = errors.New("invalid audit history")
-var ErrRotation = errors.New("offline audit rotation required")
+var ErrRotation = errors.New("audit rotation failed")
 var segmentName = regexp.MustCompile("^[a-f0-9]{32}[.]jsonl$")
 
 type AuditSummary struct {
