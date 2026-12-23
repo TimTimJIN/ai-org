@@ -37,13 +37,16 @@ type Store struct {
 }
 
 func (s Store) readAllowed(principal Principal, project, id string) bool {
+	return s.projectAllowed(principal, project) && jobID.MatchString(id)
+}
+func (s Store) projectAllowed(principal Principal, project string) bool {
 	allowed := false
 	for _, scope := range principal.Scopes {
 		if scope == "cases:read" {
 			allowed = true
 		}
 	}
-	return allowed && principal.ClientID != "" && principal.Subject == project && projectID.MatchString(project) && s.Projects[project] && jobID.MatchString(id)
+	return allowed && projectID.MatchString(principal.ClientID) && principal.Subject == project && projectID.MatchString(project) && s.Projects[project]
 }
 
 func (s Store) read(ctx context.Context, principal Principal, project, id, sql string) ([]byte, error) {
@@ -65,6 +68,9 @@ func (s Store) GetJob(ctx context.Context, principal Principal, project, id stri
 	if err != nil {
 		return Job{}, err
 	}
+	return decodeJob(raw, id)
+}
+func decodeJob(raw []byte, id string) (Job, error) {
 	var j Job
 	if json.Unmarshal(raw, &j) != nil || j.ID != id || j.Status == "" {
 		return Job{}, ErrStorage
@@ -73,4 +79,4 @@ func (s Store) GetJob(ctx context.Context, principal Principal, project, id stri
 }
 
 const query = `SELECT json_object('id',id,'case_id',case_id,'profile',profile,'status',status,
-'detail',detail,'created',created,'updated',updated) FROM jobs WHERE project=? AND id=?`
+'detail',detail,'created',json(printf('%!.17g',created)),'updated',json(printf('%!.17g',updated))) FROM jobs WHERE project=? AND id=?`

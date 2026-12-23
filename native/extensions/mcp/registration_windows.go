@@ -23,6 +23,9 @@ func (s Store) GetRegistration(ctx context.Context, p Principal, project, id str
 	if e != nil {
 		return Registration{}, e
 	}
+	return decodeRegistration(raw, id)
+}
+func decodeRegistration(raw []byte, id string) (Registration, error) {
 	var flag struct{ Confirmed *int }
 	if json.Unmarshal(raw, &flag) != nil || flag.Confirmed == nil {
 		return Registration{}, ErrStorage
