@@ -93,6 +93,12 @@ func main() {
 		}
 	}
 	files := os.Args[1:]
+	if len(files) == 1 && files[0] == "-cohort" {
+		if !printCohort(pkgs) {
+			os.Exit(1)
+		}
+		return
+	}
 	reverse := len(files) > 0 && files[0] == "-compare-reverse"
 	measure := reverse || len(files) > 0 && files[0] == "-compare"
 	iterate := len(files) > 0 && files[0] == "-iterate"
