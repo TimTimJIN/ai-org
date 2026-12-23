@@ -107,10 +107,10 @@ func inspectBuild(home, evidence string) (release, error) {
 	return r, err
 }
 
-// Cache counts are informational only. No extra file is executed, and a
+// Cache content is compared as opaque bytes. No extra file is executed, and a
 // rebuild digest is a local comparison, not approval or proof of provenance.
 type installedInventory struct {
-	Binary                 string
+	Binary, Cache          string
 	GitMetadata            bool
 	CacheFiles, OtherFiles int
 	Fingerprint            string
@@ -119,6 +119,7 @@ type installedInventory struct {
 func inventory(root *os.Root, seen map[string]bool, evidence, revision string) (installedInventory, error) {
 	inv := installedInventory{Binary: "missing"}
 	digest := sha256.New()
+	cache := sha256.New()
 	err := fs.WalkDir(root.FS(), ".", func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
@@ -153,6 +154,12 @@ func inventory(root *os.Root, seen map[string]bool, evidence, revision string) (
 			digest.Write([]byte(hash))
 			inv.Binary = verifyDigest(evidence, revision, hash)
 		case filepath.Base(filepath.Dir(name)) == "__pycache__" && filepath.Ext(name) == ".pyc":
+			hash, e := binaryDigest(root, name, info)
+			if e != nil {
+				return e
+			}
+			digest.Write([]byte(hash))
+			cache.Write([]byte(path + "\x00" + hash + "\x00"))
 			inv.CacheFiles++
 		default:
 			inv.OtherFiles++
@@ -161,6 +168,9 @@ func inventory(root *os.Root, seen map[string]bool, evidence, revision string) (
 	})
 	if err != nil || len(seen) != 0 {
 		return installedInventory{}, errors.New("incomplete installation inventory")
+	}
+	if inv.CacheFiles > 0 {
+		inv.Cache = verifyArtifact(evidence, "cache-", revision, hex.EncodeToString(cache.Sum(nil)))
 	}
 	inv.Fingerprint = hex.EncodeToString(digest.Sum(nil))
 	return inv, nil
@@ -182,13 +192,16 @@ func binaryDigest(root *os.Root, name string, info fs.FileInfo) (string, error) 
 }
 
 func verifyDigest(dir, revision, hash string) string {
+	return verifyArtifact(dir, "native-", revision, hash)
+}
+func verifyArtifact(dir, prefix, revision, hash string) string {
 	if dir == "" || len(revision) != 40 {
 		return "unverified"
 	}
 	if _, e := hex.DecodeString(revision); e != nil {
 		return "unverified"
 	}
-	path := filepath.Join(dir, "native-"+revision+".sha256")
+	path := filepath.Join(dir, prefix+revision+".sha256")
 	st, e := os.Lstat(path)
 	if e != nil || !st.Mode().IsRegular() || st.Size() > 66 {
 		return "unverified"

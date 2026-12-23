@@ -148,7 +148,7 @@ func verifyDelivery(a audit, commit string, r release, contains func(string, str
 	if a.Stage != "accepted" && a.Stage != "acceptance_pending" {
 		return a
 	}
-	if r.Inventory.Binary != "matched" || r.Inventory.OtherFiles != 0 {
+	if r.Inventory.Binary != "matched" || r.Inventory.OtherFiles != 0 || (r.Inventory.CacheFiles > 0 && r.Inventory.Cache != "matched") {
 		a.Missing = append(a.Missing, "installed_extras")
 		a.Stage = "release_pending"
 	}

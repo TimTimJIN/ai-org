@@ -95,7 +95,7 @@ func TestAdditionalFiles(t *testing.T) {
 			t.Fatal(inv, e)
 		}
 		a := verifyDelivery(audit{Stage: "accepted"}, "change", release{Inventory: inv, Tracking: delta{Base: "x"}, Installed: delta{Base: "x"}}, func(string, string) bool { return true })
-		if (a.Stage == "accepted") != (binary == "matched" && other == 0) {
+		if (a.Stage == "accepted") != (binary == "matched" && other == 0 && (cache == 0 || inv.Cache == "matched")) {
 			t.Fatal(a)
 		}
 		return inv
@@ -134,6 +134,24 @@ func TestAdditionalFiles(t *testing.T) {
 	put("native/__pycache__/sample.pyc")
 	if before.Fingerprint == check("matched", 1, 0).Fingerprint {
 		t.Fatal("cache not counted")
+	}
+	if check("matched", 1, 0).Cache != "unverified" {
+		t.Fatal("missing cache receipt")
+	}
+	name := "native/__pycache__/sample.pyc"
+	hash := fmt.Sprintf("%x", sha256.Sum256([]byte("abc")))
+	receipt := fmt.Sprintf("%x", sha256.Sum256([]byte(name+"\x00"+hash+"\x00")))
+	if err = os.WriteFile(filepath.Join(evidence, "cache-"+rev+".sha256"), []byte(receipt), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if check("matched", 1, 0).Cache != "matched" {
+		t.Fatal("cache mismatch")
+	}
+	if err = r.WriteFile(name, []byte("xyz"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if check("matched", 1, 0).Cache != "mismatch" {
+		t.Fatal("changed cache accepted")
 	}
 	put("native/__pycache__/other.py")
 	check("matched", 1, 1)
