@@ -38,6 +38,7 @@ type sample struct {
 	Valid                   bool
 }
 type comparison struct {
+	FullFirst                bool
 	Inconsistent             []string
 	Changed, Selected        int
 	FullFallback             bool
@@ -109,12 +110,20 @@ func (s sample) covers(expected []string) bool {
 	return true
 }
 func compare(files, targets, all []string, run func([]string) sample) comparison {
-	r := comparison{Changed: len(files), Selected: len(targets), FullFallback: slices.Contains(targets, "./...")}
+	return orderedComparison(files, targets, all, run, false)
+}
+func orderedComparison(files, targets, all []string, run func([]string) sample, reverse bool) comparison {
+	r := comparison{FullFirst: reverse, Changed: len(files), Selected: len(targets), FullFallback: slices.Contains(targets, "./...")}
+	if reverse {
+		r.FullFresh = run([]string{"./..."})
+	}
 	if !r.FullFallback {
 		r.SelectedFresh = run(targets)
 		r.SelectedFresh.Valid = r.SelectedFresh.Valid && r.SelectedFresh.covers(targets)
 	}
-	r.FullFresh = run([]string{"./..."})
+	if !reverse {
+		r.FullFresh = run([]string{"./..."})
+	}
 	if len(all) > 0 {
 		r.FullFresh.Valid = r.FullFresh.Valid && r.FullFresh.covers(all)
 	}
@@ -142,12 +151,12 @@ func compare(files, targets, all []string, run func([]string) sample) comparison
 	}
 	return r
 }
-func printComparison(files, targets []string, pkgs []pkg) {
+func printComparison(files, targets []string, pkgs []pkg, reverse bool) {
 	var all []string
 	for _, p := range pkgs {
 		all = append(all, p.ImportPath)
 	}
-	r := compare(files, targets, all, timed)
+	r := orderedComparison(files, targets, all, timed, reverse)
 	if err := json.NewEncoder(os.Stdout).Encode(r); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)

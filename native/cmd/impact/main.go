@@ -93,7 +93,8 @@ func main() {
 		}
 	}
 	files := os.Args[1:]
-	measure := len(files) > 0 && files[0] == "-compare"
+	reverse := len(files) > 0 && files[0] == "-compare-reverse"
+	measure := reverse || len(files) > 0 && files[0] == "-compare"
 	iterate := len(files) > 0 && files[0] == "-iterate"
 	if iterate || measure {
 		files = files[1:]
@@ -103,7 +104,7 @@ func main() {
 	}
 	targets := selectTests(pkgs, files)
 	if measure {
-		printComparison(files, targets, pkgs)
+		printComparison(files, targets, pkgs, reverse)
 		return
 	}
 	fmt.Println("packages", strings.Join(targets, " "))

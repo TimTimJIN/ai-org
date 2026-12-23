@@ -93,15 +93,8 @@ func Inspect(root *os.Root, id string, at time.Time) (Plan, error) {
 		return state("no_queue")
 	}
 	var q queue
-	if decode(b, &q) != nil || q.Case != id || q.Project == "" || len(q.Steps) == 0 || len(q.Steps) > 200 {
+	if decode(b, &q) != nil || !q.validFor(id) {
 		return p, invalid
-	}
-	seen := map[string]bool{}
-	for _, step := range q.Steps {
-		if !stepID.MatchString(step.ID) || seen[step.ID] || strings.TrimSpace(step.Task) == "" || strings.ContainsRune(step.Task, 0) || utf8.RuneCountInString(step.Task) > 4000 {
-			return p, invalid
-		}
-		seen[step.ID] = true
 	}
 	hash := sha256.Sum256(b)
 	p.Digest = hex.EncodeToString(hash[:])
@@ -149,4 +142,18 @@ func LockedBy(root *os.Root, id, run string) bool {
 		Run  string `json:"run_id"`
 	}
 	return e == nil && json.Unmarshal(b, &lock) == nil && lock.Case == id && lock.Run == run
+}
+
+func (q queue) validFor(id string) bool {
+	if q.Case != id || q.Project == "" || len(q.Steps) == 0 || len(q.Steps) > 200 {
+		return false
+	}
+	seen := map[string]bool{}
+	for _, step := range q.Steps {
+		if !stepID.MatchString(step.ID) || seen[step.ID] || strings.TrimSpace(step.Task) == "" || strings.ContainsRune(step.Task, 0) || utf8.RuneCountInString(step.Task) > 4000 {
+			return false
+		}
+		seen[step.ID] = true
+	}
+	return true
 }

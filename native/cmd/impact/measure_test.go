@@ -53,3 +53,23 @@ func TestCompare(t *testing.T) {
 		t.Fatal(r)
 	}
 }
+
+func TestReverseOrder(t *testing.T) {
+	var calls []string
+	run := func(targets []string) sample {
+		calls = append(calls, targets[0])
+		return sample{Valid: true, Passed: 1, Milliseconds: 1, outcomes: map[string]string{"x": "pass"}}
+	}
+	for _, tc := range []struct {
+		target string
+		want   []string
+	}{
+		{"x", []string{"./...", "x"}}, {"./...", []string{"./..."}},
+	} {
+		calls = nil
+		r := orderedComparison(nil, []string{tc.target}, []string{"x"}, run, true)
+		if !r.FullFirst || !slices.Equal(calls, tc.want) || (r.SavedPercent == nil) != r.FullFallback {
+			t.Fatal(r, calls)
+		}
+	}
+}

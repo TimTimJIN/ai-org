@@ -113,10 +113,7 @@ func (b Board) Select(owner string, at time.Time) (Selection, error) {
 	}
 	items := map[string]Work{}
 	for _, w := range b.Items {
-		if w.Observation != "" && (!stepID.MatchString(w.Observation) || w.Accepted) {
-			return Selection{}, invalid
-		}
-		if !stepID.MatchString(w.ID) || items[w.ID].ID != "" || w.Priority < 0 || w.EstimateMinutes < 0 || w.Commit != "" && !revisionID.MatchString(w.Commit) || w.Accepted && !w.Released || w.Released && (!w.Criteria || !w.Tests || !w.Claude || !w.Gemini || w.Commit == "") {
+		if items[w.ID].ID != "" || !w.valid() {
 			return Selection{}, invalid
 		}
 		items[w.ID] = w
@@ -272,4 +269,20 @@ func LoadBoard(dir string, revision int) (Board, error) {
 	}
 	_, e = b.Select(b.Owner, time.Now())
 	return b, e
+}
+
+func (w Work) valid() bool {
+	if !stepID.MatchString(w.ID) || w.Priority < 0 || w.EstimateMinutes < 0 {
+		return false
+	}
+	if w.Observation != "" && (!stepID.MatchString(w.Observation) || w.Accepted) {
+		return false
+	}
+	if w.Commit != "" && !revisionID.MatchString(w.Commit) {
+		return false
+	}
+	if !w.Released {
+		return !w.Accepted
+	}
+	return w.Criteria && w.Tests && w.Claude && w.Gemini && w.Commit != ""
 }

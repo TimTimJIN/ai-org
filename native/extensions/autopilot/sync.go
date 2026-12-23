@@ -48,37 +48,10 @@ func PlanSync(updates []Update, observations []Observation) ([]SyncPlan, error) 
 		if !ok {
 			p.Action = "refetch"
 		} else if o.ID == u.ID && o.Case == u.Case && strings.Contains(o.Body, u.Case) {
-			count, latest := 0, 0
-			ordered := true
-			prefix := "## ai-org-sync-" + u.ID + "-r"
-			for _, line := range strings.Split(o.Body, "\n") {
-				if suffix, ok := strings.CutPrefix(strings.TrimSpace(line), prefix); ok {
-					n, err := strconv.Atoi(suffix)
-					if err != nil || n < 1 || strconv.Itoa(n) != suffix {
-						return nil, invalid
-					}
-					if n != latest+1 {
-						ordered = false
-					}
-					latest = n
-				} else if strings.Contains(line, "ai-org-sync-") {
-					ordered = false
-				}
-				if strings.TrimSpace(line) == "## "+marker {
-					count++
-				}
-			}
-			switch {
-			case !ordered || latest > u.Revision || latest > 0 && o.Status != "進行中":
-				p.Action = "inspect"
-			case count == 1 && strings.Contains("\n"+o.Body+"\n", "\n## "+marker+"\n\n"+u.Note+"\n"):
-				p.Action = "ack"
-			case count != 0 || strings.Contains(o.Body, marker) || latest != u.Revision-1:
-				p.Action = "inspect"
-			case o.Status == "進行中":
-				p.Action = "append"
-			case o.Status == "未着手":
-				p.Action = "start"
+			var err error
+			p, err = u.match(o, p)
+			if err != nil {
+				return nil, err
 			}
 		}
 		plans = append(plans, p)
@@ -161,4 +134,41 @@ func PlanHistory(updates []Update, observations []Observation) ([]SyncPlan, erro
 		}
 	}
 	return plans, nil
+}
+
+func (u Update) match(o Observation, p SyncPlan) (SyncPlan, error) {
+	marker := p.Marker
+	count, latest := 0, 0
+	ordered := true
+	prefix := "## ai-org-sync-" + u.ID + "-r"
+	for _, line := range strings.Split(o.Body, "\n") {
+		if suffix, ok := strings.CutPrefix(strings.TrimSpace(line), prefix); ok {
+			n, err := strconv.Atoi(suffix)
+			if err != nil || n < 1 || strconv.Itoa(n) != suffix {
+				return SyncPlan{}, invalid
+			}
+			if n != latest+1 {
+				ordered = false
+			}
+			latest = n
+		} else if strings.Contains(line, "ai-org-sync-") {
+			ordered = false
+		}
+		if strings.TrimSpace(line) == "## "+marker {
+			count++
+		}
+	}
+	switch {
+	case !ordered || latest > u.Revision || latest > 0 && o.Status != "進行中":
+		p.Action = "inspect"
+	case count == 1 && strings.Contains("\n"+o.Body+"\n", "\n## "+marker+"\n\n"+u.Note+"\n"):
+		p.Action = "ack"
+	case count != 0 || strings.Contains(o.Body, marker) || latest != u.Revision-1:
+		p.Action = "inspect"
+	case o.Status == "進行中":
+		p.Action = "append"
+	case o.Status == "未着手":
+		p.Action = "start"
+	}
+	return p, nil
 }

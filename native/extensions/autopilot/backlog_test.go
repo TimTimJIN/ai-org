@@ -204,3 +204,22 @@ func TestBoard(t *testing.T) {
 		t.Fatal("corrupt")
 	}
 }
+
+func TestReleaseEvidenceMatrix(t *testing.T) {
+	for mask := 0; mask < 256; mask++ {
+		w := Work{ID: "work", Criteria: mask&1 != 0, Tests: mask&2 != 0, Claude: mask&4 != 0, Gemini: mask&8 != 0, Released: mask&32 != 0, Accepted: mask&64 != 0}
+		if mask&16 != 0 {
+			w.Commit = "deadbee"
+		}
+		if mask&128 != 0 {
+			w.Observation = "24h"
+		}
+		want := !w.Accepted || (w.Released && w.Observation == "")
+		if w.Released && mask&31 != 31 {
+			want = false
+		}
+		if w.valid() != want {
+			t.Fatalf("mask %08b: want %v", mask, want)
+		}
+	}
+}
