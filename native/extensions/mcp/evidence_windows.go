@@ -36,7 +36,7 @@ func (s Store) finishFixture(ctx context.Context, j workerJob, status, detail st
 const statusMarker = "<!-- ai-org:mcp-status -->"
 const statusBreak = "\n---\n\n"
 
-func updatedStatus(previous []byte, status, detail string) ([]byte, error) {
+func (r *execution) updatedStatus(previous []byte, status, detail string) ([]byte, error) {
 	if !utf8.Valid(previous) {
 		return nil, ErrStorage
 	}
@@ -51,7 +51,11 @@ func updatedStatus(previous []byte, status, detail string) ([]byte, error) {
 			break
 		}
 	}
-	head := "# MCP 調査状況\n" + statusMarker + "\n更新: " + time.Now().Format("2006-01-02") + "\n状態: " + status + "\n担当: MCP research\n\n" + detail
+	heading := "# MCP 調査状況"
+	if r.pc != nil {
+		heading = "# MCP PC作業状況"
+	}
+	head := heading + "\n" + statusMarker + "\n更新: " + time.Now().Format("2006-01-02") + "\n状態: " + status + "\n担当: " + r.actor() + "\n\n" + detail
 	return []byte(head + statusBreak + text), nil
 }
 func (r *execution) writeStatus(f *casestore.Store, status, detail string) error {
@@ -60,7 +64,7 @@ func (r *execution) writeStatus(f *casestore.Store, status, detail string) error
 		if e != nil {
 			return e
 		}
-		raw, e := updatedStatus(prev, status, detail)
+		raw, e := r.updatedStatus(prev, status, detail)
 		if e != nil {
 			return e
 		}

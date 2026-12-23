@@ -15,6 +15,7 @@ import (
 type FixtureAdapter func(context.Context, string, func() error) error
 
 type execution struct {
+	pc     *pcRun
 	worker ResearchWorker
 	job    workerJob
 	edit   *editing.Manager
@@ -25,6 +26,9 @@ func (w ResearchWorker) RunFixture(ctx context.Context, adapter FixtureAdapter) 
 	return singleStep(w.runFixture(ctx, adapter, nil))
 }
 func (w ResearchWorker) runFixture(ctx context.Context, adapter FixtureAdapter, report FixtureReport) (WorkerStep, error) {
+	return w.runBound(ctx, adapter, report, nil)
+}
+func (w ResearchWorker) runBound(ctx context.Context, adapter FixtureAdapter, report FixtureReport, pc *pcRun) (WorkerStep, error) {
 	s := w.Queue.Service.DB
 	dir := filepath.Dir(s.Path)
 	if (adapter == nil && report == nil) || !fixtureRoot(dir) || !fixtureRoot(filepath.Dir(w.Queue.Service.Cases)) {
@@ -34,11 +38,15 @@ func (w ResearchWorker) runFixture(ctx context.Context, adapter FixtureAdapter, 
 	e := s.whileStopped(func() error {
 		var j workerJob
 		var err error
-		step, err = w.claimLocked(ctx, &j)
+		if pc == nil {
+			step, err = w.claimLocked(ctx, &j)
+		} else {
+			step, err = pc.claim(ctx, w, &j)
+		}
 		if err != nil || step.Status != "running" {
 			return err
 		}
-		run := execution{worker: w, job: j}
+		run := execution{worker: w, job: j, pc: pc}
 		status, detail := run.execute(ctx, adapter, report)
 		step.Status = status
 		// Stop requests cancel work, not the bounded terminal bookkeeping.
@@ -81,13 +89,13 @@ func (r *execution) execute(ctx context.Context, adapter FixtureAdapter, report 
 	}
 	defer f.Close()
 	r.edit = editing.New(f)
-	r.token, e = r.edit.Acquire("MCP research " + r.job.ID)
+	r.token, e = r.edit.Acquire(r.actor() + " " + r.job.ID)
 	if e != nil {
 		return "cancelled", "Case paused or busy"
 	}
 	defer func() {
 		if recover() != nil {
-			status, detail = "failed", "Research did not complete"
+			status, detail = "failed", r.failureDetail()
 		}
 		var statusErr error
 		if ctx.Err() == nil && status != "stopped" && status != "cancelled" {
@@ -121,7 +129,7 @@ func (r *execution) execute(ctx context.Context, adapter FixtureAdapter, report 
 		return "stopped", "Stopped without automatic retry"
 	}
 	if err != nil {
-		return "failed", "Research did not complete"
+		return "failed", r.failureDetail()
 	}
 	if report != nil {
 		if err = r.publishReport(ctx, f, task, body); err != nil {
@@ -151,16 +159,16 @@ func (r *execution) ready() bool {
 
 func (r *execution) task(ctx context.Context) (string, error) {
 	j := r.job
-	if ctx.Err() != nil || !r.worker.clientAllowed(j) {
+	if ctx.Err() != nil {
 		return "", ErrDenied
 	}
 	var b []byte
 	e := withDB(r.worker.Queue.Service.DB.Path, readOnly, func(db connection) error {
 		var err error
-		b, err = j.runningTask(db)
+		b, err = r.readTask(db)
 		return err
 	})
-	if e != nil || !(ResearchInput{j.Case, j.Profile, "fixture", string(b)}).valid() {
+	if e != nil {
 		return "", ErrOperation
 	}
 	st, e := r.edit.Status(r.token)
