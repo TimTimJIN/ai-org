@@ -15,6 +15,11 @@ func continuousModels(jar string) {
 		code       int
 	}{
 		{"none", "No error has been found", 0},
+		{"fabricated", "Action property NoPhantom is violated", 13},
+		{"singleStart", "Action property PairedStart is violated", 13},
+		{"singleEnd", "Action property PairedEnd is violated", 13},
+		{"late", "Action property Paused is violated", 13},
+		{"unfair", "Temporal property Progress was violated", 13},
 		{"race", "Invariant Exclusive is violated", 12},
 		{"stop", "Action property NoStart is violated", 13},
 		{"replay", "Action property NoReplay is violated", 13},
@@ -43,7 +48,7 @@ func continuousTrial(jar, fault, msg string, code int) {
 		}
 	}
 	out := run(dir, "", code, "java", "-cp", jar, "tlc2.TLC", "-workers", "1", "Continuous")
-	if !strings.Contains(out, msg) || code == 0 && !strings.Contains(out, ", 36 distinct states found,") {
+	if !strings.Contains(out, msg) || code == 0 && !strings.Contains(out, ", 80 distinct states found,") {
 		panic(out)
 	}
 	for _, line := range strings.Split(out, "\n") {
