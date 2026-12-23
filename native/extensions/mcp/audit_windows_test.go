@@ -21,6 +21,25 @@ func TestLegacyAudit(t *testing.T) {
 	s := Store{filepath.Join(dir, "state.sqlite3"), map[string]bool{"one": true}}
 	ctx := context.Background()
 	switch os.Getenv("AI_ORG_AUDIT_INVALID") {
+	case "maintenance":
+		if ok, e := s.SamplePending(ctx, "legacy", "one"); ok || e != nil {
+			t.Fatal("legacy sample", ok, e)
+		}
+		if ok, e := s.SamplePending(ctx, "native", "one"); !ok || e != nil {
+			t.Fatal("new sample", ok, e)
+		}
+		before, e := s.VerifyAudit(ctx)
+		if e != nil || before.Events != 5010 || before.Segments != 3 {
+			t.Fatal(before, e)
+		}
+		result, e := s.ArchiveAudit(ctx)
+		if e != nil || result.Head != before.Head || result.Archived != 4 || !segmentName.MatchString(result.File) {
+			t.Fatal(result, e)
+		}
+		if result, e = s.ArchiveAudit(ctx); e != nil || result != (ArchiveResult{}) {
+			t.Fatal(result, e)
+		}
+		return
 	case "reverse":
 		root, err := os.OpenRoot(dir)
 		if err != nil {

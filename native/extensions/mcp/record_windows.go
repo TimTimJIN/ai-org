@@ -4,7 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"os"
-	"path/filepath"
+
 	"strconv"
 	"time"
 )
@@ -26,39 +26,35 @@ func (s Store) recordLookup(ctx context.Context, p Principal, project, action, i
 	} else if !projectID.MatchString(p.ClientID) {
 		return ErrUnavailable
 	}
-	root, err := os.OpenRoot(filepath.Dir(s.Path))
-	if err != nil {
-		return ErrStorage
-	}
-	defer root.Close()
-	return withDB(s.Path, readWrite, func(db connection) error {
-		return db.transaction(true, func() error {
-			summary, n, err := history(ctx, db, root)
-			if err != nil {
-				return err
-			}
-			if n >= rotateAfter {
-				if e := rotate(ctx, db, root, summary); e != nil {
-					return e
-				}
-			}
-			now := time.Now()
-			at := float64(now.Unix()) + float64(now.Nanosecond())/1e9
-			e := auditEvent{Seq: summary.Events + 1, At: at, Actor: p.ClientID, Project: project, Action: action, Target: id, Outcome: outcome, Previous: summary.Head}
-			e.Hash = e.proof()
-			if err := db.rows(insertSQL, nil, strconv.FormatInt(e.Seq, 10), strconv.FormatFloat(at, 'f', -1, 64),
-				e.Actor, e.Project, e.Action, e.Target, e.Outcome, e.Previous, e.Hash); err != nil {
-				return err
-			}
-			// A trigger could suppress or modify the insert. Confirm the complete stored row.
-			b, err := db.one("SELECT json_object('seq',seq,'at',json(printf('%!.17g',at)),'actor',actor,'project',project,'action',action,'target',target,'outcome',outcome,'previous',previous,'hash',hash) FROM audit ORDER BY seq DESC LIMIT 1")
-			var got auditEvent
-			if err != nil || json.Unmarshal(b, &got) != nil || got != e {
-				return ErrAudit
-			}
-			return ctx.Err()
-		})
+	return s.changeJournal(ctx, func(db connection, root *os.Root) error {
+		now := time.Now()
+		return appendEvent(ctx, db, root, auditEvent{At: float64(now.Unix()) + float64(now.Nanosecond())/1e9, Actor: p.ClientID, Project: project, Action: action, Target: id, Outcome: outcome})
 	})
+}
+func appendEvent(ctx context.Context, db connection, root *os.Root, e auditEvent) error {
+	summary, n, err := history(ctx, db, root)
+	if err != nil {
+		return err
+	}
+	if n >= rotateAfter {
+		if e := rotate(ctx, db, root, summary); e != nil {
+			return e
+		}
+	}
+	e.Seq = summary.Events + 1
+	e.Previous = summary.Head
+	e.Hash = e.proof()
+	if err := db.rows(insertSQL, nil, strconv.FormatInt(e.Seq, 10), strconv.FormatFloat(e.At, 'f', -1, 64),
+		e.Actor, e.Project, e.Action, e.Target, e.Outcome, e.Previous, e.Hash); err != nil {
+		return err
+	}
+	// A trigger could suppress or modify the insert. Confirm the complete stored row.
+	b, err := db.one("SELECT json_object('seq',seq,'at',json(printf('%!.17g',at)),'actor',actor,'project',project,'action',action,'target',target,'outcome',outcome,'previous',previous,'hash',hash) FROM audit ORDER BY seq DESC LIMIT 1")
+	var got auditEvent
+	if err != nil || json.Unmarshal(b, &got) != nil || got != e {
+		return ErrAudit
+	}
+	return ctx.Err()
 }
 
 // AuditedJob is for an isolated writable migration copy only. The read result

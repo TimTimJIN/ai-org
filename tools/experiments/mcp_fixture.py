@@ -148,6 +148,18 @@ def main():
             if db.execute("SELECT count(*) FROM audit WHERE actor='retry'").fetchone()[0]!=1:
                 raise ValueError("retry count mismatch")
         print("PASS reverse contention, timeout unchanged, single explicit retry",flush=True)
+        with state.connect() as db:
+            state.sample_event(db,"legacy","one","oauth.request","","pending")
+        check("maintenance")
+        with state.connect() as db:
+            state.sample_event(db,"native","one","oauth.request","","pending")
+        report=state.verify_audit()
+        if (report["events"],report["segments"])!=(5010,4):
+            raise ValueError("sample or manual archive mismatch")
+        state.audit("legacy","one","fixture","after-maintenance","ok")
+        if state.verify_audit()["events"]!=5011:
+            raise ValueError("append after manual archive failed")
+        print("PASS bidirectional sample keys, manual archive and 5011 events",flush=True)
         next((Path(directory)/"audit-archive").glob("*.jsonl")).write_bytes(b"broken")
         check(1)
 if __name__=="__main__":
