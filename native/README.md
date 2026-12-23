@@ -155,6 +155,10 @@ PowerPoint 依頼では Go 標準ライブラリで最大20枚の `outputs/power
 
 `go test -run "TestPC(Browser|App)" ./extensions/mcp` で拒否条件と4操作の成果物登録を確認する。比較時だけリポジトリ直下から使用版の MCP 用 Python で `python -B tools/experiments/mcp_desktop_fixture.py <使用版のextensions/mcp>` を実行する。比較対象は閲覧3件・調査3件の合成テキスト。
 
+異常終了時の合成試験は `go test -count=10 -run TestPCRestart ./extensions/mcp` で実行する。停止中の隔離環境で実行中だった PC ジョブだけを対象に、終了証跡がなければ中断として扱う。完了の証跡は登録済み成果物の名前・サイズ・ハッシュを照合する。復旧対象が1,000件を超える場合、証跡や成果物に不整合がある場合、監査記録に失敗した場合は全件を更新せずに返す。
+
+復旧はジョブの状態だけを確定し、依頼本文を消去する。待機中のジョブ、終了証跡、編集権には触れない。再実行や孤立した編集権の自動解除は行わない。実際のブラウザーやモデルの起動、本番サーバーへの接続はこの試験に含めない。
+
 ## MCPのオフライン互換試験（P1-55）
 
 Windows版の `extensions/mcp` はOSのwinsqlite3.dllを使う。信頼できる一時フォルダーの state.sqlite3 だけを対象とし、get_job と get_registration は読み取り専用で開く。クライアント入力から Principal を作らない。検証済みの主体を受け取るための型であり、呼び出し元が認証を行う。監査付き照会と監査保守は合成DBに書き込む。運用サーバーには未接続。
