@@ -226,16 +226,25 @@ func AuditHistory(updates []Update, observations []Observation, children []Child
 	for i, p := range plans {
 		child, ok := byID[p.ID]
 		delete(byID, p.ID)
-		if p.Action != "ack" {
+		if !ok {
+			if p.Action == "ack" {
+				plans[i].Action = "read_child"
+			}
 			continue
 		}
-		if !ok {
-			plans[i].Action = "read_child"
+		if p.Action != "ack" && p.Action != "append" && p.Action != "start" {
 			continue
 		}
 		prior, found := known[child.Marker]
 		if !found || prior.ID != p.ID || prior.Case != child.Case || !statusDigest.MatchString(child.Hash) || !statusDigest.MatchString(child.CurrentHash) || !strings.EqualFold(child.Hash, child.CurrentHash) {
 			plans[i].Action = "inspect"
+		} else if p.Action != "ack" {
+			// A verified receipt means the page once contained at least this
+			// revision. A missing prefix may reflect deletion or a stale read.
+			// Do not replay an earlier revision or reopen the page automatically.
+			if prior.Revision >= known[p.Marker].Revision {
+				plans[i].Action = "inspect"
+			}
 		} else if p.Marker != child.Marker {
 			plans[i].Action = "refresh_child"
 		}
