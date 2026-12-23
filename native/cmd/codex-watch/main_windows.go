@@ -107,6 +107,9 @@ func alert(status string) error {
 	return nil
 }
 func (m monitor) tick() error {
+	return m.tickWith(alert)
+}
+func (m monitor) tickWith(send func(string) error) error {
 	prior := stamp(m.state + ".watch")
 	now := time.Now()
 	if prior.IsZero() {
@@ -116,16 +119,28 @@ func (m monitor) tick() error {
 	if e := record(m.state+".events", s); e != nil {
 		return e
 	}
-	if e := os.WriteFile(m.state+".watch", []byte(s), 0600); e != nil {
+	// Keep the previous observation until delivery succeeds. In particular,
+	// a failed notification about the watcher itself must remain retryable.
+	if e := m.deliver(s, now, send); e != nil {
+		if logErr := record(m.state+".events", "delivery_failed"); logErr != nil {
+			return logErr
+		}
 		return e
+	}
+	return os.WriteFile(m.state+".watch", []byte(s), 0600)
+}
+func (m monitor) deliver(s string, now time.Time, send func(string) error) error {
+	if send == nil {
+		return fmt.Errorf("missing delivery function")
 	}
 	if s == "healthy" {
 		return os.WriteFile(m.state+".alarm", nil, 0600)
 	}
 	if strings.HasSuffix(s, "_notify") || s == "no_heartbeat" || s == "invalid_clock_or_missing" || s == "missing_automation" || s == "wrong_thread" || s == "missing_case" {
 		b, _ := os.ReadFile(m.state + ".alarm")
-		if string(b) != s || now.Sub(stamp(m.state+".alarm")) >= 10*time.Minute {
-			if e := alert(s); e != nil {
+		age := now.Sub(stamp(m.state + ".alarm"))
+		if string(b) != s || age < 0 || age >= 10*time.Minute {
+			if e := send(s); e != nil {
 				return e
 			}
 			return os.WriteFile(m.state+".alarm", []byte(s), 0600)

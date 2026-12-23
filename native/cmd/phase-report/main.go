@@ -20,6 +20,7 @@ type delta struct {
 	Ahead, Behind int
 }
 type report struct {
+	Evidence map[string]audit
 	AsOf     time.Time
 	Revision int
 	Stages   map[string][]string
@@ -150,6 +151,7 @@ func run(args []string) error {
 		return e
 	}
 	r.Monitor = watch(args[3], time.Now())
+	r.Evidence = auditBoard(filepath.Join(dir, "phase1-evidence"), b, r.Release.Head, r.AsOf)
 	return json.NewEncoder(os.Stdout).Encode(r)
 }
 func main() {

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -53,6 +54,50 @@ func TestWatch(t *testing.T) {
 	if m.sample(time.Now(), old) != "watch_notify" {
 		t.Fatal("resume")
 	}
+	if e := os.Chtimes(m.state+".watch", old, old); e != nil {
+		t.Fatal(e)
+	}
+	failure := errors.New("simulated delivery failure")
+	calls := 0
+	send := func(s string) error {
+		calls++
+		if s != "watch_notify" {
+			t.Fatal(s)
+		}
+		if calls == 1 {
+			return failure
+		}
+		return nil
+	}
+	if e := m.tickWith(send); !errors.Is(e, failure) {
+		t.Fatal(e)
+	}
+	if time.Since(stamp(m.state+".watch")) < 9*time.Minute {
+		t.Fatal("lost pending outage")
+	}
+	if e := m.tickWith(func(string) error { return failure }); !errors.Is(e, failure) || time.Since(stamp(m.state+".watch")) < 9*time.Minute {
+		t.Fatal("repeat failure", e)
+	}
+	if e := m.tickWith(send); e != nil || calls != 2 {
+		t.Fatal(e, calls)
+	}
+	if e := m.deliver("watch_notify", time.Now(), send); e != nil || calls != 2 {
+		t.Fatal("duplicate", e, calls)
+	}
+	fresh := monitor{state: m.state}
+	deadline := stamp(m.state + ".alarm").Add(10 * time.Minute)
+	if e := fresh.deliver("watch_notify", deadline.Add(-time.Nanosecond), send); e != nil || calls != 2 {
+		t.Fatal("early repeat", e, calls)
+	}
+	if e := fresh.deliver("watch_notify", deadline, send); e != nil || calls != 3 {
+		t.Fatal("reminder", e, calls)
+	}
+	if e := m.tickWith(send); e != nil || calls != 3 {
+		t.Fatal("healthy", e, calls)
+	}
+	if b, e := os.ReadFile(m.state + ".alarm"); e != nil || len(b) != 0 {
+		t.Fatal("alarm not cleared")
+	}
 	if e := os.Chtimes(m.state+".pulse", old, old); e != nil {
 		t.Fatal(e)
 	}
@@ -65,6 +110,9 @@ func TestWatch(t *testing.T) {
 	expect("held")
 	put(filepath.Join(p, "relay", "STOP"), "")
 	expect("stopped")
+	if e := m.tickWith(send); e != nil || calls != 3 {
+		t.Fatal("stopped", e, calls)
+	}
 	if m.run("pulse") == nil || !stamp(m.state+".pulse").Before(time.Now().Add(-time.Minute)) {
 		t.Fatal("stop")
 	}
