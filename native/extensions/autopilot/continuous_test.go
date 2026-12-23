@@ -5,9 +5,108 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"testing"
 	"time"
 )
+
+// Terminate an isolated worker after a pending step is durable but before
+// completion. Neither the next worker nor the monitor may clear its lock.
+func TestDrainCrash(t *testing.T) {
+	const id = "case-0123456789abcdef0123456789abcdef"
+	const step = "interrupted"
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	if len(os.Args) > 2 && os.Args[len(os.Args)-2] == "--drain-child" {
+		dir := os.Args[len(os.Args)-1]
+		root, err := os.OpenRoot(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer root.Close()
+		c := Continuous{Root: root, Case: id, Next: func(context.Context) (string, error) { return step, nil },
+			Run: func(context.Context, string) error {
+				b := Board{Owner: "worker", Revision: 1, Pending: step, Items: []Work{{ID: step}}}
+				if e := SaveBoard(dir, b.Owner, b); e != nil {
+					return e
+				}
+				os.Exit(71)
+				return nil
+			}}
+		t.Fatal(c.Drain(ctx))
+	}
+	dir := t.TempDir()
+	cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestDrainCrash$", "--", "--drain-child", dir)
+	out, err := cmd.CombinedOutput()
+	if err == nil || cmd.ProcessState == nil || cmd.ProcessState.ExitCode() != 71 {
+		t.Fatalf("child %v: %s", err, out)
+	}
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	lock := "continuous-" + id + ".lock"
+	c := Continuous{Root: root, Case: id, Next: func(context.Context) (string, error) { t.Fatal("unexpected replay"); return "", nil },
+		Run: func(context.Context, string) error { t.Fatal("unexpected execution"); return nil }}
+	if !errors.Is(c.Drain(ctx), ErrBlocked) || !present(root, lock) {
+		t.Fatal("lost stale lock")
+	}
+	b, e := LoadBoard(dir, 1)
+	if e != nil {
+		t.Fatal(e)
+	}
+	s, e := b.Select("worker", time.Now())
+	if e != nil || s.Action != "reconcile" || s.ID != step {
+		t.Fatal(s, e)
+	}
+	b.Revision++
+	b.Pending = ""
+	if SaveBoard(dir, "worker", b) == nil {
+		t.Fatal("unchecked recovery")
+	}
+	// Simulate an operator confirming the pending effect already succeeded.
+	b.Reconciled = &Resolution{Revision: 1, ID: step, Evidence: "checked"}
+	b.Items[0].Commit = "abc1234"
+	raw := []byte(`{"Revision":1,"ID":"interrupted","Owner":"worker","Summary":"effect confirmed","Checked":"` + time.Now().Format(time.RFC3339Nano) + `"}`)
+	if err = root.WriteFile("resolution-checked.json", raw, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err = SaveBoard(dir, "worker", b); err != nil {
+		t.Fatal(err)
+	}
+	if !errors.Is(c.Drain(ctx), ErrBlocked) {
+		t.Fatal("receipt released lock")
+	}
+	if err = root.WriteFile("STOP", nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err = root.Remove(lock); err != nil {
+		t.Fatal(err)
+	}
+	if !errors.Is(c.Drain(ctx), ErrBlocked) || !present(root, "STOP") {
+		t.Fatal("stop cleared")
+	}
+	if err = root.Remove("STOP"); err != nil {
+		t.Fatal(err)
+	}
+	checked := false
+	c.Next = func(context.Context) (string, error) {
+		reloaded, err := LoadBoard(dir, 2)
+		if err != nil {
+			return "", err
+		}
+		next, err := reloaded.Select("worker", time.Now())
+		if err != nil || next.ID != step || next.Action != "criteria" {
+			t.Fatal(next, err)
+		}
+		checked = true
+		return "", nil
+	}
+	if err = c.Drain(ctx); err != nil || !checked || present(root, lock) {
+		t.Fatal(err, checked)
+	}
+}
 
 func TestDrain(t *testing.T) {
 	root, err := os.OpenRoot(t.TempDir())

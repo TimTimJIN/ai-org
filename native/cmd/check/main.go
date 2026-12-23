@@ -78,10 +78,15 @@ func main() {
 	os.Unsetenv("AI_ORG_TEST_LEGACY_HUB")
 	os.Setenv("GOTOOLCHAIN", "local")
 	os.Setenv("GOPROXY", "off")
+	if len(os.Args) == 2 && os.Args[1] == "-continuous" {
+		continuousModels(os.Getenv("TLA_JAR"))
+		return
+	}
 	run("", "", 0, "go", "vet", "./...")
 	model(os.Getenv("TLA_JAR"), "none", "No error has been found", 0)
 	model(os.Getenv("TLA_JAR"), "race", "Invariant Exclusive is violated", 12)
 	model(os.Getenv("TLA_JAR"), "pause", "Action property NoNew is violated", 13)
+	continuousModels(os.Getenv("TLA_JAR"))
 	out := run("", string(read("cmd/check/claims.smt2")), 0, "z3", "-in")
 	if strings.Join(strings.Fields(out), " ") != "unsat unsat unsat unsat sat sat" {
 		panic(out)
