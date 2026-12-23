@@ -2,6 +2,7 @@ package desktop
 
 import (
 	"ai-org/native/internal/catalog"
+	"ai-org/native/internal/editing"
 	"fmt"
 	"strings"
 	"unsafe"
@@ -9,9 +10,13 @@ import (
 
 const chooseCase = "一覧から案件を選ぶと、ここに詳細が表示されます。"
 
-type detailResult struct{ key, text, request string }
+type detailResult struct {
+	key, text, request string
+	owner              *editing.RecoveryTarget
+}
 type detailState struct {
 	key, text, request string
+	owner              *editing.RecoveryTarget
 	pending            <-chan detailResult
 	repeat             bool
 }
@@ -43,6 +48,7 @@ func (v *view) selectDetail() {
 	}
 	d := &v.details
 	if d.key != key {
+		d.owner = nil
 		d.key = key
 		d.text = ""
 		d.request = ""
@@ -63,6 +69,9 @@ func (v *view) selectDetail() {
 	d.pending = ch
 	go func(c catalog.Catalog, stopped bool) {
 		result := detailResult{key: key, text: detailText(c, key)}
+		summary, owner := ownerDetails(c.Cases, key)
+		result.owner = owner
+		result.text += "\r\n\r\n担当の詳細\r\n" + summary
 		if stopped {
 			result.request = resumable(c.Cases, key)
 		}
@@ -75,6 +84,7 @@ func (v *view) finishDetail() {
 	case result := <-d.pending:
 		d.pending = nil
 		if result.key == d.key {
+			d.owner = result.owner
 			d.request = result.request
 			v.showPause()
 		}

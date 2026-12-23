@@ -91,7 +91,7 @@ func TestDesktop(t *testing.T) {
 	v.details.pending = delayed
 	send(v.list, 0x186, 16, 0)
 	send(v.window, 0x111, 102|(1<<16), v.list)
-	delayed <- detailResult{v.data[15].Key, "stale", ""}
+	delayed <- detailResult{key: v.data[15].Key, text: "stale"}
 	v.finishDetail()
 	if v.details.text != "" {
 		t.Fatal("stale response")
@@ -116,6 +116,28 @@ func TestDesktop(t *testing.T) {
 	v.updateDetail(v.details.text, false)
 	send(v.detail, 0xb1, 0, 0)
 	dir := os.Getenv("AI_ORG_DESKTOP_CAPTURE")
+	var releaseDemo func()
+	if dir != "" && os.Getenv("AI_ORG_CAPTURE_OWNER") == "1" {
+		store, e := casestore.Open(root, v.data[15].Key)
+		if e != nil {
+			t.Fatal(e)
+		}
+		token, e := editing.New(store).Acquire("Codex 合成試験")
+		if e != nil {
+			t.Fatal(e)
+		}
+		defer store.Close()
+		releaseDemo = func() {
+			if e := editing.New(store).Release(token); e != nil {
+				t.Fatal(e)
+			}
+		}
+		v.refreshBoard(false)
+		wait()
+		if v.details.owner == nil {
+			t.Fatal("missing owner")
+		}
+	}
 	demoResume := dir != "" && os.Getenv("AI_ORG_CAPTURE_RESUME") == "1"
 	if demoResume {
 		v.startPause()
@@ -158,6 +180,9 @@ func TestDesktop(t *testing.T) {
 			setText(v.comment.field, "確認したい点があります。")
 		}
 		if dir != "" {
+			if v.details.owner != nil {
+				send(v.detail, 0xb6, 0, 100)
+			}
 			time.Sleep(150 * time.Millisecond)
 		}
 		if dir != "" {
@@ -176,6 +201,11 @@ func TestDesktop(t *testing.T) {
 				time.Sleep(50 * time.Millisecond)
 			}
 		}
+	}
+	if releaseDemo != nil {
+		releaseDemo()
+		v.refreshBoard(false)
+		wait()
 	}
 	if demoResume {
 		resumeID := v.comment.key
