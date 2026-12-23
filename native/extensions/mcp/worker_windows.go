@@ -55,6 +55,9 @@ func (w ResearchWorker) claimLocked(ctx context.Context, out *workerJob) (Worker
 		if json.Unmarshal(b, &j) != nil || !jobID.MatchString(j.ID) || !projectID.MatchString(j.Project) || !validCase.MatchString(j.Case) {
 			return ErrStorage
 		}
+		if _, err := root.Lstat("terminal-" + j.ID + ".json"); !os.IsNotExist(err) {
+			return ErrStorage
+		}
 		if e = workerEvent(ctx, db, root, j, "job.start", "ok"); e != nil {
 			return e
 		}

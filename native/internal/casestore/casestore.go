@@ -72,62 +72,73 @@ var (
 //
 //	owner.json, work-control.json      .editing  Read, Create, Replace, Remove
 //	recovery-<32 hex>.json             .editing  Read, Create (audit history, never changed)
+//	STATUS.md                          case      Replace (existing status)
 //	ROLES.json                         case      Read, Replace (the role plan)
 //	reviews/<32 hex>.zip               reviews   CreateStream, OpenRecord (review copy)
 //	reviews/<32 hex>-<32 hex>.json     reviews   Read, Create (review note)
 func locate(name string, op int) (dir, base string, err error) {
-	allowed := func(ops ...int) bool {
-		for _, o := range ops {
-			if o == op {
-				return true
-			}
-		}
-		return false
-	}
 	switch {
 	case name == "relay/RUNNING" || name == "relay/PENDING":
-		if allowed(opRead, opCreate, opRemove) {
+		if allows(op, opRead, opCreate, opRemove) {
 			return "relay", name[6:], nil
 		}
 	case name == "relay/STOP":
-		if allowed(opRead) {
+		if allows(op, opRead) {
 			return "relay", "STOP", nil
 		}
 	case researchRecord.MatchString(name):
-		if allowed(opCreate, opRead) {
+		if allows(op, opCreate, opRead) {
 			return "relay", name[6:], nil
 		}
 	case researchOutput.MatchString(name):
-		if allowed(opCreate, opRead) {
+		if allows(op, opCreate, opRead) {
 			return "outputs", name[8:], nil
 		}
 	case name == "owner.json" || name == "work-control.json":
-		if allowed(opRead, opCreate, opReplace, opRemove) {
+		if allows(op, opRead, opCreate, opReplace, opRemove) {
 			return ".editing", name, nil
 		}
 	case feedbackName.MatchString(name):
-		if allowed(opRead, opCreate) {
+		if allows(op, opRead, opCreate) {
 			if len(name) == len("feedback/")+37 {
 				return "feedback", name[len("feedback/"):], nil
 			}
 			return `feedback\applied`, name[len("feedback/applied/"):], nil
 		}
 	case recoveryName.MatchString(name):
-		if allowed(opRead, opCreate) {
+		if allows(op, opRead, opCreate) {
 			return ".editing", name, nil
 		}
-	case name == "ROLES.json":
-		if allowed(opRead, opReplace) {
-			return "", name, nil
-		}
 	case reviewCopyName.MatchString(name):
-		if allowed(opStream, opOpen) {
+		if allows(op, opStream, opOpen) {
 			return "reviews", name[len("reviews/"):], nil
 		}
 	case reviewNoteName.MatchString(name):
-		if allowed(opRead, opCreate) {
+		if allows(op, opRead, opCreate) {
 			return "reviews", name[len("reviews/"):], nil
 		}
 	}
+	return locateCaseFile(name, op)
+}
+func locateCaseFile(name string, op int) (string, string, error) {
+	switch name {
+	case "STATUS.md":
+		if op == opReplace {
+			return "", name, nil
+		}
+	case "ROLES.json":
+		if allows(op, opRead, opReplace) {
+			return "", name, nil
+		}
+	}
 	return "", "", fmt.Errorf("%w: %q", ErrName, name)
+}
+
+func allows(op int, ops ...int) bool {
+	for _, o := range ops {
+		if o == op {
+			return true
+		}
+	}
+	return false
 }

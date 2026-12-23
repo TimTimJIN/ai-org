@@ -41,12 +41,7 @@ func (w ResearchWorker) RunFixture(ctx context.Context, adapter FixtureAdapter) 
 		// Stop requests cancel work, not the bounded terminal bookkeeping.
 		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 		defer cancel()
-		return s.changeJournal(cleanup, func(db connection, root *os.Root) error {
-			if e := moveJob(db, j.ID, "running", status, detail, true); e != nil {
-				return e
-			}
-			return workerEvent(cleanup, db, root, j, "job.finish", status)
-		})
+		return s.finishFixture(cleanup, j, status, detail)
 	})
 	if e != nil {
 		return WorkerStep{}, e
@@ -91,11 +86,22 @@ func (r *execution) execute(ctx context.Context, adapter FixtureAdapter) (status
 		if recover() != nil {
 			status, detail = "failed", "Research did not complete"
 		}
+		var statusErr error
+		if ctx.Err() == nil && status != "stopped" && status != "cancelled" {
+			statusErr = r.writeStatus(f, status, detail)
+		}
 		stopped, err := r.release()
 		if err != nil {
 			status, detail = "interrupted", "Local status/claim cleanup needs inspection; no automatic recovery"
 		} else if stopped || ctx.Err() != nil {
 			status, detail = "stopped", "Stopped without automatic retry"
+		} else if statusErr != nil {
+			if status == "completed" {
+				status = "completed_cleanup_required"
+			} else {
+				status = "interrupted"
+			}
+			detail = "Local status/claim cleanup needs inspection; no automatic recovery"
 		}
 	}()
 	if !r.ready() {

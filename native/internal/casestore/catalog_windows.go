@@ -51,6 +51,21 @@ func PublishDraft(cases, id string, raw []byte) error {
 	if e := os.Mkdir(path, 0700); e != nil && !errors.Is(e, os.ErrExist) {
 		return e
 	}
+	return publishJSON(path, id+".json", raw)
+}
+
+// PublishTerminal publishes a worker's immutable restart evidence.
+func PublishTerminal(dir, id string, raw []byte) error {
+	if !draftID.MatchString(id) || !filepath.IsAbs(dir) {
+		return ErrName
+	}
+	if len(raw) > 16384 {
+		return ErrTooLarge
+	}
+	return publishJSON(dir, "terminal-"+id+".json", raw)
+}
+
+func publishJSON(path, name string, raw []byte) error {
 	root, h, e := pinRoot(path)
 	if e != nil {
 		return e
@@ -68,7 +83,7 @@ func PublishDraft(cases, id string, raw []byte) error {
 		e = syscall.FlushFileBuffers(file)
 	}
 	if e == nil {
-		e = renameRelative(file, h, id+".json", false)
+		e = renameRelative(file, h, name, false)
 	}
 	if e != nil {
 		setDisposition(file)

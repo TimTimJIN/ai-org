@@ -327,6 +327,31 @@ def main(source, reference):
         if journal(new)[163:] != [(164, "worker", "one", "job.start", queued["job_id"], "ok")]:
             raise ValueError("worker history")
         print("PASS worker claim, restart with and without terminal evidence and 164 journal entries")
+        inquiry["request_key"] = "lost-finish"
+        retry = local.call(researcher, "one", "request_research", inquiry)
+        with new.connect() as db:
+            db.execute("CREATE TRIGGER reject_finish BEFORE UPDATE ON jobs WHEN NEW.status='completed' "
+                       "BEGIN SELECT RAISE(ABORT,'fixture'); END;")
+        status_file = new.directory / "cases" / ids[0] / "STATUS.md"
+        previous = status_file.read_text(encoding="utf-8")
+        subprocess.run(["go", "test", "-count=1", "-run", "^TestLegacyEvidence$", "./extensions/mcp"],
+                       cwd=source / "native", check=True, timeout=90,
+                       env={**os.environ, "AI_ORG_EVIDENCE_FIXTURE": str(new.directory)})
+        with new.connect() as db:
+            db.execute("DROP TRIGGER reject_finish")
+        local.stop_event.set()
+        local.start_worker()
+        local.close()
+        with new.connect() as db:
+            row = db.execute("SELECT status, detail FROM jobs WHERE id=?", (retry["job_id"],)).fetchone()
+            if tuple(row) != ("completed", "Synthetic adapter completed"):
+                raise ValueError("terminal evidence mismatch")
+        updated = status_file.read_text(encoding="utf-8")
+        if not updated.endswith("\n---\n\n" + previous) or updated.count("<!-- ai-org:mcp-status -->") != 1:
+            raise ValueError("status preservation")
+        if len(journal(new)) != 167:
+            raise ValueError("unexpected finish audit")
+        print("PASS legacy recovery from native terminal evidence, status preservation and 167 journal entries")
         print("PASS 35 responses and 61 ordered journal entries")
 
 
