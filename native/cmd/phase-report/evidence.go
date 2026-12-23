@@ -2,12 +2,14 @@ package main
 
 import (
 	"ai-org/native/extensions/autopilot"
+	"bytes"
 	"encoding/json"
 	"io"
 	"os"
 	"regexp"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 // Records are local attestations. Checking the scope and immutable git
@@ -32,7 +34,32 @@ type audit struct {
 	Missing []string
 }
 
-func validateRecord(root *os.Root, item, commit, kind string, at time.Time) bool {
+// A second result or timestamp must not replace the first one during decoding.
+func uniqueFields(raw []byte) bool {
+	d := json.NewDecoder(bytes.NewReader(raw))
+	if tok, err := d.Token(); err != nil || tok != json.Delim('{') || !utf8.Valid(raw) {
+		return false
+	}
+	seen := map[string]bool{}
+	for d.More() {
+		k, err := d.Token()
+		key, ok := k.(string)
+		for _, c := range key {
+			if c > 127 {
+				return false
+			}
+		}
+		key = strings.ToLower(key)
+		if err != nil || !ok || seen[key] || d.Decode(new(json.RawMessage)) != nil {
+			return false
+		}
+		seen[key] = true
+	}
+	tok, err := d.Token()
+	return err == nil && tok == json.Delim('}')
+}
+
+func validateRecord(root *os.Root, item, commit, kind string, at time.Time, latest *time.Time) bool {
 	if root == nil {
 		return false
 	}
@@ -47,9 +74,22 @@ func validateRecord(root *os.Root, item, commit, kind string, at time.Time) bool
 	}
 	defer f.Close()
 	var r evidence
-	d := json.NewDecoder(io.LimitReader(f, 32769))
+	raw, err := io.ReadAll(io.LimitReader(f, 32769))
+	if err != nil || len(raw) > 32768 || !uniqueFields(raw) {
+		return false
+	}
+	d := json.NewDecoder(bytes.NewReader(raw))
 	d.DisallowUnknownFields()
-	return d.Decode(&r) == nil && d.Decode(new(any)) == io.EOF && r.Item == item && r.Commit == commit && r.Kind == kind && r.Result == "pass" && !r.Recorded.IsZero() && !r.Recorded.After(at) && strings.TrimSpace(r.Summary) != "" && r.resolved()
+	if d.Decode(&r) != nil || d.Decode(new(any)) != io.EOF || r.Item != item || r.Commit != commit || r.Kind != kind || r.Result != "pass" || r.Recorded.IsZero() || r.Recorded.After(at) || strings.TrimSpace(r.Summary) == "" || !r.resolved() {
+		return false
+	}
+	if (kind == "release" || kind == "acceptance") && r.Recorded.Before(*latest) {
+		return false
+	}
+	if latest.Before(r.Recorded) {
+		*latest = r.Recorded
+	}
+	return true
 }
 
 func checkEvidence(root *os.Root, w autopilot.Work, commit string, at time.Time) audit {
@@ -57,13 +97,14 @@ func checkEvidence(root *os.Root, w autopilot.Work, commit string, at time.Time)
 	if !regexp.MustCompile("^[0-9a-f]{40}$").MatchString(commit) || w.Commit == "" || !strings.HasPrefix(commit, w.Commit) {
 		return audit{"unverified_commit", []string{"commit"}}
 	}
+	var latest time.Time
 	for _, check := range []struct {
 		kind  string
 		claim *bool
 	}{
 		{"criteria", &w.Criteria}, {"tests", &w.Tests}, {"claude", &w.Claude}, {"gemini", &w.Gemini}, {"release", &w.Released}, {"acceptance", &w.Accepted},
 	} {
-		if *check.claim && !validateRecord(root, w.ID, commit, check.kind, at) {
+		if *check.claim && !validateRecord(root, w.ID, commit, check.kind, at, &latest) {
 			*check.claim = false
 			a.Missing = append(a.Missing, check.kind)
 		}

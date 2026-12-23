@@ -39,6 +39,10 @@ type Resolution struct {
 // An identifier alone cannot clear an interrupted operation. Verify the
 // local reconciliation record, never interpreting its text as a command.
 func (r Resolution) supported(dir, owner string) bool {
+	prior, err := os.Lstat(boardPath(dir, r.Revision))
+	if err != nil || !prior.Mode().IsRegular() {
+		return false
+	}
 	root, err := os.OpenRoot(dir)
 	if err != nil {
 		return false
@@ -55,7 +59,7 @@ func (r Resolution) supported(dir, owner string) bool {
 		ID, Owner, Summary string
 		Checked            time.Time
 	}
-	return err == nil && decode(raw, &receipt) == nil && receipt.Revision == r.Revision && receipt.ID == r.ID && receipt.Owner == owner && strings.TrimSpace(receipt.Summary) != "" && !receipt.Checked.IsZero() && !receipt.Checked.After(time.Now())
+	return err == nil && decode(raw, &receipt) == nil && receipt.Revision == r.Revision && receipt.ID == r.ID && receipt.Owner == owner && strings.TrimSpace(receipt.Summary) != "" && !receipt.Checked.Before(prior.ModTime()) && !receipt.Checked.After(time.Now())
 }
 
 type Selection struct {
@@ -217,9 +221,17 @@ func SaveBoard(dir, owner string, b Board) error {
 			if i < 0 || old.Block != "" && b.Items[i].Block != old.Block {
 				return ErrBlocked
 			}
-			if old.Failure != "" && old.Stage(time.Now()) == "retry_wait" {
+			// A test or hold can mask a retry delay in Stage.
+			if old.Failure != "" && (strings.TrimSpace(old.Correction) == "" || time.Now().Before(old.RetryAfter)) {
 				next := b.Items[i]
 				if next.Failure != old.Failure || next.RetryAfter.Before(old.RetryAfter) {
+					return ErrBlocked
+				}
+			}
+			// Inspect the previous test before clearing or replacing it.
+			// A non-pending test must first be made the pending checkpoint.
+			if !old.TestingUntil.IsZero() && !old.TestingUntil.Equal(b.Items[i].TestingUntil) {
+				if prior.Pending != old.ID || b.Pending != "" {
 					return ErrBlocked
 				}
 			}

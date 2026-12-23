@@ -46,7 +46,11 @@ func TestEvidence(t *testing.T) {
 	check("review", 3)
 	put("gemini", sha, now)
 	check("release_pending", 2)
+	put("release", sha, now.Add(-time.Second))
+	check("release_pending", 2)
 	put("release", sha, now)
+	check("acceptance_pending", 1)
+	put("acceptance", sha, now.Add(-time.Second))
 	check("acceptance_pending", 1)
 	put("acceptance", sha, now)
 	check("accepted", 0)
@@ -54,6 +58,14 @@ func TestEvidence(t *testing.T) {
 	check("blocked", 0)
 	if a := checkEvidence(root, w, "", now); a.Stage != "unverified_commit" {
 		t.Fatal(a)
+	}
+}
+
+func TestRepeatedEvidenceField(t *testing.T) {
+	for _, raw := range []string{`{"Result":"fail","result":"pass"}`, `{"Result":"fail","Re\u0073ult":"pass"}`, `{"Summary":"a","ſummary":"b"}`, `{"a":1`, `[]`} {
+		if uniqueFields([]byte(raw)) {
+			t.Fatal(raw)
+		}
 	}
 }
 

@@ -32,7 +32,7 @@ func TestReconcile(t *testing.T) {
 		t.Fatal("no reconciliation record")
 	}
 	receipt := func(owner string) {
-		raw := []byte(`{"Revision":1,"ID":"next","Owner":"` + owner + `","Summary":"verified failure","Checked":"2020-01-01T00:00:00Z"}`)
+		raw := []byte(`{"Revision":1,"ID":"next","Owner":"` + owner + `","Summary":"verified failure","Checked":"` + time.Now().Format(time.RFC3339Nano) + `"}`)
 		if e := os.WriteFile(filepath.Join(d, "resolution-run-1.json"), raw, 0600); e != nil {
 			t.Fatal(e)
 		}
@@ -53,6 +53,58 @@ func TestReconcile(t *testing.T) {
 	b.Items[1].RetryAfter = time.Time{}
 	if SaveBoard(d, "one", b) == nil {
 		t.Fatal("shortened delay")
+	}
+}
+
+func TestTestCheckpoint(t *testing.T) {
+	dir := t.TempDir()
+	w := Work{ID: "one", TestingUntil: time.Now().Add(-time.Minute), Failure: "interrupted", RetryAfter: time.Now().Add(time.Hour)}
+	b := Board{Owner: "owner", Revision: 1, Items: []Work{w}}
+	if err := SaveBoard(dir, b.Owner, b); err != nil {
+		t.Fatal(err)
+	}
+	b.Revision++
+	b.Items[0].TestingUntil = time.Time{}
+	if SaveBoard(dir, b.Owner, b) == nil {
+		t.Fatal("lost test")
+	}
+	b.Items[0] = w
+	b.Items[0].Failure = ""
+	if SaveBoard(dir, b.Owner, b) == nil {
+		t.Fatal("masked retry lost")
+	}
+	b.Items[0] = w
+	b.Pending = "one"
+	if err := SaveBoard(dir, b.Owner, b); err != nil {
+		t.Fatal(err)
+	}
+	b.Revision++
+	b.Items[0].TestingUntil = time.Now().Add(time.Hour)
+	if SaveBoard(dir, b.Owner, b) == nil {
+		t.Fatal("test replaced")
+	}
+	b.Pending = ""
+	b.Reconciled = &Resolution{Revision: 2, ID: "one", Evidence: "receipt"}
+	b.Items[0].TestingUntil = time.Time{}
+	if SaveBoard(dir, b.Owner, b) == nil {
+		t.Fatal("missing receipt")
+	}
+	raw := []byte(`{"Revision":2,"ID":"one","Owner":"owner","Summary":"test ended","Checked":"2020-01-01T00:00:00Z"}`)
+	if err := os.WriteFile(filepath.Join(dir, "resolution-receipt.json"), raw, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if SaveBoard(dir, b.Owner, b) == nil {
+		t.Fatal("stale receipt")
+	}
+	raw = []byte(`{"Revision":2,"ID":"one","Owner":"owner","Summary":"test ended","Checked":"` + time.Now().Format(time.RFC3339Nano) + `"}`)
+	if err := os.WriteFile(filepath.Join(dir, "resolution-receipt.json"), raw, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := SaveBoard(dir, b.Owner, b); err != nil {
+		t.Fatal(err)
+	}
+	if b.Items[0].Stage(time.Now()) != "retry_wait" {
+		t.Fatal("retry lost")
 	}
 }
 
