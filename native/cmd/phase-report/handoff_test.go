@@ -1,0 +1,66 @@
+package main
+
+import (
+	"ai-org/native/extensions/autopilot"
+	"os"
+	"path/filepath"
+	"slices"
+	"testing"
+	"time"
+)
+
+func TestHandoff(t *testing.T) {
+	now := time.Now()
+	b := autopilot.Board{Revision: 1, Owner: "here", Items: []autopilot.Work{
+		{ID: "child", Requires: []string{"base"}},
+		{ID: "base", Commit: "abcdef1", Priority: 1, Criteria: true, Tests: true, Claude: true, Gemini: true},
+		{ID: "paused", Block: "user"},
+		{ID: "watch", Observation: "day"},
+		{ID: "new", Priority: 2, EstimateMinutes: 10},
+	}}
+	proof := map[string]audit{"child": {Stage: "unverified_commit"}, "base": {Stage: "review", Missing: []string{"gemini"}}, "paused": {}, "watch": {}, "new": {Stage: "unverified_commit"}}
+	p := func() handoff {
+		h, e := plan(b, b.Owner, "head", now, proof)
+		if e != nil {
+			t.Fatal(e)
+		}
+		return h
+	}
+	h := p()
+	if h.State != "ready" || len(h.Steps) != 2 || h.Steps[0].ID != "base" || h.Steps[0].Actions[0] != "verify_gemini" || h.Steps[0].EstimateMinutes != nil || *h.Steps[1].EstimateMinutes != 10 || h.Deferred["child"] != "dependency" || h.Deferred["watch"] != "measuring" || h.Deferred["paused"] != "blocked" {
+		t.Fatal(h)
+	}
+	proof["base"] = audit{Stage: "release_pending"}
+	h = p()
+	if h.Steps[0].ID != "child" || !slices.Equal(h.Steps[0].Actions, []string{"implement", "criteria", "tests", "claude", "gemini"}) {
+		t.Fatal(h)
+	}
+	b.Pending = "new"
+	h = p()
+	if len(h.Steps) > 0 || h.State != "reconcile" {
+		t.Fatal(h)
+	}
+	if _, e := plan(b, "old", "head", now, proof); e == nil {
+		t.Fatal("old owner")
+	}
+}
+func TestCurrent(t *testing.T) {
+	d := t.TempDir()
+	put := func(name string) {
+		if e := os.WriteFile(filepath.Join(d, name), nil, 0600); e != nil {
+			t.Fatal(e)
+		}
+	}
+	put("board-000000001.json")
+	if current(d, 1) != nil {
+		t.Fatal("latest")
+	}
+	put("board-000000002.json")
+	if current(d, 1) == nil {
+		t.Fatal("stale")
+	}
+	put("board-damaged.json")
+	if current(d, 2) == nil {
+		t.Fatal("damaged")
+	}
+}

@@ -2,6 +2,7 @@ package autopilot
 
 import (
 	"os"
+	"path/filepath"
 	"testing"
 	"time"
 )
@@ -27,6 +28,20 @@ func TestReconcile(t *testing.T) {
 		t.Fatal("wrong revision")
 	}
 	b.Reconciled.Revision = 1
+	if SaveBoard(d, "one", b) == nil {
+		t.Fatal("no reconciliation record")
+	}
+	receipt := func(owner string) {
+		raw := []byte(`{"Revision":1,"ID":"next","Owner":"` + owner + `","Summary":"verified failure","Checked":"2020-01-01T00:00:00Z"}`)
+		if e := os.WriteFile(filepath.Join(d, "resolution-run-1.json"), raw, 0600); e != nil {
+			t.Fatal(e)
+		}
+	}
+	receipt("wrong")
+	if SaveBoard(d, "one", b) == nil {
+		t.Fatal("wrong owner")
+	}
+	receipt("one")
 	b.Items[1].Failure = "failed"
 	b.Items[1].RetryAfter = time.Now().Add(time.Hour)
 	if e = SaveBoard(d, "one", b); e != nil {

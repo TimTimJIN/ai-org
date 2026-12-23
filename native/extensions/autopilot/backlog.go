@@ -35,6 +35,29 @@ type Resolution struct {
 	Revision     int
 	ID, Evidence string
 }
+
+// An identifier alone cannot clear an interrupted operation. Verify the
+// local reconciliation record, never interpreting its text as a command.
+func (r Resolution) supported(dir, owner string) bool {
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return false
+	}
+	defer root.Close()
+	name := "resolution-" + r.Evidence + ".json"
+	st, err := root.Lstat(name)
+	if err != nil || !st.Mode().IsRegular() || st.Size() > 32768 {
+		return false
+	}
+	raw, err := root.ReadFile(name)
+	var receipt struct {
+		Revision           int
+		ID, Owner, Summary string
+		Checked            time.Time
+	}
+	return err == nil && decode(raw, &receipt) == nil && receipt.Revision == r.Revision && receipt.ID == r.ID && receipt.Owner == owner && strings.TrimSpace(receipt.Summary) != "" && !receipt.Checked.IsZero() && !receipt.Checked.After(time.Now())
+}
+
 type Selection struct {
 	ID, Action      string
 	EstimateMinutes int
@@ -183,7 +206,7 @@ func SaveBoard(dir, owner string, b Board) error {
 		}
 		if prior.Pending != "" && prior.Pending != b.Pending {
 			r := b.Reconciled
-			if r == nil || r.Revision != prior.Revision || r.ID != prior.Pending || !stepID.MatchString(r.Evidence) || b.Pending != "" {
+			if r == nil || r.Revision != prior.Revision || r.ID != prior.Pending || !stepID.MatchString(r.Evidence) || b.Pending != "" || !r.supported(dir, owner) {
 				return ErrBlocked
 			}
 		} else if b.Reconciled != nil {

@@ -20,6 +20,7 @@ type delta struct {
 	Ahead, Behind int
 }
 type report struct {
+	Handoff  handoff
 	Evidence map[string]audit
 	AsOf     time.Time
 	Revision int
@@ -152,6 +153,25 @@ func run(args []string) error {
 	}
 	r.Monitor = watch(args[3], time.Now())
 	r.Evidence = auditBoard(filepath.Join(dir, "phase1-evidence"), b, r.Release.Head, r.AsOf)
+	r.Handoff, e = plan(b, args[1], r.Release.Head, r.AsOf, r.Evidence)
+	if e != nil {
+		return e
+	}
+	if e = current(filepath.Join(dir, "phase1-board"), rev); e != nil {
+		return e
+	}
+	if head, err := git("rev-parse", "--verify", "HEAD^{commit}"); err != nil || head != r.Release.Head {
+		return fmt.Errorf("HEAD changed during audit")
+	}
+	if len(r.Handoff.Steps) > 0 {
+		s := r.Handoff.Steps[0]
+		r.Next = autopilot.Selection{ID: s.ID, Action: s.Actions[0]}
+		if s.EstimateMinutes != nil {
+			r.Next.EstimateMinutes = *s.EstimateMinutes
+		}
+	} else if b.Pending == "" {
+		r.Next = autopilot.Selection{Action: r.Handoff.State}
+	}
 	return json.NewEncoder(os.Stdout).Encode(r)
 }
 func main() {
