@@ -125,6 +125,12 @@ Windows版の `extensions/mcp` はOSのwinsqlite3.dllを使う。信頼できる
 - native 直下で `go test -count=1 ./extensions/mcp` を実行する。合成DBの作成もGoで行う。1行の結果は1MiBまで。排他ロック時の待ち設定1.5秒は処理全体の期限ではない。
 - 旧版との比較だけはリポジトリのルートで `python -B tools/experiments/mcp_fixture.py .` を実行する。旧ストレージで一時DBを生成し、Goを別プロセスで呼び出す。再接続、排他ロック、未チェックポイントWALの状態で検証し、読み取り時のDBとジャーナルの不変性を確認する。続いて監査の追記、競合、サンプリング、分割を検証する。共有メモリは比較対象外。実データを指定しない。
 
+### Windows用の独立配布試験
+
+1. Windows の native 直下で `go run ./cmd/mcp-package` を実行する。出力 JSON の archive は一時フォルダーの ZIP、sha256 は ZIP 全体、binary_sha256 は実行ファイルの SHA-256。配布対象はオフライン検証用の EXE・README.txt・SHA256SUMS の3点。設定や DB は含めない。
+2. 作成時に ZIP 内の実行ファイルをビルド直後の値と照合する。空の PATH と専用 TEMP で一覧11種、合成試験、別プロセスでの監査9件の再読込を確認する。失敗した場合は配布しない。
+3. 別の場所で動かす前に `Get-FileHash -LiteralPath <ZIPのパス>` の結果を信頼できる作成記録と照合する。新しいフォルダーへ展開し、EXE も同様に照合してから `.\mcp-offline.exe self-test` を実行する。出力の fixture は一時データの場所。署名・本番切替・公開トンネルの起動は行わない。Windows の winsqlite3.dll が必要。
+
 ### Windowsの隔離確認コマンド
 
 Windowsで native 直下から `go run ./cmd/mcp-offline tool-contracts` を実行すると標準11ツールの名前・入力スキーマ・操作属性をJSONで出力する。PC操作は含まない。Goの CallTool は呼び出し元を別引数で受け取り、引数JSONの重複キーや未定義項目を拒否する。サーバーは起動しない。旧版の宣言との比較にはリポジトリ直下で `python -B tools/experiments/mcp_contract_fixture.py . <旧版ルート>` を使う。
