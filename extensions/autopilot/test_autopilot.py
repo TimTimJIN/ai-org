@@ -124,7 +124,7 @@ class AutopilotTests(unittest.TestCase):
                 return True
 
             with mock.patch.object(p, "save_pending", side_effect=late_change):
-                self.assertEqual(p.queued_tick(self.case)["why"], "changed")
+                self.assertEqual(p.queued_tick(self.case)["why"], "interrupted")
             self.assertEqual(p.queued_tick(self.case)["why"], "interrupted")
             self.assertFalse(self.relay.calls)
             self.assertFalse(p.records(self.clock().date()))
@@ -141,6 +141,10 @@ class AutopilotTests(unittest.TestCase):
             self.assertFalse(self.relay.calls)
             self.assertTrue(p.queued_tick(self.case)["advanced"])
             self.assertIn("--task=one", self.relay.calls[0][0])
+            journal = p.records(self.clock().date())
+            mirror = (self.store.folder(self.case) / "autopilot.jsonl").read_text(encoding="utf-8")
+            self.assertEqual([r["event"] for r in journal], ["start", "end"])
+            self.assertEqual(journal, [json.loads(line) for line in mirror.splitlines()])
             p.stop()
             self.assertEqual(p.queued_tick(self.case)["why"], "stopped")
             p.resume()
@@ -172,7 +176,7 @@ class AutopilotTests(unittest.TestCase):
                 self.collision = p.root / "results" / (record["run_id"] + ".json")
                 self.collision.write_bytes(b"existing")
 
-        with mock.patch.object(p, "verify_pending", return_value=True), mock.patch.object(
+        with mock.patch.object(p, "begin_pending", side_effect=lambda c, plan, run, record: p.append(record, c) or True), mock.patch.object(
                 p, "save_pending", side_effect=reserve), mock.patch.object(
                 p, "queue_plan", return_value=plan), mock.patch.object(
                 p, "append", side_effect=collide), mock.patch.object(
@@ -207,7 +211,7 @@ class AutopilotTests(unittest.TestCase):
             p.write_json(name, dict(digest="example", next=0, pending=run))
             return True
 
-        with mock.patch.object(p, "verify_pending", return_value=True), mock.patch.object(
+        with mock.patch.object(p, "begin_pending", side_effect=lambda c, plan, run, record: p.append(record, c) or True), mock.patch.object(
                 p, "save_pending", side_effect=reserve), mock.patch.object(
                 p, "queue_plan", return_value=plan), mock.patch.object(
                 p, "confirm_queue", side_effect=change) as confirm, mock.patch.object(p, "blockers", return_value=[]):

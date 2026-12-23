@@ -58,7 +58,7 @@ func reserveQueue(dir, id string, put func(string, string)) (string, string) {
 		panic("queue unavailable: " + plan)
 	}
 	day := time.Now().Format("2006-01-02")
-	put("autopilot/LOCK", fmt.Sprintf(`{"case":"%s","run_id":"worker","pid":%d,"day":"%s"}`, id, os.Getpid(), day))
+	put("autopilot/LOCK", fmt.Sprintf(`{"case":"%s","run_id":"worker","pid":%d,"day":"%s","at":"%sT00:00:00"}`, id, os.Getpid(), day, day))
 	if string(run(ai, true, "autopilot", "queue-plan", id, "worker")) != plan {
 		panic("selection changed")
 	}
@@ -103,6 +103,12 @@ func reserveQueue(dir, id string, put func(string, string)) (string, string) {
 	if saved != state() {
 		panic("duplicated reservation")
 	}
-	fmt.Println("Isolated Git queue checks passed 10")
+	begin := func(ok bool) string { return string(run(ai, ok, "autopilot", "queue-begin", id, "worker", plan)) }
+	if begin(true) != saved {
+		panic("missing start")
+	}
+	begin(false)
+	verify(false)
+	fmt.Println("Isolated Git queue checks passed 13")
 	return digest, day
 }

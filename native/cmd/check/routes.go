@@ -57,7 +57,12 @@ func isolatedRoutes() {
 	call("ai-org", "", `"case_unavailable":false`, "autopilot", "status", id)
 	digest, day := reserveQueue(dir, id, put)
 	common := `{"case":"` + id + `","day":"` + day + `","step":"one","run_id":"worker",`
-	put("autopilot/runs/"+day+".jsonl", common+`"event":"start"}`+"\n"+common+`"event":"end","kind":"done","hold":false,"exit_code":0,"relay_run_id":"relay","minutes":1}`+"\n")
+	journal := "autopilot/runs/" + day + ".jsonl"
+	start := read(path(journal))
+	if bytes.Count(start, []byte("\n")) != 1 || !bytes.Contains(start, []byte(`"event":"start"`)) {
+		panic("invalid start")
+	}
+	put(journal, string(start)+common+`"event":"end","kind":"done","hold":false,"exit_code":0,"relay_run_id":"relay","minutes":1}`+"\n")
 	put("autopilot/results/worker.json", `{"kind":"done","outcome":"done","run_id":"relay"}`)
 	call("ai-org", "", `"next":1,"pending":""`, "autopilot", "queue-confirm", id, "worker", "relay", "one", digest, "0", "0")
 	call("ai-org", "", `"next":1,"pending":""`, "autopilot", "queue-save", id, "worker", "relay", "one", digest, "0", "0")

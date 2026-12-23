@@ -556,8 +556,15 @@ class Autopilot:
     def save_pending(self, case, plan, run):
         return self.pending_command("queue-pending", case, plan, run)
 
-    def verify_pending(self, case, plan, run):
-        return self.pending_command("queue-verify", case, plan, run)
+    def begin_pending(self, case, plan, run, record):
+        if not self.pending_command("queue-begin", case, plan, run):
+            return False
+        rows = self.records(datetime.fromisoformat(record["at"]).date())
+        if not rows or rows[-1] != record:
+            return False
+        with (self.store.folder(case) / "autopilot.jsonl").open("a", encoding="utf-8") as stream:
+            stream.write(json.dumps(record, ensure_ascii=False) + "\n")
+        return True
 
     def pending_command(self, command, case, plan, run):
         cmd = [str(HOME / "native" / "ai-org.exe"), "autopilot", command, case, run, json.dumps(plan)]
@@ -718,11 +725,12 @@ class Autopilot:
             if token:  # 保存した長期トークンは、この中継にだけ渡す（記録には残さない）
                 env["CLAUDE_CODE_OAUTH_TOKEN"] = token
             if plan:
-                if (not self.verify_pending(case, plan, run_id) or self.read_lock() != lock
+                if (self.read_lock() != lock
                         or self.limits() != limits or self.stop_file.exists() or self.blockers(entry, {}, limits)
                         or result_file.exists()):
                     return {"action": "none", "why": "changed", "case": case}
-                self.append(start_record, case)
+                if not self.begin_pending(case, plan, run_id, start_record):
+                    return {"action": "none", "why": "interrupted", "case": case}
             keep_awake(True)
             pid, code, output, failure = None, None, "", None
             try:
