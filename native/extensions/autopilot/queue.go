@@ -150,6 +150,31 @@ func LockedBy(root *os.Root, id, run string) bool {
 	return e == nil && uniqueObject(b) && json.Unmarshal(b, &lock) == nil && lock.Case == id && lock.Run == run
 }
 
+// Both the host and the native planner must see exactly the same project
+// and task. A case-insensitive JSON decoder alone can select a different
+// value from a case-sensitive reader.
+func (q *queue) UnmarshalJSON(raw []byte) error {
+	var fields map[string]json.RawMessage
+	if !uniqueObject(raw) || json.Unmarshal(raw, &fields) != nil || len(fields) != 3 {
+		return invalid
+	}
+	var steps []json.RawMessage
+	if json.Unmarshal(fields["case"], &q.Case) != nil || json.Unmarshal(fields["project"], &q.Project) != nil || json.Unmarshal(fields["steps"], &steps) != nil || len(steps) > 200 {
+		return invalid
+	}
+	q.Steps = make([]QueueStep, len(steps))
+	for i, step := range steps {
+		var pair map[string]json.RawMessage
+		if !uniqueObject(step) || json.Unmarshal(step, &pair) != nil || len(pair) != 2 {
+			return invalid
+		}
+		if json.Unmarshal(pair["id"], &q.Steps[i].ID) != nil || json.Unmarshal(pair["task"], &q.Steps[i].Task) != nil {
+			return invalid
+		}
+	}
+	return nil
+}
+
 func (q queue) validFor(id string) bool {
 	if q.Case != id || q.Project == "" || len(q.Steps) == 0 || len(q.Steps) > 200 {
 		return false

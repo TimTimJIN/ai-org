@@ -94,3 +94,23 @@ func TestOrderedQueue(t *testing.T) {
 		}
 	}
 }
+
+func TestQueueFieldIdentity(t *testing.T) {
+	for _, raw := range []string{
+		`{"case":"x","Project":"other","steps":[]}`,
+		`{"case":"x","project":"a","Project":"b","steps":[]}`,
+		`{"case":"x","project":"a","project":"b","steps":[]}`,
+		`{"case":"x","project":"a","steps":[{"id":"one","task":"a","Task":"b"}]}`,
+		`{"case":"x","project":"a","steps":[{"id":"one","task":"a","t\u0061sk":"b"}]}`,
+		`{"case":"x","project":"a","steps":[{"id":"one","Task":"a"}]}`,
+	} {
+		var q queue
+		if decode([]byte(raw), &q) == nil {
+			t.Fatal(raw)
+		}
+	}
+	var q queue
+	if decode([]byte(`{"project":"作業 先","case":"x","steps":[{"task":"実施","id":"one"}]}`), &q) != nil || !q.validFor("x") {
+		t.Fatal(q)
+	}
+}

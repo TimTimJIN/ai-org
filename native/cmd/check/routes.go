@@ -3,7 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
+
 	"encoding/json"
 	"fmt"
 	"os"
@@ -55,13 +55,9 @@ func isolatedRoutes() {
 	call := func(name, input, want string, args ...string) { execute(path(name+".exe"), input, want, args...) }
 	token := path("session.token")
 	call("ai-org", "", `"case_unavailable":false`, "autopilot", "status", id)
-	task := `{"case":"` + id + `","project":"example","steps":[{"id":"one","task":"sample"}]}`
-	digest := fmt.Sprintf("%x", sha256.Sum256([]byte(task)))
-	put("autopilot/queue-"+id+".json", task)
-	put("autopilot/queue-"+id+".state.json", `{"digest":"`+digest+`","pending":"worker","next":0}`)
-	put("autopilot/LOCK", fmt.Sprintf(`{"case":"%s","run_id":"worker","pid":%d,"day":"2026-12-23"}`, id, os.Getpid()))
-	common := `{"case":"` + id + `","day":"2026-12-23","step":"one","run_id":"worker",`
-	put("autopilot/runs/2026-12-23.jsonl", common+`"event":"start"}`+"\n"+common+`"event":"end","kind":"done","hold":false,"exit_code":0,"relay_run_id":"relay","minutes":1}`+"\n")
+	digest, day := reserveQueue(dir, id, put)
+	common := `{"case":"` + id + `","day":"` + day + `","step":"one","run_id":"worker",`
+	put("autopilot/runs/"+day+".jsonl", common+`"event":"start"}`+"\n"+common+`"event":"end","kind":"done","hold":false,"exit_code":0,"relay_run_id":"relay","minutes":1}`+"\n")
 	put("autopilot/results/worker.json", `{"kind":"done","outcome":"done","run_id":"relay"}`)
 	call("ai-org", "", `"next":1,"pending":""`, "autopilot", "queue-confirm", id, "worker", "relay", "one", digest, "0", "0")
 	call("ai-org", "", `"next":1,"pending":""`, "autopilot", "queue-save", id, "worker", "relay", "one", digest, "0", "0")
