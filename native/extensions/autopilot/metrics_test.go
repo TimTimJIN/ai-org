@@ -69,7 +69,7 @@ func TestDailyPlanAndRework(t *testing.T) {
 		t.Fatal(err)
 	}
 	u := m.ByDay["2026-01-02"]["unknown"]
-	if len(m.ByDay) != 1 || u.Completed != 1 || *u.CompletedPerWorkHour != 40 || *u.Plan != (Comparison{1, 60, 45, -15}) || *u.Quality != (QualitySample{2, 1, 1, 5, 45}) {
+	if len(m.ByDay) != 1 || u.SuspendedSeconds != 15 || u.Completed != 1 || *u.CompletedPerWorkHour != 40 || *u.Plan != (Comparison{1, 60, 45, -15}) || *u.Quality != (QualitySample{2, 1, 1, 5, 45}) {
 		t.Fatalf("%+v", u)
 	}
 	m, err = MeasureFrom(strings.NewReader(a+b), "b")

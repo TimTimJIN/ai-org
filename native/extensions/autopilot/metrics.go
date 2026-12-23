@@ -13,6 +13,7 @@ var modelName = regexp.MustCompile("^[A-Za-z0-9][A-Za-z0-9._-]{0,95}$")
 
 // Metrics uses elapsed time, never the per-run rounded billing minutes.
 type Metrics struct {
+	Continued, Separate                                     GapStats
 	ByItem                                                  map[string]*ItemUsage
 	UnattributedSeconds                                     float64
 	ByDay                                                   map[string]map[string]*DailyUsage
@@ -27,6 +28,9 @@ type Metrics struct {
 
 // DailyUsage assigns each completed run to its end date in the recorded timezone.
 type DailyUsage struct {
+	// Charge the gap to the following run, using its end date and model.
+	Continued, Separate   GapStats
+	SuspendedSeconds      float64
 	Completed             int
 	CompletedPerWorkHour  *float64
 	Plan                  *Comparison
@@ -37,6 +41,7 @@ type DailyUsage struct {
 }
 
 type event struct {
+	ContinuedFrom              string `json:"continued_from"`
 	Item                       string
 	Estimate                   *int     `json:"estimate_minutes"`
 	Rework                     *float64 `json:"rework_seconds"`
@@ -73,6 +78,8 @@ func Measure(r io.Reader) (Metrics, error) {
 // MeasureFrom starts at a specific start event, validating earlier history
 // without charging a manual pause to the new observation window.
 func MeasureFrom(r io.Reader, from string) (Metrics, error) {
+	var previous string
+	var continued bool
 	var m Metrics
 	m.ByDay = make(map[string]map[string]*DailyUsage)
 	var start, first, end time.Time
@@ -100,6 +107,10 @@ func MeasureFrom(r io.Reader, from string) (Metrics, error) {
 		}
 		switch e.Event {
 		case "start":
+			continued = e.ContinuedFrom != ""
+			if continued && e.ContinuedFrom != previous {
+				return Metrics{}, bad
+			}
 			item = e.Item
 			if e.Rework != nil || e.Defect != "" || (e.Estimate != nil && *e.Estimate < 0) {
 				return Metrics{}, bad
@@ -123,6 +134,9 @@ func MeasureFrom(r io.Reader, from string) (Metrics, error) {
 			start = e.At
 			m.Open = 1
 		case "end":
+			if e.ContinuedFrom != "" {
+				return Metrics{}, bad
+			}
 			if e.Estimate != nil || (e.Defect != "" && !modelName.MatchString(e.Defect)) {
 				return Metrics{}, bad
 			}
@@ -162,6 +176,7 @@ func MeasureFrom(r io.Reader, from string) (Metrics, error) {
 				return Metrics{}, bad
 			}
 			m.SuspendedSeconds += e.Suspended
+			u.SuspendedSeconds += e.Suspended
 			if !m.recordItem(item, e, estimate, work) {
 				return Metrics{}, bad
 			}
@@ -170,6 +185,13 @@ func MeasureFrom(r io.Reader, from string) (Metrics, error) {
 			}
 			if !end.IsZero() {
 				gap := start.Sub(end).Seconds()
+				if continued {
+					m.Continued.add(gap)
+					u.Continued.add(gap)
+				} else {
+					m.Separate.add(gap)
+					u.Separate.add(gap)
+				}
 				m.IdleSeconds += gap
 				m.MaxGapSeconds = max(m.MaxGapSeconds, gap)
 				if gap <= 30 {
@@ -178,6 +200,7 @@ func MeasureFrom(r io.Reader, from string) (Metrics, error) {
 			}
 			m.WorkSeconds += work
 			end = e.At
+			previous = e.Run
 			active = ""
 			m.Open = 0
 			m.Runs++

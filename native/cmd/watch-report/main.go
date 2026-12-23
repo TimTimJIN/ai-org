@@ -12,11 +12,17 @@ import (
 )
 
 type report struct {
-	LastStatus                                           string
-	LastSeen                                             time.Time
-	CurrentSeconds, LongestSeconds, MaxHealthyGapSeconds float64
-	Samples, Breaks                                      int
-	Fresh, Observed12h, Observed24h                      bool
+	Incidents, Recovered, WatchAlerts, WorkerAlerts, DeliveryFailures int
+	LastRecoverySeconds                                               *float64
+	UnresolvedSince                                                   *time.Time
+	CurrentSince, LongestSince, LongestUntil                          *time.Time
+	Current12h, Current24h                                            bool
+	LongestObservationGapSeconds                                      float64
+	LastStatus                                                        string
+	LastSeen                                                          time.Time
+	CurrentSeconds, LongestSeconds, MaxHealthyGapSeconds              float64
+	Samples, Breaks                                                   int
+	Fresh, Observed12h, Observed24h                                   bool
 }
 
 func measure(r io.Reader, now time.Time) (report, error) {
@@ -33,6 +39,36 @@ func measure(r io.Reader, now time.Time) (report, error) {
 			return report{}, fmt.Errorf("invalid clock at %d", n)
 		}
 		gap := at.Sub(m.LastSeen)
+		if !m.LastSeen.IsZero() {
+			m.LongestObservationGapSeconds = max(m.LongestObservationGapSeconds, gap.Seconds())
+		}
+		// Count recorded alerts, not deliveries. A pause ends observation
+		// without proving that the preceding incident recovered.
+		switch fields[1] {
+		case "healthy":
+			if m.UnresolvedSince != nil {
+				seconds := at.Sub(*m.UnresolvedSince).Seconds()
+				m.LastRecoverySeconds = &seconds
+				m.Recovered++
+				m.UnresolvedSince = nil
+			}
+		case "watch_notify", "worker_notify", "delivery_failed", "invalid_clock_or_missing", "no_heartbeat", "missing_automation", "wrong_thread", "missing_case":
+			if m.UnresolvedSince == nil {
+				begin := at
+				m.UnresolvedSince = &begin
+				m.Incidents++
+			}
+			switch fields[1] {
+			case "watch_notify":
+				m.WatchAlerts++
+			case "worker_notify":
+				m.WorkerAlerts++
+			case "delivery_failed":
+				m.DeliveryFailures++
+			}
+		case "stopped", "paused", "held", "case_blocked", "ready":
+			m.UnresolvedSince = nil
+		}
 		if !first.IsZero() && (fields[1] != "healthy" || gap > time.Minute) {
 			m.Breaks++
 			first = time.Time{}
@@ -46,7 +82,11 @@ func measure(r io.Reader, now time.Time) (report, error) {
 			}
 			m.Samples++
 			m.CurrentSeconds = at.Sub(first).Seconds()
-			m.LongestSeconds = max(m.LongestSeconds, m.CurrentSeconds)
+			if m.LongestSince == nil || m.CurrentSeconds > m.LongestSeconds {
+				begin, finish := first, at
+				m.LongestSince, m.LongestUntil = &begin, &finish
+				m.LongestSeconds = m.CurrentSeconds
+			}
 		}
 		m.LastSeen = at
 		m.LastStatus = fields[1]
@@ -60,7 +100,11 @@ func measure(r io.Reader, now time.Time) (report, error) {
 	m.Fresh = now.Sub(m.LastSeen) <= time.Minute
 	if !m.Fresh {
 		m.CurrentSeconds = 0
+	} else if !first.IsZero() {
+		m.CurrentSince = &first
 	}
+	m.Current12h = m.CurrentSeconds >= 12*3600
+	m.Current24h = m.CurrentSeconds >= 24*3600
 	m.Observed12h = m.LongestSeconds >= 12*3600
 	m.Observed24h = m.LongestSeconds >= 24*3600
 	return m, nil
