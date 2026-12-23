@@ -38,6 +38,9 @@ var stepID = regexp.MustCompile("^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$")
 
 // A missing cursor is not initial state: losing it must never replay completed work.
 func Inspect(root *os.Root, id string, at time.Time) (Plan, error) {
+	return inspect(root, id, at, false)
+}
+func inspect(root *os.Root, id string, at time.Time, staging bool) (Plan, error) {
 	var p Plan
 	if !caseID.MatchString(id) {
 		return p, invalid
@@ -85,7 +88,7 @@ func Inspect(root *os.Root, id string, at time.Time) (Plan, error) {
 		}
 	}
 	base := "queue-" + id
-	if present(root, base+".state.json.committing") {
+	if !staging && present(root, base+".state.json.committing") {
 		return state("interrupted")
 	}
 	b, e = read(root, base+".json", "")
@@ -109,7 +112,7 @@ func Inspect(root *os.Root, id string, at time.Time) (Plan, error) {
 	if len(b) == 0 {
 		return state("uninitialized")
 	}
-	if decode(b, &c) != nil || c.Next == nil || c.Pending == nil || *c.Next < 0 || *c.Next > len(q.Steps) {
+	if !uniqueObject(b) || decode(b, &c) != nil || c.Next == nil || c.Pending == nil || *c.Next < 0 || *c.Next > len(q.Steps) {
 		return p, invalid
 	}
 	if c.Digest != p.Digest {

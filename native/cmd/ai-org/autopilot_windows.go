@@ -17,6 +17,35 @@ import (
 )
 
 func autopilotCommand(args []string, out io.Writer) error {
+	if len(args) == 4 && args[0] == "queue-pending" {
+		cases, err := dataRoot()
+		if err != nil {
+			return err
+		}
+		root, err := os.OpenRoot(filepath.Join(filepath.Dir(cases), "autopilot"))
+		if err != nil {
+			return err
+		}
+		defer root.Close()
+		var preview struct {
+			autopilot.Plan
+			Git string
+		}
+		if json.Unmarshal([]byte(args[3]), &preview) != nil || preview.Git == "" {
+			return autopilot.ErrBlocked
+		}
+		pos, err := autopilot.SavePending(root, args[1], args[2], os.Getppid(), preview.Plan, time.Now, func(dir string) bool {
+			if !dev.MatchesCase(dir, args[1], filepath.Dir(cases)) {
+				return false
+			}
+			git, e := dev.ReadLaunchState(dir)
+			return e == nil && git.Fingerprint() == preview.Git && caseAvailable(cases, args[1])
+		})
+		if err != nil {
+			return err
+		}
+		return json.NewEncoder(out).Encode(pos)
+	}
 	if len(args) == 8 && (args[0] == "queue-confirm" || args[0] == "queue-save") {
 		cases, err := dataRoot()
 		if err != nil {

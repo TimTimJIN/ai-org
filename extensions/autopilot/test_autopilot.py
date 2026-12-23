@@ -105,6 +105,28 @@ class AutopilotTests(unittest.TestCase):
         with mock.patch.object(autopilot, "HOME", Path(os.environ["AI_ORG_TEST_QUEUE_HOME"])):
             self.assertEqual(p.queued_tick(self.case, True)["action"], "would_run")
             self.assertFalse(self.relay.calls)
+            reserve = p.save_pending
+
+            def lost_response(case, plan, run):
+                self.assertTrue(reserve(case, plan, run))
+                return False
+
+            with mock.patch.object(p, "save_pending", side_effect=lost_response):
+                self.assertEqual(p.queued_tick(self.case)["why"], "changed")
+            self.assertEqual(p.queued_tick(self.case)["why"], "interrupted")
+            self.assertFalse(self.relay.calls)
+            # Reset only this isolated fixture after checking that no runner started.
+            p.write_json(base + ".state.json", dict(digest=digest, next=0, pending=""))
+
+            def conflicting_result(case, plan, run):
+                self.collision = p.root / "results" / (run + ".json")
+                self.collision.write_bytes(b"existing")
+                return reserve(case, plan, run)
+
+            with mock.patch.object(p, "save_pending", side_effect=conflicting_result):
+                self.assertEqual(p.queued_tick(self.case)["why"], "changed")
+            self.assertEqual(self.collision.read_bytes(), b"existing")
+            self.assertFalse(self.relay.calls)
             self.assertTrue(p.queued_tick(self.case)["advanced"])
             self.assertIn("--task=one", self.relay.calls[0][0])
             p.stop()
@@ -138,7 +160,12 @@ class AutopilotTests(unittest.TestCase):
             return dict(digest="example", next=1, pending="")
 
         entry = dict(case=self.case, project=str(self.project), task="example")
-        with mock.patch.object(p, "queue_plan", return_value=plan), mock.patch.object(
+        def reserve(case, plan, run):
+            p.write_json(name, dict(digest="example", next=0, pending=run))
+            return True
+
+        with mock.patch.object(p, "save_pending", side_effect=reserve), mock.patch.object(
+                p, "queue_plan", return_value=plan), mock.patch.object(
                 p, "confirm_queue", side_effect=change) as confirm, mock.patch.object(p, "blockers", return_value=[]):
             result = p.run(entry, "unattended", 60, p.limits(), self.clock(), [], plan)
         confirm.assert_called_once()

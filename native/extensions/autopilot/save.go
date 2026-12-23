@@ -73,7 +73,17 @@ func SaveCompletion(root *os.Root, c Completion, owner int, available func() boo
 	if err != nil || available == nil || !recordedCompletion(root, c, owner) || !available() {
 		return Position{}, ErrBlocked
 	}
-	name := "queue-" + c.Case + ".state.json"
+	return savePosition(root, c.Case, pos, func() bool {
+		if !available() || !recordedCompletion(root, c, owner) {
+			return false
+		}
+		latest, err := CompletedCursor(root, c)
+		return err == nil && latest == pos
+	})
+}
+
+func savePosition(root *os.Root, id string, pos Position, recheck func() bool) (Position, error) {
+	name := "queue-" + id + ".state.json"
 	tmp := name + ".committing"
 	f, err := root.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
 	if err != nil {
@@ -105,16 +115,12 @@ func SaveCompletion(root *os.Root, c Completion, owner int, available func() boo
 	if closeErr := f.Close(); err != nil || closeErr != nil {
 		return Position{}, ErrBlocked
 	}
-	if !available() || !recordedCompletion(root, c, owner) {
+	if !recheck() {
 		return Position{}, ErrBlocked
 	}
 	raw, err := read(root, tmp, "")
 
 	if err != nil || !ownsFile() || !bytes.Equal(raw, expected) {
-		return Position{}, ErrBlocked
-	}
-	latest, err := CompletedCursor(root, c)
-	if err != nil || latest != pos {
 		return Position{}, ErrBlocked
 	}
 	if err = root.Rename(tmp, name); err != nil {

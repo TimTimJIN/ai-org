@@ -553,6 +553,15 @@ class Autopilot:
             raise Refused("Goの実行条件を確認できません。") from error
         return json.loads(result.stdout)
 
+    def save_pending(self, case, plan, run):
+        cmd = [str(HOME / "native" / "ai-org.exe"), "autopilot", "queue-pending", case, run, json.dumps(plan)]
+        try:
+            result = subprocess.run(cmd, check=True, capture_output=True, timeout=120,
+                                    env={**os.environ, "AI_ORG_DATA": str(self.store.root.parent)})
+            return json.loads(result.stdout) == dict(digest=plan["digest"], next=plan["next"], pending=run)
+        except (OSError, ValueError, subprocess.SubprocessError):
+            return False
+
     def confirm_queue(self, case, plan, run, relay, code, *, save=False):
         """The host holds LOCK across the read-only check and native commit."""
         if not isinstance(relay, str) or not relay or code != 0:
@@ -668,6 +677,7 @@ class Autopilot:
             if not plan or self.read_lock() == lock:
                 self.lock_file.unlink(missing_ok=True)
             return {"action": "none", "why": "全体の停止中（autopilot resume で再開）"}
+        reserved = not plan
         try:
             extra = {}
             if plan:
@@ -680,7 +690,11 @@ class Autopilot:
                     return {"action": "none", "why": "changed", "case": case}
                 state_file = f"queue-{case}.state.json"
                 self.pulse(case, "running")
-                self.write_json(state_file, dict(digest=plan["digest"], next=plan["next"], pending=run_id))
+                if (not self.save_pending(case, plan, run_id) or self.read_lock() != lock
+                        or self.read_json(state_file, {}) != dict(digest=plan["digest"], next=plan["next"], pending=run_id)
+                        or self.stop_file.exists() or self.blockers(entry, {}, limits)):
+                    return {"action": "none", "why": "changed", "case": case}
+                reserved = True
                 extra = {"step": plan["step"]}
             self.append({"event": "start", **extra, "day": lock["day"], "at": lock["at"], "run_id": run_id, "case": case,
                          "project": entry["project"], "mode": mode, "minutes_cap": run_minutes, "skipped": skipped}, case)
@@ -747,7 +761,8 @@ class Autopilot:
         finally:
             if not plan or self.read_lock() == lock:
                 self.lock_file.unlink(missing_ok=True)
-                result_file.unlink(missing_ok=True)
+                if reserved:
+                    result_file.unlink(missing_ok=True)
 
     # 状態 ----------------------------------------------------------------------
     def status(self):
