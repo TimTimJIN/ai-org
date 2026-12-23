@@ -11,7 +11,16 @@ import (
 	"time"
 )
 
+// milestone preserves the first actual qualifying observation even if a
+// later uninterrupted interval becomes the longest. It is not worker time.
+type milestone struct {
+	Since, Seen   time.Time
+	Samples       int
+	MaxGapSeconds float64
+}
+
 type report struct {
+	First12h, First24h            *milestone
 	DialogOK, DialogUnconfirmed   int
 	SuspectSamples, ReviewSamples int
 
@@ -137,7 +146,14 @@ func measure(r io.Reader, now time.Time) (report, error) {
 			}
 			m.Samples++
 			m.CurrentSamples++
-			m.CurrentSeconds = at.Sub(first).Seconds()
+			elapsed := at.Sub(first)
+			m.CurrentSeconds = elapsed.Seconds()
+			if elapsed >= 12*time.Hour && m.First12h == nil {
+				m.First12h = &milestone{first, at, m.CurrentSamples, m.CurrentMaxGapSeconds}
+			}
+			if elapsed >= 24*time.Hour && m.First24h == nil {
+				m.First24h = &milestone{first, at, m.CurrentSamples, m.CurrentMaxGapSeconds}
+			}
 			if m.LongestSince == nil || m.CurrentSeconds > m.LongestSeconds {
 				begin, finish := first, at
 				m.LongestSince, m.LongestUntil = &begin, &finish
@@ -165,8 +181,8 @@ func measure(r io.Reader, now time.Time) (report, error) {
 	}
 	m.Current12h = m.CurrentSeconds >= 12*3600
 	m.Current24h = m.CurrentSeconds >= 24*3600
-	m.Observed12h = m.LongestSeconds >= 12*3600
-	m.Observed24h = m.LongestSeconds >= 24*3600
+	m.Observed12h = m.First12h != nil
+	m.Observed24h = m.First24h != nil
 	return m, nil
 }
 func main() {
