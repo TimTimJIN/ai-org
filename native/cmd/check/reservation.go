@@ -91,9 +91,18 @@ func reserveQueue(dir, id string, put func(string, string)) (string, string) {
 		panic("reservation missing")
 	}
 	reserve(false)
+	verify := func(ok bool) string { return string(run(ai, ok, "autopilot", "queue-verify", id, "worker", plan)) }
+	if verify(true) != saved {
+		panic("verification mismatch")
+	}
+	put("sample project/late", "changed after reservation")
+	verify(false)
+	if err := os.Remove(filepath.Join(project, "late")); err != nil {
+		panic(err)
+	}
 	if saved != state() {
 		panic("duplicated reservation")
 	}
-	fmt.Println("Isolated Git queue checks passed 8")
+	fmt.Println("Isolated Git queue checks passed 10")
 	return digest, day
 }

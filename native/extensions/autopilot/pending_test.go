@@ -70,6 +70,12 @@ func TestPending(t *testing.T) {
 					return dir == "test"
 				})
 			}
+			verify := func() (Position, error) {
+				return VerifyPending(r, a, "run", 4, plan, func() time.Time { return at }, func(dir string) bool { return dir == "test" })
+			}
+			if _, err := verify(); err == nil {
+				t.Fatal("missing reservation accepted")
+			}
 			pos, e := save()
 			if kind == "ok" {
 				if e != nil || pos.Pending != "run" || pos.Next != 0 || calls != 2 {
@@ -77,6 +83,16 @@ func TestPending(t *testing.T) {
 				}
 				if _, e = save(); e == nil {
 					t.Fatal("replay")
+				}
+				if got, err := verify(); err != nil || got != pos {
+					t.Fatal("verification", got, err)
+				}
+				if err := r.Mkdir("runs", 0700); err != nil {
+					t.Fatal(err)
+				}
+				put("runs/2026-12-23.jsonl", `{"event":"start","run_id":"run","case":"`+a+`","day":"2026-12-23"}`)
+				if _, err := verify(); err == nil {
+					t.Fatal("already started")
 				}
 			} else if data, err := r.ReadFile(base + ".state.json"); err != nil || e == nil || !bytes.Equal(raw, data) {
 				t.Fatal(pos, e, err)

@@ -554,7 +554,13 @@ class Autopilot:
         return json.loads(result.stdout)
 
     def save_pending(self, case, plan, run):
-        cmd = [str(HOME / "native" / "ai-org.exe"), "autopilot", "queue-pending", case, run, json.dumps(plan)]
+        return self.pending_command("queue-pending", case, plan, run)
+
+    def verify_pending(self, case, plan, run):
+        return self.pending_command("queue-verify", case, plan, run)
+
+    def pending_command(self, command, case, plan, run):
+        cmd = [str(HOME / "native" / "ai-org.exe"), "autopilot", command, case, run, json.dumps(plan)]
         try:
             result = subprocess.run(cmd, check=True, capture_output=True, timeout=120,
                                     env={**os.environ, "AI_ORG_DATA": str(self.store.root.parent)})
@@ -694,10 +700,12 @@ class Autopilot:
                         or self.read_json(state_file, {}) != dict(digest=plan["digest"], next=plan["next"], pending=run_id)
                         or self.stop_file.exists() or self.blockers(entry, {}, limits)):
                     return {"action": "none", "why": "changed", "case": case}
-                reserved = True
                 extra = {"step": plan["step"]}
-            self.append({"event": "start", **extra, "day": lock["day"], "at": lock["at"], "run_id": run_id, "case": case,
-                         "project": entry["project"], "mode": mode, "minutes_cap": run_minutes, "skipped": skipped}, case)
+            start_record = {"event": "start", **extra, "day": lock["day"], "at": lock["at"],
+                            "run_id": run_id, "case": case, "project": entry["project"], "mode": mode,
+                            "minutes_cap": run_minutes, "skipped": skipped}
+            if not plan:
+                self.append(start_record, case)
             cmd = [sys.executable, str(RELAY), "run", "--case", case, "--project", entry["project"], "--mode", "cli",
                    "--rounds", str(entry.get("rounds", 1)), "--max-reviews", str(limits["max_reviews"]),
                    "--max-minutes", str(run_minutes), "--turn-minutes", str(min(limits["turn_minutes"], run_minutes)),
@@ -709,12 +717,23 @@ class Autopilot:
             token = self.claude_token.load()
             if token:  # 保存した長期トークンは、この中継にだけ渡す（記録には残さない）
                 env["CLAUDE_CODE_OAUTH_TOKEN"] = token
+            if plan:
+                if (not self.verify_pending(case, plan, run_id) or self.read_lock() != lock
+                        or self.limits() != limits or self.stop_file.exists() or self.blockers(entry, {}, limits)
+                        or result_file.exists()):
+                    return {"action": "none", "why": "changed", "case": case}
+                self.append(start_record, case)
             keep_awake(True)
             pid, code, output, failure = None, None, "", None
             try:
                 if plan and (self.stop_file.exists() or (self.store.folder(case) / "relay" / "STOP").exists()):
                     failure = ("user_stop", "起動直前に停止を確認しました。")
+                elif plan and (self.read_lock() != lock or self.hold_path(case).exists()
+                               or os.path.lexists(result_file)
+                               or self.read_json(state_file, {}) != dict(digest=plan["digest"], next=plan["next"], pending=run_id)):
+                    failure = ("interrupted", "開始記録後に所有・保留・未決位置または結果ファイルが変わりました。")
                 else:
+                    reserved = True
                     pid, code, output = self.runner(cmd, env, result_file, timeout=(run_minutes + 15) * 60)
             except subprocess.TimeoutExpired:
                 failure = ("timeout", f"中継が上限（{run_minutes} 分＋15分）を過ぎても終わらないので止めました。")
@@ -722,6 +741,17 @@ class Autopilot:
                 failure = ("crash", f"中継を起動できませんでした：{error}")
             finally:
                 keep_awake(False)
+            if not reserved:
+                # No runner started. Never consume a foreign result or clean another run.
+                kind, reason = failure
+                if self.read_lock() != lock:
+                    return {"action": "none", "why": "interrupted", "case": case}
+                if not self.hold_path(case).exists():
+                    self.hold(case, kind, reason, run_id)
+                self.append({"event": "end", "day": lock["day"], "at": now_text(self.clock()), "run_id": run_id,
+                             "case": case, "mode": mode, "exit_code": None, "kind": kind, "reason": reason,
+                             "minutes": 0, "relay_run_id": None, "hold": True, **extra}, case)
+                return {"action": "none", "why": kind, "case": case}
             try:
                 result = json.loads(result_file.read_text(encoding="utf-8"))
             except (OSError, ValueError):

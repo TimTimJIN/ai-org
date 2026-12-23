@@ -17,7 +17,7 @@ import (
 )
 
 func autopilotCommand(args []string, out io.Writer) error {
-	if len(args) == 4 && args[0] == "queue-pending" {
+	if len(args) == 4 && (args[0] == "queue-pending" || args[0] == "queue-verify") {
 		cases, err := dataRoot()
 		if err != nil {
 			return err
@@ -34,7 +34,11 @@ func autopilotCommand(args []string, out io.Writer) error {
 		if json.Unmarshal([]byte(args[3]), &preview) != nil || preview.Git == "" {
 			return autopilot.ErrBlocked
 		}
-		pos, err := autopilot.SavePending(root, args[1], args[2], os.Getppid(), preview.Plan, time.Now, func(dir string) bool {
+		operation := autopilot.SavePending
+		if args[0] == "queue-verify" {
+			operation = autopilot.VerifyPending
+		}
+		pos, err := operation(root, args[1], args[2], os.Getppid(), preview.Plan, time.Now, func(dir string) bool {
 			if !dev.MatchesCase(dir, args[1], filepath.Dir(cases)) {
 				return false
 			}

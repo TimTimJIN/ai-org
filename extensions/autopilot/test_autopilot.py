@@ -118,6 +118,18 @@ class AutopilotTests(unittest.TestCase):
             # Reset only this isolated fixture after checking that no runner started.
             p.write_json(base + ".state.json", dict(digest=digest, next=0, pending=""))
 
+            def late_change(case, plan, run):
+                self.assertTrue(reserve(case, plan, run))
+                git("commit", "--allow-empty", "-qm", "changed after reservation")
+                return True
+
+            with mock.patch.object(p, "save_pending", side_effect=late_change):
+                self.assertEqual(p.queued_tick(self.case)["why"], "changed")
+            self.assertEqual(p.queued_tick(self.case)["why"], "interrupted")
+            self.assertFalse(self.relay.calls)
+            self.assertFalse(p.records(self.clock().date()))
+            p.write_json(base + ".state.json", dict(digest=digest, next=0, pending=""))
+
             def conflicting_result(case, plan, run):
                 self.collision = p.root / "results" / (run + ".json")
                 self.collision.write_bytes(b"existing")
@@ -143,6 +155,37 @@ class AutopilotTests(unittest.TestCase):
             self.assertEqual(p.queued_tick(self.case)["why"], "interrupted")
             self.assertEqual(len(self.relay.calls), 4)
 
+    def test_collision_after_start_record(self):
+        p = self.pilot
+        plan = dict(step="first", digest="example", next=0)
+        name = f"queue-{self.case}.state.json"
+        entry = dict(case=self.case, project=str(self.project), task="example")
+        append = p.append
+
+        def reserve(case, plan, run):
+            p.write_json(name, dict(digest="example", next=0, pending=run))
+            return True
+
+        def collide(record, case):
+            append(record, case)
+            if record["event"] == "start":
+                self.collision = p.root / "results" / (record["run_id"] + ".json")
+                self.collision.write_bytes(b"existing")
+
+        with mock.patch.object(p, "verify_pending", return_value=True), mock.patch.object(
+                p, "save_pending", side_effect=reserve), mock.patch.object(
+                p, "queue_plan", return_value=plan), mock.patch.object(
+                p, "append", side_effect=collide), mock.patch.object(
+                p, "clean_up") as cleanup, mock.patch.object(p, "blockers", return_value=[]):
+            result = p.run(entry, "unattended", 60, p.limits(), self.clock(), [], plan)
+        self.assertEqual(result["why"], "interrupted")
+        self.assertEqual(self.collision.read_bytes(), b"existing")
+        self.assertFalse(self.relay.calls)
+        cleanup.assert_not_called()
+        self.assertTrue(p.hold_path(self.case).exists())
+        self.assertTrue(p.read_json(name, {})["pending"])
+        self.assertEqual([r["event"] for r in p.records(self.clock().date())], ["start", "end"])
+
     def check_late_change(self, action):
         p = self.pilot
         plan = dict(step="first", digest="example", next=0)
@@ -164,7 +207,8 @@ class AutopilotTests(unittest.TestCase):
             p.write_json(name, dict(digest="example", next=0, pending=run))
             return True
 
-        with mock.patch.object(p, "save_pending", side_effect=reserve), mock.patch.object(
+        with mock.patch.object(p, "verify_pending", return_value=True), mock.patch.object(
+                p, "save_pending", side_effect=reserve), mock.patch.object(
                 p, "queue_plan", return_value=plan), mock.patch.object(
                 p, "confirm_queue", side_effect=change) as confirm, mock.patch.object(p, "blockers", return_value=[]):
             result = p.run(entry, "unattended", 60, p.limits(), self.clock(), [], plan)
