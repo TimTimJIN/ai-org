@@ -13,7 +13,7 @@ import (
 )
 
 func accessFixture(db Store) OfflineAccess {
-	return OfflineAccess{db, probeOrigin + "/mcp", map[string]OfflineClient{"client": {true, "one", []string{"cases:read"}}}}
+	return OfflineAccess{db, probeOrigin + "/mcp", map[string]OfflineClient{"client": {Enabled: true, Project: "one", Scopes: []string{"cases:read"}}}}
 }
 
 const fixtureRecord = `{"client_id":"client","subject":"one","scopes":["cases:read"],"resource":"https://probe.invalid/mcp","expires_at":2000,"family":"0123456789abcdef0123456789abcdef","family_expires_at":3000,"continuous":false,"pc_operations":[]}`
@@ -85,7 +85,7 @@ o=OAuth(s,{"public_url":"https://probe.invalid","clients":{"client":{"enabled":T
 	const script = setup + `with s.connect() as db:
     sample=o.issue(db,"client","one",["cases:read"],"0123456789abcdef0123456789abcdef")
 assert o.load("access",sample.access_token)["subject"]=="one"
-sys.stdout.write(sample.access_token)
+sys.stdout.write(sample.access_token+"\n"+sample.refresh_token)
 `
 	cmd := exec.CommandContext(ctx, py, "-I", "-B", "-c", script, legacy, filepath.Dir(a.DB.Path))
 	cmd.Dir = filepath.Dir(a.DB.Path)
@@ -94,6 +94,12 @@ sys.stdout.write(sample.access_token)
 		t.Fatal("legacy fixture failed", err)
 	}
 	defer clear(sample)
+	old, refresh, found := bytes.Cut(sample, []byte{10})
+	if !found {
+		t.Fatal("incomplete pair")
+	}
+	old = bytes.TrimSuffix(old, []byte{13})
+	sample = old
 	h, e := q.OfflineHTTP(probeOrigin, a.Verify)
 	if e != nil {
 		t.Fatal(e)
@@ -106,6 +112,22 @@ sys.stdout.write(sample.access_token)
 		t.Fatal("compatibility", w.Code)
 	}
 	assertSnapshot(t, a.DB, 0, 0, 3)
+	pair, e := a.Rotate(ctx, "client", string(refresh), nil)
+	if e != nil {
+		t.Fatal("rotation", e)
+	}
+	if _, ok := a.Verify(ctx, string(old)); ok {
+		t.Fatal("previous access")
+	}
+	compare := exec.CommandContext(ctx, py, "-I", "-B", "-c", setup+
+		"source=sys.stdin.read().splitlines()\nassert o.load('access',source[0])['subject']=='one'\nassert o.load('refresh',source[1])['scopes']==['cases:read']", legacy, filepath.Dir(a.DB.Path))
+	compare.Dir = cmd.Dir
+	compare.Stdin = strings.NewReader(pair.access + "\n" + pair.refresh)
+	if e := compare.Run(); e != nil {
+		t.Fatal("legacy rotation", e)
+	}
+	sample = []byte(pair.access)
+	defer clear(sample)
 	if e := a.RevokeFamily(ctx, "client", string(sample)); e != nil {
 		t.Fatal(e)
 	}
@@ -119,7 +141,7 @@ sys.stdout.write(sample.access_token)
 	if e := check.Run(); e != nil {
 		t.Fatal("legacy reopen", e)
 	}
-	assertSnapshot(t, a.DB, 0, 0, 4)
+	assertSnapshot(t, a.DB, 0, 0, 5)
 }
 func TestSyntheticJSONRecord(t *testing.T) {
 	for _, raw := range []string{`{"title":"試験"}`, `{"title":"\ud83d\ude00"}`, `{"note":"\\ud800"}`} {

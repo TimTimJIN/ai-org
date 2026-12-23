@@ -129,6 +129,8 @@ Windows版の `extensions/mcp` はOSのwinsqlite3.dllを使う。信頼できる
 
 失効の隔離試験は `go test -run 'TestOfflineRevokeFamily|TestOfflineClientRollback' ./extensions/mcp` で実行する。RevokeFamily は指定したクライアント内の同じ系列だけを対象にする。RevokeClient はローカル保守用で、対象の待機ジョブの取消と本文消去、実行権の削除、監査を同一トランザクションで処理する。実行中ジョブの状態は変えない。どちらも公開ツールとして登録しない。旧版比較では Go 側で失効後に旧版から同じ一時DBを再度開き、失効を確認する。
 
+`go test -run 'TestRotate|TestPairTransaction' ./extensions/mcp` で隔離DB上の更新を確認する。同時に同じ更新要求が来た場合は、最初の処理で更新し、次の処理で再利用を検出して同じ系列を失効させる。二つ目の書き込みが失敗したときは全体を取り消す。旧版比較では旧版から Go へ渡した合成データを更新し、旧版で読み直してから失効させる。対象は通常権限のみ。公開エンドポイントは追加しない。
+
 ### Windows用の独立配布試験
 
 1. Windows の native 直下で `go run ./cmd/mcp-package` を実行する。出力 JSON の archive は一時フォルダーの ZIP、sha256 は ZIP 全体、binary_sha256 は実行ファイルの SHA-256。配布対象はオフライン検証用の EXE・README.txt・SHA256SUMS の3点。設定や DB は含めない。

@@ -19,13 +19,14 @@ type OfflineAccess struct {
 	Clients  map[string]OfflineClient
 }
 type OfflineClient struct {
-	Enabled bool
-	Project string
-	Scopes  []string
+	Enabled    bool
+	Project    string
+	Scopes     []string
+	Continuous bool
 }
 
-const accessQuery = `SELECT json_object('client',client,'expires',CAST(expires AS INTEGER),'data',data)
- FROM oauth WHERE kind='access' AND proof=? AND typeof(client)='text'
+const credentialQuery = `SELECT json_object('client',client,'expires',CAST(expires AS INTEGER),'data',data)
+ FROM oauth WHERE kind=? AND proof=? AND typeof(client)='text'
  AND typeof(expires) IN ('integer','real') AND expires=CAST(expires AS INTEGER)
  AND typeof(data)='text' AND length(CAST(data AS BLOB)) BETWEEN 1 AND 65536`
 
@@ -43,7 +44,7 @@ func (a OfflineAccess) verifyAt(ctx context.Context, token string, now func() ti
 	var raw []byte
 	err := withDB(a.DB.Path, readOnly, func(db connection) error {
 		var e error
-		raw, e = db.one(accessQuery, accessProof(token))
+		raw, e = db.one(credentialQuery, "access", accessProof(token))
 		return e
 	})
 	if err != nil || ctx.Err() != nil {
