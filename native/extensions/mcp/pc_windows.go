@@ -50,7 +50,7 @@ func researchPlan(p pcPlan) (pcPlan, error) {
 	if p.Instruction == "connection_check" && len(p.Files) == 0 {
 		return pcPlan{Instruction: "接続確認として「接続成功」とだけ本文に書く。"}, nil
 	}
-	prompts := map[string]string{"summary": "資料の要点をまとめる。", "review": "資料をレビューする。", "brief": "本人がPCで事前に用意した依頼書に沿って原稿を作成する。"}
+	prompts := map[string]string{"summary": "資料の要点をまとめる。", "review": "資料をレビューする。", "brief": pcBrief}
 	p.Instruction = prompts[p.Instruction]
 	if p.Instruction == "" || len(p.Files) == 0 {
 		return pcPlan{}, ErrOperation

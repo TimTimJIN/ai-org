@@ -123,7 +123,7 @@ func (r *execution) execute(ctx context.Context, adapter FixtureAdapter, report 
 	if report != nil {
 		body, err = report(ctx, task, check)
 	} else {
-		err = adapter(ctx, task, check)
+		err = r.invoke(ctx, f, task, check, adapter)
 	}
 	if check() != nil {
 		return "stopped", "Stopped without automatic retry"

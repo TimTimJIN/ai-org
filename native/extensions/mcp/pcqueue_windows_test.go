@@ -22,7 +22,7 @@ func pcQueueFixture(t *testing.T) (ResearchQueue, Principal, pcRequest, pcApprov
 	q.Allowed["one"]["pc:codex"] = true
 	req := pcRequest{a.Case, "codex", a.Key, a.Task}
 	principal := Principal{"one", "client", []string{"pc:run", "research:run"}}
-	permit := pcApproval{"one", "client", strings.Repeat("a", 32), "", req.fingerprint(), time.Now().Add(time.Hour)}
+	permit := pcApproval{"", "one", "client", strings.Repeat("a", 32), "", req.fingerprint(), time.Now().Add(time.Hour)}
 	if e := m.WithIdle(func(control string) error { permit.Control = control; return nil }); e != nil {
 		t.Fatal(e)
 	}

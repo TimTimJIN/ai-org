@@ -12,6 +12,7 @@ import (
 // pcApproval represents an independent local decision in a synthetic test.
 // Never deserialize it from a caller or register this probe as an RPC tool.
 type pcApproval struct {
+	Material                                      string
 	Project, Client, Family, Control, Fingerprint string
 	Expires                                       time.Time
 }
