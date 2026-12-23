@@ -69,6 +69,7 @@ func TestLegacyReadService(t *testing.T) {
 		Action  string
 		Args    json.RawMessage
 		Allowed bool
+		Share   bool
 		Result  any
 		Error   string
 	}
@@ -82,7 +83,8 @@ func TestLegacyReadService(t *testing.T) {
 		if c.Allowed {
 			p.Scopes = []string{"cases:read"}
 		}
-		b, e := s.CallRead(context.Background(), p, c.Action, c.Args)
+		svc := CaseService{s, filepath.Join(dir, "cases"), map[string]bool{"one": c.Share}}
+		b, e := svc.CallRead(context.Background(), p, c.Action, c.Args)
 		if c.Error != "" {
 			if e == nil || e.Error() != c.Error || b != nil {
 				t.Fatalf("error mismatch %d", i)

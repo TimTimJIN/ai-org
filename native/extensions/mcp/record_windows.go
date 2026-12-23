@@ -14,7 +14,18 @@ const insertSQL = `INSERT INTO audit(seq,at,actor,project,action,target,outcome,
 // Only fixed event types and validated identifiers reach the journal.
 // Never log arguments, arbitrary errors, result text or caller-supplied tokens.
 func (s Store) recordLookup(ctx context.Context, p Principal, project, action, id, outcome string) error {
-	if action != "get_job" && action != "get_registration" {
+	switch action {
+	case "get_job", "get_registration":
+		if !jobID.MatchString(id) {
+			id = ""
+		}
+	case "list_cases":
+		id = ""
+	case "get_progress":
+		if !validCase.MatchString(id) {
+			id = ""
+		}
+	default:
 		return ErrUnavailable
 	}
 	if outcome != "attempt" && outcome != "ok" && outcome != "failed" {
@@ -22,8 +33,6 @@ func (s Store) recordLookup(ctx context.Context, p Principal, project, action, i
 	}
 	if !s.projectAllowed(p, project) {
 		p.ClientID, project, action, id, outcome = "unauthorized", "", "acl", "", "denied"
-	} else if !jobID.MatchString(id) {
-		id = ""
 	}
 	return s.changeJournal(ctx, func(db connection, root *os.Root) error {
 		now := time.Now()
@@ -67,6 +76,23 @@ func (s Store) AuditedRegistration(ctx context.Context, p Principal, project, id
 }
 
 func audited[T any](ctx context.Context, s Store, p Principal, project, id, action, statement string, decode func([]byte, string) (T, error)) (T, error) {
+	target := id
+	if !jobID.MatchString(id) {
+		target = ""
+	}
+	return auditedRead(ctx, s, p, project, target, action, func(db connection) (T, error) {
+		var zero T
+		if target == "" {
+			return zero, ErrUnavailable
+		}
+		raw, err := db.one(statement, project, target)
+		if err != nil {
+			return zero, err
+		}
+		return decode(raw, target)
+	})
+}
+func auditedRead[T any](ctx context.Context, s Store, p Principal, project, id, action string, lookup func(connection) (T, error)) (T, error) {
 	var zero T
 	if err := s.recordLookup(ctx, p, project, action, id, "attempt"); err != nil {
 		return zero, err
@@ -79,23 +105,13 @@ func audited[T any](ctx context.Context, s Store, p Principal, project, id, acti
 	// Keep the read and outcome in one reserved snapshot. The preceding
 	// attempt remains durable if this transaction fails or is interrupted.
 	err := s.changeJournal(ctx, func(db connection, root *os.Root) error {
-		target := id
-		if !jobID.MatchString(id) {
-			target = ""
-			readErr = ErrUnavailable
-		} else {
-			var raw []byte
-			raw, readErr = db.one(statement, project, id)
-			if readErr == nil {
-				result, readErr = decode(raw, id)
-			}
-		}
+		result, readErr = lookup(db)
 		outcome := "ok"
 		if readErr != nil {
 			outcome = "failed"
 		}
 		now := time.Now()
-		return appendEvent(ctx, db, root, auditEvent{At: float64(now.Unix()) + float64(now.Nanosecond())/1e9, Actor: p.ClientID, Project: project, Action: action, Target: target, Outcome: outcome})
+		return appendEvent(ctx, db, root, auditEvent{At: float64(now.Unix()) + float64(now.Nanosecond())/1e9, Actor: p.ClientID, Project: project, Action: action, Target: id, Outcome: outcome})
 	})
 	if err != nil {
 		return zero, err

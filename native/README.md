@@ -139,4 +139,6 @@ Windows版の `extensions/mcp` はOSのwinsqlite3.dllを使う。信頼できる
 
 Go の `Store.CallRead` は検証済みの呼び出し元情報と照会引数を別々に受け取る。対応操作は `get_job` と `get_registration`。引数は UTF-8 JSON の単一オブジェクトで最大4,096バイト。文字列の `project_id` と、操作に応じて `job_id` または `draft_id` を指定する。重複、余分なキー、型違いは照会前に拒否する。試行を先に記録し、読取と結果の監査は同じトランザクションで行う。ネットワークには公開しない。
 
+`CaseService.CallRead` は上記2操作に加え、`list_cases`（project_id のみ）と `get_progress`（project_id と case_id）に対応する。呼び出し側が信頼済みの案件ルートとプロジェクト別共有設定を渡す。DBに紐付いた案件だけを対象に、一覧はID順に200件、進捗は最新20ジョブまで返す。STATUS本文は既定で非公開。共有時は先頭16,000文字に制限する。非共有時の方針は同一プロジェクト用の接頭辞がある場合だけ返す。
+
 比較時はMCP依存関係を導入したPythonから、リポジトリ直下で `python -B tools/experiments/mcp_service_fixture.py . <信頼済み旧版のルート>` を実行する。旧版のサービスとGo版に一時DBを個別に用意し、応答と監査順を比較する。時刻とハッシュは両者で異なるので各履歴を個別に検証する。実設定や本番DBは使用しない。

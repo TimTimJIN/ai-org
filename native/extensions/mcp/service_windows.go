@@ -31,7 +31,11 @@ func readArguments(raw []byte, key string) (string, string, error) {
 			return "", "", err
 		}
 	}
-	if t, e := d.Token(); e != nil || t != json.Delim('}') || len(args) != 2 {
+	want := 2
+	if key == "" {
+		want = 1
+	}
+	if t, e := d.Token(); e != nil || t != json.Delim('}') || len(args) != want {
 		return "", "", ErrArguments
 	}
 	if _, e := d.Token(); e != io.EOF {
@@ -44,7 +48,7 @@ func readField(d *json.Decoder, key string, args map[string]string) error {
 	t, e := d.Token()
 	k, ok := t.(string)
 	_, duplicate := args[k]
-	if e != nil || !ok || duplicate || (k != "project_id" && k != key) {
+	if e != nil || !ok || duplicate || k == "" || (k != "project_id" && k != key) {
 		return ErrArguments
 	}
 	v, e := d.Token()
@@ -77,6 +81,10 @@ func (s Store) CallRead(ctx context.Context, p Principal, action string, raw []b
 	} else {
 		value, e = s.AuditedRegistration(ctx, p, project, id)
 	}
+	return encodeResponse(ctx, s, p, project, value, e)
+}
+
+func encodeResponse(ctx context.Context, s Store, p Principal, project string, value any, e error) (json.RawMessage, error) {
 	if e != nil {
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
