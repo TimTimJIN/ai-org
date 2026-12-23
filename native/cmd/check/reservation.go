@@ -33,10 +33,16 @@ func reserveQueue(dir, tools, id string, put func(string, string)) (string, stri
 		defer cancel()
 		cmd := exec.CommandContext(ctx, program, args...)
 		cmd.Dir = dir
+		if filepath.Base(program) == "phase-report.exe" {
+			cmd.Dir = project
+		}
 		cmd.Env = []string{"WINDIR=" + os.Getenv("SYSTEMROOT"), "SYSTEMROOT=" + os.Getenv("SYSTEMROOT"), "TEMP=" + dir, "TMP=" + dir, "USERPROFILE=" + dir, "HOME=" + dir, "LOCALAPPDATA=" + dir, "PATHEXT=.EXE", "PATH=" + tools + string(os.PathListSeparator) + gitDir, "AI_ORG_DATA=" + dir, "GIT_CONFIG_NOSYSTEM=1"}
 		raw, e := cmd.Output()
 		if ctx.Err() != nil || cmd.ProcessState == nil || (e == nil) != ok || (!ok && (cmd.ProcessState.ExitCode() != 1 || len(raw) != 0)) {
 			panic(fmt.Sprintf("isolated %s %s failed: %v", filepath.Base(program), args[0], e))
+		}
+		if !ok && filepath.Base(program) == "phase-report.exe" {
+			return bytes.TrimSpace(e.(*exec.ExitError).Stderr)
 		}
 		return bytes.TrimSpace(raw)
 	}
@@ -44,6 +50,7 @@ func reserveQueue(dir, tools, id string, put func(string, string)) (string, stri
 	repo("init", "-q")
 	repo("add", ".ai-org.json")
 	repo("-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-qm", "fixture")
+	checkReportRoutes(dir, tools, id, put, repo, run)
 	projectJSON, _ := json.Marshal(project)
 	task := `{"case":"` + id + `","project":` + string(projectJSON) + `,"steps":[{"id":"one","task":"sample"}]}`
 	digest := fmt.Sprintf("%x", sha256.Sum256([]byte(task)))

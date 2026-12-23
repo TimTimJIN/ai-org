@@ -11,7 +11,7 @@ import (
 	"path/filepath"
 )
 
-var routeTools = []string{"ai-org", "phase-next", "runstats", "watch-report", "sync-plan", "codex-watch", "complexity"}
+var routeTools = []string{"ai-org", "phase-next", "phase-report", "runstats", "watch-report", "sync-plan", "codex-watch", "complexity"}
 
 type routeFile struct {
 	name string
