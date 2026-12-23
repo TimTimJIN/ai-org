@@ -198,7 +198,17 @@ type ChildStatus struct{ ID, Case, Marker, Hash, CurrentHash string }
 var statusDigest = regexp.MustCompile("^[a-fA-F0-9]{64}$")
 
 func AuditHistory(updates []Update, observations []Observation, children []ChildStatus) ([]SyncPlan, error) {
-	plans, err := PlanHistory(updates, observations)
+	// A previously completed, explicitly scoped task may only be acknowledged.
+	// Never reopen it, request a write, or infer release or acceptance.
+	current := slices.Clone(observations)
+	closed := map[string]bool{}
+	for i, o := range current {
+		if o.Status == "完了" {
+			closed[o.ID] = true
+			current[i].Status = "進行中"
+		}
+	}
+	plans, err := PlanHistory(updates, current)
 	if err != nil {
 		return nil, err
 	}
@@ -228,6 +238,15 @@ func AuditHistory(updates []Update, observations []Observation, children []Child
 			plans[i].Action = "inspect"
 		} else if p.Marker != child.Marker {
 			plans[i].Action = "refresh_child"
+		}
+	}
+	for i, p := range plans {
+		if !closed[p.ID] {
+			continue
+		}
+		scope, explicit := strings.CutPrefix(known[p.Marker].Note, "検証範囲内で完了。")
+		if p.Action != "ack" || !explicit || strings.TrimSpace(scope) == "" {
+			plans[i].Action = "inspect"
 		}
 	}
 	if len(byID) > 0 {

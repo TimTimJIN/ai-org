@@ -121,3 +121,35 @@ func TestChildHistory(t *testing.T) {
 	c.ID = "other"
 	check("invalid", c)
 }
+
+func TestScopedCompletion(t *testing.T) {
+	u := Update{"sample", "case-" + strings.Repeat("1", 32), strings.Repeat("2", 32), "検証範囲内で完了。合成試験。", 1}
+	marker := "ai-org-sync-sample-r1"
+	c := ChildStatus{u.ID, u.Case, marker, strings.Repeat("a", 64), strings.Repeat("A", 64)}
+	o := Observation{u.ID, u.Case, u.Page, "完了", u.Case + "\n## " + marker + "\n\n" + u.Note + "\n"}
+	check := func(want string, child ...ChildStatus) {
+		t.Helper()
+		obs := []Observation{o}
+		p, e := AuditHistory([]Update{u}, obs, child)
+		if e != nil || len(p) != 1 || p[0].Action != want || obs[0] != o {
+			t.Fatal(e, p)
+		}
+	}
+	check("ack", c)
+	check("inspect")
+	bad := c
+	bad.CurrentHash = strings.Repeat("b", 64)
+	check("inspect", bad)
+	o.Status = "待ち"
+	check("inspect", c)
+	o.Status = "完了"
+	o.Body = u.Case
+	check("inspect", c)
+	u.Note = "検証範囲内で完了。"
+	o.Body = u.Case + "\n## " + marker + "\n\n" + u.Note + "\n"
+	check("inspect", c)
+	o.Body = u.Case
+	u.Note = "unscoped"
+	o.Body += "\n## " + marker + "\n\n" + u.Note + "\n"
+	check("inspect", c)
+}
