@@ -66,12 +66,16 @@ func TestPausedCopyRehearsal(t *testing.T) {
 	}
 	must(m.store.Close())
 	expected := frozenFiles(t, base)
+	permissions := frozenPermissions(t, base)
 	copyNew := func(from string) string {
 		t.Helper()
 		dest := filepath.Join(t.TempDir(), "停止コピー")
 		must(os.CopyFS(dest, os.DirFS(from)))
 		if !maps.Equal(expected, frozenFiles(t, dest)) {
 			t.Fatal("copy changed")
+		}
+		if !maps.Equal(permissions, frozenPermissions(t, dest)) {
+			t.Fatal("copy permissions changed")
 		}
 		return dest
 	}
@@ -136,6 +140,9 @@ func TestPausedCopyRehearsal(t *testing.T) {
 		if !maps.Equal(expected, frozenFiles(t, dir)) {
 			t.Fatal("protected snapshot changed")
 		}
+		if !maps.Equal(permissions, frozenPermissions(t, dir)) {
+			t.Fatal("snapshot permissions changed")
+		}
 	}
-	t.Logf("verified %d files and one recovery", len(expected))
+	t.Logf("verified %d files, %d descriptors and one recovery", len(expected), len(permissions))
 }
