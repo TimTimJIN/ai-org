@@ -13,6 +13,10 @@ func TestMeasure(t *testing.T) {
 	c := strings.NewReplacer("00:00:00", "00:01:30", "\"a\"", "\"b\"").Replace(a)
 	d := strings.NewReplacer("00:01:00", "00:02:00", "\"a\"", "\"b\"", "partial", "failed").Replace(b)
 	m, err := Measure(strings.NewReader(a + b + c + d))
+	u := m.ByDay["2026-01-01"]["unknown"]
+	if u == nil || u.Runs != 2 || u.Failed != 1 || u.WorkSeconds != 90 || u.Tokens != nil || *u.CostMicros != 10 {
+		t.Fatal(u)
+	}
 	if err != nil || m.Runs != 2 || m.Failed != 1 || m.Partial != 1 || m.Within30s != 1 || m.IdleSeconds != 30 || *m.Utilization != 0.75 || *m.CostMicros != 10 || m.Tokens != nil {
 		t.Fatal(m, err)
 	}

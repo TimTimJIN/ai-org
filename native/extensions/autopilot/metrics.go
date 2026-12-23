@@ -5,11 +5,15 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"regexp"
 	"time"
 )
 
+var modelName = regexp.MustCompile("^[A-Za-z0-9][A-Za-z0-9._-]{0,95}$")
+
 // Metrics uses elapsed time, never the per-run rounded billing minutes.
 type Metrics struct {
+	ByDay                                                   map[string]map[string]*DailyUsage
 	Runs, Partial, Failed, Completed, Open                  int
 	WorkSeconds, IdleSeconds, ElapsedSeconds, MaxGapSeconds float64
 	Within30s                                               int
@@ -17,12 +21,19 @@ type Metrics struct {
 	CostMicros                                              *int64
 	Tokens                                                  *int64
 }
+
+// DailyUsage assigns each completed run to its end date in the recorded timezone.
+type DailyUsage struct {
+	Runs, Failed, Partial int
+	WorkSeconds           float64
+	CostMicros, Tokens    *int64
+}
 type event struct {
-	At                  time.Time
-	Run                 string `json:"run_id"`
-	Event, Case, Result string
-	Cost                *int64 `json:"cost_micros"`
-	Tokens              *int64
+	At                         time.Time
+	Run                        string `json:"run_id"`
+	Event, Case, Result, Model string
+	Cost                       *int64 `json:"cost_micros"`
+	Tokens                     *int64
 }
 
 func accumulate(total **int64, value *int64) bool {
@@ -44,6 +55,7 @@ func accumulate(total **int64, value *int64) bool {
 // reported separately. The elapsed window ends at the last completed run.
 func Measure(r io.Reader) (Metrics, error) {
 	var m Metrics
+	m.ByDay = make(map[string]map[string]*DailyUsage)
 	var start, first, end time.Time
 	var active, id string
 	seen := map[string]bool{}
@@ -87,6 +99,32 @@ func Measure(r io.Reader) (Metrics, error) {
 				return Metrics{}, bad
 			}
 			if !accumulate(&m.CostMicros, e.Cost) || !accumulate(&m.Tokens, e.Tokens) {
+				return Metrics{}, bad
+			}
+			day := e.At.Format("2006-01-02")
+			if m.ByDay[day] == nil {
+				m.ByDay[day] = make(map[string]*DailyUsage)
+			}
+			if e.Model == "" {
+				e.Model = "unknown"
+			}
+			if !modelName.MatchString(e.Model) {
+				e.Model = "other"
+			}
+			u := m.ByDay[day][e.Model]
+			if u == nil {
+				u = &DailyUsage{Tokens: new(int64), CostMicros: new(int64)}
+				m.ByDay[day][e.Model] = u
+			}
+			u.Runs++
+			u.WorkSeconds += e.At.Sub(start).Seconds()
+			switch e.Result {
+			case "partial":
+				u.Partial++
+			case "failed", "failure", "error":
+				u.Failed++
+			}
+			if !accumulate(&u.CostMicros, e.Cost) || !accumulate(&u.Tokens, e.Tokens) {
 				return Metrics{}, bad
 			}
 			if !end.IsZero() {

@@ -2,8 +2,21 @@ package main
 
 import (
 	"reflect"
+	"strings"
 	"testing"
 )
+
+func TestExercise(t *testing.T) {
+	var calls []string
+	run := func(args []string) bool { calls = append(calls, strings.Join(args, " ")); return len(calls) != 1 }
+	if exercise([]string{"a", "b"}, true, "b", run) || !reflect.DeepEqual(calls, []string{"test -count=1 -timeout=5m b", "test -timeout=5m a b", "test -count=1 -timeout=5m a b"}) {
+		t.Fatal(calls)
+	}
+	calls = nil
+	if exercise([]string{"./..."}, true, "bad", run) || !reflect.DeepEqual(calls, []string{"test -count=1 -timeout=5m ./..."}) {
+		t.Fatal(calls)
+	}
+}
 
 func TestImpact(t *testing.T) {
 	a, b, c := module+"/a", module+"/b", module+"/c"

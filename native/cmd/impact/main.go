@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path"
+	"slices"
 	"sort"
 	"strings"
 )
@@ -91,12 +92,39 @@ func main() {
 			pkgs = append(pkgs, p)
 		}
 	}
-	targets := selectTests(pkgs, os.Args[1:])
+	files := os.Args[1:]
+	iterate := len(files) > 0 && files[0] == "-iterate"
+	if iterate {
+		files = files[1:]
+	}
+	targets := selectTests(pkgs, files)
 	fmt.Println("packages", strings.Join(targets, " "))
-	cmd := exec.Command("go", append([]string{"test", "-count=1", "-timeout=5m"}, targets...)...)
-	cmd.Stdout = os.Stdout
-	cmd.Stderr = os.Stderr
-	if cmd.Run() != nil {
+	if !exercise(targets, iterate, os.Getenv("AI_ORG_LAST_FAILURE"), func(args []string) bool {
+		cmd := exec.Command("go", args...)
+		cmd.Stdout = os.Stdout
+		cmd.Stderr = os.Stderr
+		return cmd.Run() == nil
+	}) {
 		os.Exit(1)
 	}
+}
+
+// Only allow a previous failure to reorder an already selected package.
+// Repeat an unsuccessful run uncached for diagnosis, never to turn it green.
+func exercise(targets []string, iterate bool, last string, run func([]string) bool) bool {
+	fresh := []string{"test", "-count=1", "-timeout=5m"}
+	if !iterate || slices.Contains(targets, "./...") {
+		return run(append(fresh, targets...))
+	}
+	ok := true
+	if last != "" && slices.Contains(targets, last) {
+		ok = run(append(fresh, last))
+	}
+	if !run(append([]string{"test", "-timeout=5m"}, targets...)) {
+		ok = false
+	}
+	if !ok && run(append(fresh, targets...)) {
+		fmt.Fprintln(os.Stderr, "inconsistent test results; investigate before release")
+	}
+	return ok
 }
