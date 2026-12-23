@@ -33,18 +33,15 @@ func isolatedRoutes() {
 	}
 	put("cases/"+id+"/TASK.json", `{"id":"`+id+`","title":"sample","created_at":"t","objective":"o","acceptance":"a","schema_version":1}`)
 	put("autopilot/schedule.json", `{"entries":[]}`)
-	args := []string{"build", "-o", dir}
-	for _, name := range []string{"ai-org", "phase-next", "runstats", "watch-report", "sync-plan", "codex-watch", "complexity"} {
-		args = append(args, "./cmd/"+name)
-	}
-	run("", "", 0, "go", args...)
+	tools := offlineRoutes(dir)
+	bin := func(name string) string { return filepath.Join(tools, name+".exe") }
 	calls := 0
 	execute := func(program, input, want string, args ...string) {
 		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 		defer cancel()
 		cmd := exec.CommandContext(ctx, program, args...)
 		cmd.Dir = dir
-		cmd.Env = []string{"PATHEXT=.EXE", "WINDIR=" + os.Getenv("SYSTEMROOT"), "PATH=" + dir, "SYSTEMROOT=" + os.Getenv("SYSTEMROOT"), "TEMP=" + dir, "TMP=" + dir, "USERPROFILE=" + dir, "LOCALAPPDATA=" + dir, "AI_ORG_DATA=" + dir, "AI_ORG_TOKEN_DIR=" + path("tokens")}
+		cmd.Env = []string{"PATHEXT=.EXE", "WINDIR=" + os.Getenv("SYSTEMROOT"), "PATH=" + tools, "SYSTEMROOT=" + os.Getenv("SYSTEMROOT"), "TEMP=" + dir, "TMP=" + dir, "USERPROFILE=" + dir, "LOCALAPPDATA=" + dir, "AI_ORG_DATA=" + dir, "AI_ORG_TOKEN_DIR=" + path("tokens")}
 		cmd.Stdin = strings.NewReader(input)
 		b, err := cmd.Output()
 		if err != nil || !bytes.Contains(b, []byte(want)) {
@@ -52,10 +49,10 @@ func isolatedRoutes() {
 		}
 		calls++
 	}
-	call := func(name, input, want string, args ...string) { execute(path(name+".exe"), input, want, args...) }
+	call := func(name, input, want string, args ...string) { execute(bin(name), input, want, args...) }
 	token := path("session.token")
 	call("ai-org", "", `"case_unavailable":false`, "autopilot", "status", id)
-	digest, day := reserveQueue(dir, id, put)
+	digest, day := reserveQueue(dir, tools, id, put)
 	common := `{"case":"` + id + `","day":"` + day + `","step":"one","run_id":"worker",`
 	journal := "autopilot/runs/" + day + ".jsonl"
 	start := read(path(journal))
@@ -125,6 +122,6 @@ func isolatedRoutes() {
 		panic(err)
 	}
 	host := filepath.Join(os.Getenv("SYSTEMROOT"), "System32", "WindowsPowerShell", "v1.0", "powershell.exe")
-	execute(host, "", "PASS check / timeout / acknowledge / consecutive gaps / STOP", "-NoProfile", "-NonInteractive", "-File", script, "-Executable", path("ai-org.exe"))
+	execute(host, "", "PASS check / timeout / acknowledge / consecutive gaps / STOP", "-NoProfile", "-NonInteractive", "-File", script, "-Executable", bin("ai-org"))
 	fmt.Println("Isolated PowerShell adapter passed")
 }

@@ -15,7 +15,7 @@ import (
 
 // Only this fixture additionally exposes the installed Git executable directory.
 // The child has a disposable home, data root, project and no model executable.
-func reserveQueue(dir, id string, put func(string, string)) (string, string) {
+func reserveQueue(dir, tools, id string, put func(string, string)) (string, string) {
 	git, err := exec.LookPath("git.exe")
 	if err != nil || !filepath.IsAbs(git) {
 		panic("Git required for queue reservation")
@@ -33,7 +33,7 @@ func reserveQueue(dir, id string, put func(string, string)) (string, string) {
 		defer cancel()
 		cmd := exec.CommandContext(ctx, program, args...)
 		cmd.Dir = dir
-		cmd.Env = []string{"WINDIR=" + os.Getenv("SYSTEMROOT"), "SYSTEMROOT=" + os.Getenv("SYSTEMROOT"), "TEMP=" + dir, "TMP=" + dir, "USERPROFILE=" + dir, "HOME=" + dir, "LOCALAPPDATA=" + dir, "PATHEXT=.EXE", "PATH=" + dir + string(os.PathListSeparator) + gitDir, "AI_ORG_DATA=" + dir, "GIT_CONFIG_NOSYSTEM=1"}
+		cmd.Env = []string{"WINDIR=" + os.Getenv("SYSTEMROOT"), "SYSTEMROOT=" + os.Getenv("SYSTEMROOT"), "TEMP=" + dir, "TMP=" + dir, "USERPROFILE=" + dir, "HOME=" + dir, "LOCALAPPDATA=" + dir, "PATHEXT=.EXE", "PATH=" + tools + string(os.PathListSeparator) + gitDir, "AI_ORG_DATA=" + dir, "GIT_CONFIG_NOSYSTEM=1"}
 		raw, e := cmd.Output()
 		if ctx.Err() != nil || cmd.ProcessState == nil || (e == nil) != ok || (!ok && (cmd.ProcessState.ExitCode() != 1 || len(raw) != 0)) {
 			panic(fmt.Sprintf("isolated %s %s failed: %v", filepath.Base(program), args[0], e))
@@ -52,7 +52,7 @@ func reserveQueue(dir, id string, put func(string, string)) (string, string) {
 	put(base+".json", task)
 	initial := `{"digest":"` + digest + `","next":0,"pending":""}`
 	put(base+".state.json", initial)
-	ai := filepath.Join(dir, "ai-org.exe")
+	ai := filepath.Join(tools, "ai-org.exe")
 	plan := string(run(ai, true, "autopilot", "queue-plan", id))
 	if !strings.Contains(plan, `"state":"ready"`) {
 		panic("queue unavailable: " + plan)
