@@ -70,6 +70,29 @@ func selectTests(pkgs []pkg, files []string) []string {
 	return tests
 }
 
+type testMode struct {
+	measure, paired, reverse, iterate, repeat, reuse bool
+}
+
+// Leave unknown flags in the change list so selection falls back to all tests.
+func parseMode(args []string) (testMode, []string) {
+	if len(args) != 0 {
+		modes := map[string]testMode{
+			"-compare":         {measure: true},
+			"-compare-reverse": {measure: true, reverse: true},
+			"-paired":          {measure: true, paired: true},
+			"-paired-reverse":  {measure: true, paired: true, reverse: true},
+			"-iterate":         {iterate: true},
+			"-repeat":          {repeat: true},
+			"-reuse":           {repeat: true, reuse: true},
+		}
+		if m, ok := modes[args[0]]; ok {
+			return m, args[1:]
+		}
+	}
+	return testMode{}, args
+}
+
 func main() {
 	if data, err := os.ReadFile("go.mod"); err != nil || strings.TrimSpace(strings.SplitN(string(data), "\n", 2)[0]) != "module "+module {
 		fmt.Fprintln(os.Stderr, "run from the native module root")
@@ -99,31 +122,23 @@ func main() {
 		}
 		return
 	}
-	paired := len(files) > 0 && (files[0] == "-paired" || files[0] == "-paired-reverse")
-	reverse := len(files) > 0 && (files[0] == "-compare-reverse" || files[0] == "-paired-reverse")
-	measure := paired || reverse || len(files) > 0 && files[0] == "-compare"
-	iterate := len(files) > 0 && files[0] == "-iterate"
-	repeat := len(files) > 0 && files[0] == "-repeat"
-	reuse := len(files) > 0 && files[0] == "-reuse"
-	if iterate || measure || repeat || reuse {
-		files = files[1:]
-	}
+	mode, files := parseMode(files)
 	if len(files) == 1 && files[0] == "-changed" {
 		files = changedFiles()
 	}
 	targets := selectTests(pkgs, files)
-	if repeat || reuse {
-		if !printRepeat(targets, pkgs, reuse) {
+	if mode.repeat {
+		if !printRepeat(targets, pkgs, mode.reuse) {
 			os.Exit(1)
 		}
 		return
 	}
-	if measure {
-		printComparison(files, targets, pkgs, reverse, paired)
+	if mode.measure {
+		printComparison(files, targets, pkgs, mode.reverse, mode.paired)
 		return
 	}
 	fmt.Println("packages", strings.Join(targets, " "))
-	if !exercise(targets, iterate, os.Getenv("AI_ORG_LAST_FAILURE"), func(args []string) bool {
+	if !exercise(targets, mode.iterate, os.Getenv("AI_ORG_LAST_FAILURE"), func(args []string) bool {
 		cmd := exec.Command("go", args...)
 		cmd.Stdout = os.Stdout
 		cmd.Stderr = os.Stderr

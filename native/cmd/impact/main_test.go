@@ -30,3 +30,32 @@ func TestImpact(t *testing.T) {
 		}
 	}
 }
+
+func TestModeRouting(t *testing.T) {
+	for _, flag := range []string{"-compare", "-compare-reverse", "-paired", "-paired-reverse", "-iterate", "-repeat", "-reuse", "-changed", "-unknown", "leaf/x.go"} {
+		paired := flag == "-paired" || flag == "-paired-reverse"
+		reverse := flag == "-compare-reverse" || flag == "-paired-reverse"
+		want := testMode{paired || reverse || flag == "-compare", paired, reverse, flag == "-iterate", flag == "-repeat" || flag == "-reuse", flag == "-reuse"}
+		args := []string{flag, "-changed"}
+		got, rest := parseMode(args)
+		if want != (testMode{}) {
+			args = args[1:]
+		}
+		if got != want || !reflect.DeepEqual(args, rest) {
+			t.Fatal(flag, got, rest)
+		}
+	}
+	flags := []string{"-compare", "-compare-reverse", "-paired", "-paired-reverse", "-iterate", "-repeat", "-reuse"}
+	for _, first := range flags {
+		want, _ := parseMode([]string{first})
+		for _, next := range flags {
+			got, rest := parseMode([]string{first, next, "leaf/file.go"})
+			if got != want || !reflect.DeepEqual(rest, []string{next, "leaf/file.go"}) || !reflect.DeepEqual(selectTests([]pkg{{ImportPath: module + "/leaf", GoFiles: []string{"file.go"}}}, rest), []string{"./..."}) {
+				t.Fatal(first, next, got, rest)
+			}
+		}
+	}
+	if got, rest := parseMode(nil); got != (testMode{}) || rest != nil {
+		t.Fatal("empty")
+	}
+}
