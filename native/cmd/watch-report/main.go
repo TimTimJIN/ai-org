@@ -12,6 +12,8 @@ import (
 )
 
 type report struct {
+	CurrentSamples, LongestSamples                                    int
+	CurrentMaxGapSeconds, LongestMaxGapSeconds                        float64
 	Incidents, Recovered, WatchAlerts, WorkerAlerts, DeliveryFailures int
 	LastRecoverySeconds                                               *float64
 	UnresolvedSince                                                   *time.Time
@@ -73,19 +75,25 @@ func measure(r io.Reader, now time.Time) (report, error) {
 			m.Breaks++
 			first = time.Time{}
 			m.CurrentSeconds = 0
+			m.CurrentSamples = 0
+			m.CurrentMaxGapSeconds = 0
 		}
 		if fields[1] == "healthy" {
 			if first.IsZero() {
 				first = at
 			} else {
+				m.CurrentMaxGapSeconds = max(m.CurrentMaxGapSeconds, gap.Seconds())
 				m.MaxHealthyGapSeconds = max(m.MaxHealthyGapSeconds, gap.Seconds())
 			}
 			m.Samples++
+			m.CurrentSamples++
 			m.CurrentSeconds = at.Sub(first).Seconds()
 			if m.LongestSince == nil || m.CurrentSeconds > m.LongestSeconds {
 				begin, finish := first, at
 				m.LongestSince, m.LongestUntil = &begin, &finish
 				m.LongestSeconds = m.CurrentSeconds
+				m.LongestSamples = m.CurrentSamples
+				m.LongestMaxGapSeconds = m.CurrentMaxGapSeconds
 			}
 		}
 		m.LastSeen = at
@@ -100,6 +108,8 @@ func measure(r io.Reader, now time.Time) (report, error) {
 	m.Fresh = now.Sub(m.LastSeen) <= time.Minute
 	if !m.Fresh {
 		m.CurrentSeconds = 0
+		m.CurrentSamples = 0
+		m.CurrentMaxGapSeconds = 0
 	} else if !first.IsZero() {
 		m.CurrentSince = &first
 	}
