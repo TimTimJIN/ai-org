@@ -53,5 +53,25 @@ def main():
             run(source,state,"wal")
         finally:
             db.close()
+        state.audit("client","one","fixture","日本語😀\t","ok")
+        state.archive_audit()
+        state.audit("client","one","fixture","<example>","ok")
+        (Path(directory)/"synthetic.marker").write_text("temporary-only")
+        def check(invalid):
+            env={**os.environ,"AI_ORG_AUDIT_FIXTURE":directory,"AI_ORG_AUDIT_INVALID":str(invalid)}
+            subprocess.run(["go","test","-count=1","-run","^TestLegacyAudit$","./extensions/mcp"],
+                           env=env,cwd=source/"native",check=True,timeout=90)
+        check(0)
+        if state.verify_audit()["events"]!=7:
+            raise ValueError("unexpected audit count")
+        with state.connect() as db:
+            if tuple(db.execute("SELECT actor,project,action,target,outcome FROM audit WHERE seq=5").fetchone())!=("unauthorized","","acl","","denied"):
+                raise ValueError("denial not sanitized")
+            db.execute("UPDATE audit_anchor SET seq=9")
+        check(1)
+        with state.connect() as db:
+            db.execute("UPDATE audit_anchor SET seq=1")
+        next((Path(directory)/"audit-archive").glob("*.jsonl")).write_bytes(b"broken")
+        check(1)
 if __name__=="__main__":
     main()

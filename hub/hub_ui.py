@@ -6,7 +6,8 @@ from tkinter import ttk, messagebox, filedialog
 from case_editing import CaseEditing
 from case_guide import (DEFAULT_ALTERNATE, DEFAULT_PLAN, ROLE_PLANS, draft_from_text, load_case_draft,
                         next_step, plan_label, start_instruction)
-from workspace_hub import CaseStore
+from workspace_hub import CaseStore, bounded_text
+from case_board import board, progress
 
 PLAN_BY_LABEL = {plan_label(plan): plan for plan in ROLE_PLANS}
 # 交互の意味をチェックボックスの横に短く常に出す（docs/DESIGN.md 原則4）。
@@ -60,7 +61,14 @@ def case_status(store, case_id):
     elif result["owner_error"]:
         label, tone = "要確認", "stop"
     else:
-        label, tone = "開始待ち", "none"
+        try:
+            folder = store.folder(case_id)
+            path = folder / "STATUS.md"
+            store.inside(folder, path)
+            label = progress(bounded_text(path))
+            tone = "ok" if label == "完了" else "none"
+        except (OSError, ValueError):
+            label, tone = "要確認", "stop"
     result.update(label=label, tone=tone)
     return result
 
@@ -259,11 +267,14 @@ class Hub:
         self.paste_claude_button = ttk.Button(left, text="Claudeの回答を取り込む", command=self.import_claude_reply)
         self.paste_claude_button.pack(side="bottom", fill="x", pady=(8, 6))
         # Each row shows its state in words, so the user need not open every case.
-        self.tree = ttk.Treeview(left, columns=("title", "state"), show="", selectmode="browse", height=4)
-        self.tree.column("title", width=180, stretch=True)
-        self.tree.column("state", width=86, stretch=False, anchor="e")
-        # Rows keep the tone as a tag but are not coloured: Treeview can only colour
-        # whole rows, which tinted the case names too. Colour lives in the badge.
+        self.tree = ttk.Treeview(left, columns=("state",), show="tree headings", selectmode="browse", height=4)
+        self.tree.heading("#0", text="プロジェクト › 案件 › 優先度・タスク", anchor="w")
+        self.tree.heading("state", text="状態")
+        self.tree.column("#0", width=205, stretch=True)
+        self.tree.column("state", width=84, stretch=False, anchor="e")
+        scroll = ttk.Scrollbar(left, orient="vertical", command=self.tree.yview)
+        scroll.pack(side="right", fill="y")
+        self.tree.configure(yscrollcommand=scroll.set)
         self.tree.pack(fill="both", expand=True)
         self.tree.bind("<<TreeviewSelect>>", self.select)
         right = ttk.Frame(body)
@@ -443,13 +454,24 @@ class Hub:
     def show_list_state(self, case_id, status):
         # tree.set never touches the selection, so polling cannot steal it.
         if self.tree.exists(case_id):
+            if self.labels.get(case_id) != status["label"]:
+                self.labels[case_id] = status["label"]
+                self.reorder = True
             self.tree.set(case_id, "state", status["label"])
             self.tree.item(case_id, tags=(status["tone"],))
 
     def update_list_states(self):
-        for case_id in self.tree.get_children():
+        for case_id in self.case_ids:
             if case_id != self.selected:  # the selected case is refreshed by update_work_controls
                 self.show_list_state(case_id, case_status(self.store, case_id))
+
+        if self.reorder:
+            for parent, key, _, label in board(self.tasks, self.labels):
+                if parent:
+                    self.tree.move(key, parent, "end")
+                else:
+                    self.tree.set(key, "state", label)
+            self.reorder = False
 
     def update_work_controls(self):
         self.work_state = None
@@ -572,17 +594,22 @@ class Hub:
         try:
             cases, warnings = self.store.list()
             selected = self.selected
+            closed = {key for key in getattr(self, "case_ids", ())
+                      if self.tree.exists(key) and self.tree.get_children(key) and not self.tree.item(key, "open")}
             for item in self.tree.get_children():
                 self.tree.delete(item)
-            for case in cases:
-                status = case_status(self.store, case["id"])
-                self.tree.insert("", "end", iid=case["id"], values=(case["title"], status["label"]),
-                                 tags=(status["tone"],))
-            if selected and self.tree.exists(selected):
-                self.tree.selection_set(selected)
-                self.select()
-            elif cases:
-                self.tree.selection_set(cases[0]["id"])
+            states = {c["id"]: case_status(self.store, c["id"]) for c in cases}
+            self.case_ids = set(states)
+            labels = {key: state["label"] for key, state in states.items()}
+            self.tasks, self.labels, self.reorder = cases, labels, False
+            for parent, key, title, label in board(cases, labels):
+                tags = (states[key]["tone"],) if key in states else ()
+                self.tree.insert(parent, "end", iid=key, text=title, values=(label,),
+                                 tags=tags, open=key not in closed)
+            if cases:
+                key = selected if selected in states else cases[0]["id"]
+                self.tree.selection_set(key)
+                self.tree.see(key)
                 self.select()
             else:
                 self.selected = None
@@ -606,6 +633,10 @@ class Hub:
         if not selection:
             return
         next_id = selection[0]
+        if next_id not in self.case_ids:
+            if self.selected in self.case_ids:
+                self.tree.selection_set(self.selected)
+            return
         if self.selected and self.selected != next_id:
             pending = self.unsaved_message()
             if pending:

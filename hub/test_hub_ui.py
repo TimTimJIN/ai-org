@@ -34,6 +34,24 @@ class HubUiTests(unittest.TestCase):
                 and bottom <= window.winfo_rooty() + window.winfo_height()
                 and right <= window.winfo_rootx() + window.winfo_width())
 
+    def test_group_is_not_actionable_and_completion_reorders(self):
+        parent = self.store.create("試作：管理", "目的")["id"]
+        a, b = [self.store.create(f"P1-{n}", "親案件 " + parent + "。")["id"] for n in (2, 10)]
+        hub = Hub(self.root, self.store)
+        self.root.update()
+        group = hub.tree.parent(parent)
+        selected = hub.selected
+        hub.tree.selection_set(group)
+        self.root.update()
+        self.assertEqual(hub.selected, selected)
+        self.assertEqual(hub.tree.get_children(parent), (a, b))
+        (self.store.folder(a) / "STATUS.md").write_text("状態: 完了", encoding="utf8")
+        hub.update_work_controls()
+        hub.update_list_states()
+        self.assertEqual(hub.tree.get_children(parent), (b, a))
+        self.assertEqual(hub.tree.set(group, "state"), "1/3完了")
+        self.assertEqual(hub.tree.selection(), (selected,))
+
     def test_buttons_stay_visible_at_minimum_size(self):
         self.store.create("案件", "目的")
         hub = Hub(self.root, self.store)
