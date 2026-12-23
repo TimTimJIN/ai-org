@@ -16,7 +16,7 @@ import (
 
 func object(raw []byte) (Record, error) {
 	var r Record
-	if !utf8.Valid(raw) || !validEscapes(raw) || json.Unmarshal(raw, &r) != nil || r == nil {
+	if !utf8.Valid(raw) || !ValidJSONEscapes(raw) || json.Unmarshal(raw, &r) != nil || r == nil {
 		return nil, errors.New("記録の形式が不正です。")
 	}
 	return r, nil

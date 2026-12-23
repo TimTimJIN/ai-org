@@ -46,7 +46,7 @@ func valid(s string, n int) bool {
 }
 
 // encoding/json substitutes malformed surrogates. Reject them before decoding.
-func validEscapes(b []byte) bool {
+func ValidJSONEscapes(b []byte) bool {
 	for i := 0; i < len(b); i++ {
 		if b[i] != '\\' {
 			continue
@@ -78,7 +78,7 @@ func ParseDraft(b []byte) (map[string]string, error) {
 	if len(b) > casestore.MaxBytes {
 		return nil, casestore.ErrTooLarge
 	}
-	if !utf8.Valid(b) || !validEscapes(b) {
+	if !utf8.Valid(b) || !ValidJSONEscapes(b) {
 		return nil, bad
 	}
 	d := json.NewDecoder(bytes.NewReader(bytes.TrimPrefix(b, []byte{0xef, 0xbb, 0xbf})))
