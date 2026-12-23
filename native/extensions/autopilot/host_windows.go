@@ -1,0 +1,286 @@
+package autopilot
+
+import (
+	"bytes"
+	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+	"syscall"
+	"time"
+)
+
+// QueueHost runs one explicit step. The caller owns case/relay permissions,
+// rechecks project identity and supplies the transport. There is no default
+// endpoint. The transport must persist its independent result before returning.
+type QueueHost struct {
+	Root, Cases *os.Root
+	Case        string
+	Now         func() time.Time
+	Ready       func(project string) bool
+	Run         func(context.Context, Invocation) (string, error)
+}
+type Invocation struct {
+	Case, Project, Step, Task, Run, ResultPath string
+	Minutes, MaxReviews, TurnMinutes           int
+}
+
+func exclusiveRecord(root *os.Root, name string, data []byte) (os.FileInfo, error) {
+	f, err := root.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+	if err != nil {
+		return nil, ErrBlocked
+	}
+	defer f.Close()
+	st, e := f.Stat()
+	if e != nil {
+		return nil, ErrBlocked
+	}
+	if _, e = f.Write(data); e != nil || f.Sync() != nil {
+		return nil, ErrBlocked
+	}
+	return st, nil
+}
+
+func (h QueueHost) acquire(at time.Time, run, result string) (func() bool, error) {
+	proc, e := syscall.GetCurrentProcess()
+	var created, exit, kernel, user syscall.Filetime
+	if e != nil || syscall.GetProcessTimes(proc, &created, &exit, &kernel, &user) != nil {
+		return nil, ErrBlocked
+	}
+	started := uint64(created.HighDateTime)<<32 | uint64(created.LowDateTime)
+	lock, e := json.Marshal(map[string]any{"case": h.Case, "run_id": run, "pid": os.Getpid(), "started": started, "day": at.Format("2006-01-02"), "at": at.Format("2006-01-02T15:04:05"), "result_file": result})
+	if e != nil {
+		return nil, ErrBlocked
+	}
+	original, e := exclusiveRecord(h.Root, "LOCK", lock)
+	if e != nil {
+		return nil, ErrBlocked
+	}
+	return func() bool {
+		st, e := h.Root.Lstat("LOCK")
+		raw, err := read(h.Root, "LOCK", "")
+		return e == nil && err == nil && st.Mode().IsRegular() && os.SameFile(st, original) && bytes.Equal(raw, lock)
+	}, nil
+}
+
+// Drain advances only within the initially selected queue. A pause or
+// replacement returns the number of confirmed steps and an error.
+func (h QueueHost) Drain(ctx context.Context) (int, error) {
+	if h.Root == nil || h.Now == nil || ctx.Err() != nil || Blocked(h.Root, h.Case) {
+		return 0, ErrBlocked
+	}
+	plan, err := Inspect(h.Root, h.Case, h.Now())
+	if err != nil {
+		return 0, err
+	}
+	if plan.State == "complete" {
+		return 0, nil
+	}
+	confirmed := 0
+	for plan.Remaining > 0 && plan.State == "ready" {
+		want := Position{Digest: plan.Digest, Next: plan.Next}
+		if _, err = h.execute(ctx, &want); err != nil {
+			return confirmed, err
+		}
+		confirmed++
+		if plan.Remaining == 1 {
+			return confirmed, nil
+		}
+		plan.Next++
+		plan.Remaining--
+	}
+	return confirmed, ErrBlocked
+}
+
+func (h QueueHost) Execute(ctx context.Context) (Position, error) { return h.execute(ctx, nil) }
+
+func (h QueueHost) execute(ctx context.Context, expected *Position) (pos Position, err error) {
+	if h.Root == nil || h.Cases == nil || h.Now == nil || h.Ready == nil || h.Run == nil || ctx.Err() != nil || Blocked(h.Root, h.Case) {
+		return Position{}, ErrBlocked
+	}
+	at := h.Now()
+	plan, e := Inspect(h.Root, h.Case, at)
+	if expected != nil && (plan.Next != expected.Next || plan.Digest != expected.Digest) {
+		return Position{}, ErrBlocked
+	}
+	if e != nil || plan.State != "ready" || !h.Ready(plan.Project) || ctx.Err() != nil || Blocked(h.Root, h.Case) {
+		return Position{}, ErrBlocked
+	}
+	job, e := h.invocation(plan, at)
+	if e != nil {
+		return Position{}, e
+	}
+	owned, e := h.acquire(at, job.Run, job.ResultPath)
+	if e != nil {
+		return Position{}, e
+	}
+	defer func() {
+		if !owned() {
+			err = errors.Join(err, ErrBlocked)
+			return
+		}
+		err = errors.Join(err, h.Root.Remove("LOCK"))
+	}()
+	ready := func(project string) bool {
+		return ctx.Err() == nil && owned() && h.Ready(project) && ctx.Err() == nil && owned()
+	}
+	pid := os.Getpid()
+	if _, e = SavePending(h.Root, h.Case, job.Run, pid, plan, h.Now, ready); e != nil {
+		return Position{}, e
+	}
+	if _, e = BeginPending(h.Root, h.Cases, h.Case, job.Run, pid, plan, h.Now, ready); e != nil {
+		return Position{}, e
+	}
+	return h.dispatch(ctx, job, at, plan, ready, owned)
+}
+
+func (h QueueHost) invocation(p Plan, at time.Time) (Invocation, error) {
+	var q queue
+	raw, e := read(h.Root, "queue-"+h.Case+".json", "")
+	digest := sha256.Sum256(raw)
+	if e != nil || hex.EncodeToString(digest[:]) != p.Digest || decode(raw, &q) != nil || !q.validFor(h.Case) || p.Next < 0 || p.Next >= len(q.Steps) || q.Steps[p.Next].ID != p.Step {
+		return Invocation{}, ErrBlocked
+	}
+	config, e := read(h.Root, "limits.json", "{}")
+	l, err := parseLimits(config)
+	if err != nil || e != nil {
+		return Invocation{}, ErrBlocked
+	}
+	var nonce [12]byte
+	if _, e = rand.Read(nonce[:]); e != nil {
+		return Invocation{}, ErrBlocked
+	}
+	run := at.Format("20060102-150405") + "-" + hex.EncodeToString(nonce[:])
+	if e = h.Root.MkdirAll("results", 0700); e != nil {
+		return Invocation{}, ErrBlocked
+	}
+	st, e := h.Root.Lstat("results")
+	if e != nil || !st.IsDir() || !filepath.IsAbs(h.Root.Name()) {
+		return Invocation{}, ErrBlocked
+	}
+	minutes := min(l.Run, p.Budget)
+	return Invocation{Case: h.Case, Step: p.Step, Task: q.Steps[p.Next].Task, Project: q.Project, Run: run, ResultPath: filepath.Join(h.Root.Name(), "results", run+".json"), Minutes: minutes, MaxReviews: l.Reviews, TurnMinutes: min(minutes, l.Turn)}, nil
+}
+
+func (h QueueHost) canLaunch(job Invocation, at time.Time, p Plan) bool {
+	root := h.Root
+	c, e := ObserveControls(root, job.Case)
+	if e != nil || c.Stopped || c.Held || c.Continuous || !c.Locked || present(root, "results/"+job.Run+".json") {
+		return false
+	}
+	now := h.Now()
+	day := at.Format("2006-01-02")
+	if now.Before(at) || now.Format("2006-01-02") != day {
+		return false
+	}
+	raw, e := read(root, "limits.json", "{}")
+	l, err := parseLimits(raw)
+	if e != nil || err != nil || l.mode(now) != "unattended" || min(l.Run, p.Budget) != job.Minutes || l.Reviews != job.MaxReviews || min(l.Turn, job.Minutes) != job.TurnMinutes {
+		return false
+	}
+	scheduleRaw, e := read(root, "schedule.json", `{"entries":[]}`)
+	entries, err := schedule(scheduleRaw)
+	if e != nil || err != nil {
+		return false
+	}
+	for _, item := range entries {
+		if item.Case == job.Case {
+			return false
+		}
+	}
+	return h.reservedJob(job, p) && h.validStart(job, day, l)
+}
+
+func (h QueueHost) reservedJob(job Invocation, p Plan) bool {
+	root := h.Root
+	raw, e := read(root, "queue-"+job.Case+".json", "")
+	digest := sha256.Sum256(raw)
+	if e != nil || hex.EncodeToString(digest[:]) != p.Digest {
+		return false
+	}
+	state := "queue-" + job.Case + ".state.json"
+	raw, e = read(root, state, "")
+	var cur cursor
+	if e != nil || !uniqueObject(raw) || decode(raw, &cur) != nil || cur.Digest != p.Digest || cur.Next == nil || *cur.Next != p.Next || cur.Pending == nil || *cur.Pending != job.Run || present(root, state+".committing") {
+		return false
+	}
+	return true
+}
+
+func (h QueueHost) validStart(job Invocation, day string, l limits) bool {
+	raw, e := read(h.Root, "runs/"+day+".jsonl", "")
+	start := matchingStart(raw, endRecord{Run: job.Run, Case: h.Case, Day: day, Step: job.Step, Mode: "unattended"})
+	if e != nil || start == nil {
+		return false
+	}
+	n, m, byCase, e := usage(raw, day, l)
+	if e != nil || n > l.Runs || m-l.Run+job.Minutes > l.Minutes || byCase[job.Case] > l.PerCase {
+		return false
+	}
+	mirror, e := read(h.Cases, job.Case+"/"+caseJournal, "")
+	return e == nil && acceptRecord(mirror, job.Case, job.Run, start)
+}
+
+func (h QueueHost) dispatch(ctx context.Context, job Invocation, at time.Time, p Plan, ready func(string) bool, owned func() bool) (Position, error) {
+	var relay string
+	var err error
+	code := 1
+	if ready(job.Project) && h.canLaunch(job, at, p) && owned() && ctx.Err() == nil {
+		child, cancel := context.WithTimeout(ctx, time.Duration(job.Minutes)*time.Minute)
+		relay, err = h.Run(child, job)
+		if err == nil && child.Err() == nil {
+			code = 0
+		}
+		cancel()
+	}
+	if !owned() {
+		return Position{}, ErrBlocked
+	}
+	c := Completion{Case: h.Case, Run: job.Run, Relay: relay, Step: job.Step, Digest: p.Digest, Index: p.Next, Exit: &code}
+	_, e := CompletedCursor(h.Root, c)
+	ok := e == nil && ctx.Err() == nil && ready(job.Project)
+	if !owned() {
+		return Position{}, ErrBlocked
+	}
+	if !ok {
+		if e = h.hold(job); e != nil {
+			return Position{}, e
+		}
+	}
+	end := h.Now()
+	kind := "interrupted"
+	if ok {
+		kind = "done"
+	}
+	if !stepID.MatchString(relay) {
+		relay = ""
+	}
+	row, e := json.Marshal(map[string]any{"event": "end", "case": h.Case, "day": at.Format("2006-01-02"), "at": end.Format("2006-01-02T15:04:05"), "run_id": job.Run, "step": job.Step, "mode": "unattended", "exit_code": code, "relay_run_id": relay, "hold": !ok, "kind": kind, "minutes": max(0, int(end.Sub(at).Round(time.Minute)/time.Minute))})
+	if e != nil || !owned() || EndPending(h.Root, h.Cases, h.Case, job.Run, os.Getpid(), row) != nil || !ok {
+		return Position{}, ErrBlocked
+	}
+	return SaveCompletion(h.Root, c, os.Getpid(), func() bool { return ready(job.Project) })
+}
+
+func (h QueueHost) hold(job Invocation) error {
+	if e := h.Root.MkdirAll("holds", 0700); e != nil {
+		return ErrBlocked
+	}
+	if st, e := h.Root.Lstat("holds"); e != nil || !st.IsDir() {
+		return ErrBlocked
+	}
+	name := "holds/" + job.Case + ".json"
+	if present(h.Root, name) {
+		return nil
+	}
+	row, e := json.Marshal(map[string]string{"case": job.Case, "kind": "interrupted", "reason": "Check reservation and relay before resuming", "run_id": job.Run, "at": h.Now().Format("2006-01-02T15:04:05")})
+	if e != nil {
+		return ErrBlocked
+	}
+	_, e = exclusiveRecord(h.Root, name, row)
+	return e
+}

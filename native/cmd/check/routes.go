@@ -114,6 +114,10 @@ func isolatedRoutes() {
 	put("sample.go", "package sample\nimport _ \"io\"\n")
 	call("complexity", "", `"Imports":["io"]`)
 	fmt.Println("Isolated native checks passed", calls)
+	hostTest := path("queue-host.test.exe")
+	run("", "", 0, "go", "test", "-c", "-o", hostTest, "./extensions/autopilot")
+	execute(hostTest, "", "--- PASS: TestNativeQueueHost ", "-test.v", "-test.run=^TestNativeQueueHost$")
+	fmt.Println("Isolated native queue host passed")
 	// A separate PowerShell host tests the Windows task adapter with mock tasks
 	// and notifications. No Python executable is present on its isolated PATH.
 	script, err := filepath.Abs("../extensions/autopilot/test-queue-service.ps1")
