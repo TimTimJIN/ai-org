@@ -1,4 +1,4 @@
-// Package desktop renders a local read-only case list using native Windows controls.
+// Package desktop renders a local case list using native Windows controls.
 package desktop
 
 import (
@@ -49,6 +49,8 @@ type message struct {
 }
 type view struct {
 	catalog                                                   catalog.Catalog
+	comment                                                   composer
+	result                                                    string
 	detail                                                    uintptr
 	details                                                   detailState
 	instance, window, title, refresh, list, notice, font, dpi uintptr
@@ -84,9 +86,12 @@ func (v *view) layout() {
 	call("GetClientRect", v.window, uintptr(unsafe.Pointer(&r)))
 	w, h := uintptr(max(r[2], int32(v.px(360)))), uintptr(max(r[3], int32(v.px(200))))
 	m := v.px(16)
-	call("MoveWindow", v.title, m, m, w-v.px(180), v.px(32), 1)
-	call("MoveWindow", v.refresh, w-v.px(148), v.px(10), v.px(132), v.px(36), 1)
+	call("MoveWindow", v.title, m, m, w-v.px(340), v.px(32), 1)
 	half := (w - 3*m) / 2
+	call("MoveWindow", v.comment.button, w-v.px(314), v.px(10), v.px(158), v.px(36), 1)
+	call("MoveWindow", v.comment.field, half+2*m, v.px(56), w-half-3*m, h-v.px(116), 1)
+	call("MoveWindow", v.refresh, w-v.px(148), v.px(10), v.px(132), v.px(36), 1)
+
 	call("MoveWindow", v.list, m, v.px(56), half, h-v.px(116), 1)
 	call("MoveWindow", v.detail, half+2*m, v.px(56), w-half-3*m, h-v.px(116), 1)
 	call("MoveWindow", v.notice, m, h-v.px(50), w-2*m, v.px(48), 1)
@@ -100,11 +105,11 @@ func (v *view) proc(hwnd, msg, w, l uintptr) uintptr {
 		}
 		return 0
 	case 0x113: // WM_TIMER
-		if w == boardTimer {
-			v.tick()
-			v.finishDetail()
-			return 0
-		}
+		v.timer(w)
+		return 0
+	case 0x10:
+		v.closeRequest()
+		return 0
 	case 5:
 		v.layout()
 	case 0x111:
@@ -117,13 +122,22 @@ func (v *view) proc(hwnd, msg, w, l uintptr) uintptr {
 	return call("DefWindowProcW", hwnd, msg, w, l)
 }
 func (v *view) command(hwnd, w, l uintptr) uintptr {
+	if v.commentCommand(w) {
+		return 0
+	}
 	switch w {
 	case 100:
-		v.refreshBoard(true)
+		if v.writing() {
+			v.back(true)
+		} else {
+			v.result = ""
+			v.refreshBoard(true)
+		}
 	case 102 | (1 << 16):
+		v.result = ""
 		v.selectDetail()
 	case 2:
-		call("DestroyWindow", hwnd)
+		v.closeRequest()
 	default:
 		return call("DefWindowProcW", hwnd, 0x111, w, l)
 	}
@@ -135,7 +149,7 @@ func (v *view) makeFont() {
 	runtime.KeepAlive(face)
 }
 func (v *view) ready() bool {
-	return v.title != 0 && v.refresh != 0 && v.list != 0 && v.notice != 0 && v.detail != 0
+	return v.title != 0 && v.refresh != 0 && v.list != 0 && v.notice != 0 && v.detail != 0 && v.comment.button != 0 && v.comment.field != 0
 }
 func (v *view) open() error {
 	v.instance, _, _ = kernel.NewProc("GetModuleHandleW").Call(0)
@@ -149,15 +163,17 @@ func (v *view) open() error {
 		return errors.New("画面を準備できません。アプリを再起動してください。")
 	}
 	runtime.KeepAlive(wc)
-	v.window = v.create(name, "ai-org　案件一覧（閲覧専用）", 0xcf0000, 0, 0)
+	v.window = v.create(name, "ai-org　案件一覧", 0xcf0000, 0, 0)
 	if v.window == 0 {
 		return errors.New("画面を開けません。Windowsの表示設定を確認してください。")
 	}
 	v.makeFont()
-	v.title = v.create("STATIC", "案件一覧　／　優先度順", 0x50000080, v.window, 101)
+	v.title = v.create("STATIC", "案件一覧　／　優先度順", 0x50004080, v.window, 101)
 	v.refresh = v.create("BUTTON", "更新 (&R)", 0x50010001, v.window, 100)
 	v.list = v.create("LISTBOX", "案件とタスク", 0x50b10001, v.window, 102)
 	v.detail = v.create("EDIT", chooseCase, 0x50a10844, v.window, 104)
+	v.comment.button = v.create("BUTTON", "コメントを書く (&C)", 0x50010000, v.window, 105)
+	v.comment.field = v.create("EDIT", "", 0x40a11044, v.window, 106)
 	v.notice = v.create("STATIC", "", 0x50000080, v.window, 103)
 	if !v.ready() {
 		return errors.New("一覧を準備できません。アプリを再起動してください。")
@@ -205,6 +221,9 @@ func (v *view) display(rows []catalog.BoardRow, warnings []string, err error) {
 	}
 	if len(warnings) > 0 {
 		status = fmt.Sprintf("%d 件を読み込めません。案件の記録を確認して更新してください。", len(warnings))
+	}
+	if v.result != "" && len(warnings) == 0 {
+		status = v.result
 	}
 	setText(v.notice, status)
 }
@@ -272,10 +291,10 @@ func (v *view) dispatch(m *message) {
 			}
 			return
 		case 13:
-			v.refreshBoard(true)
+			v.enter(m)
 			return
 		case 27:
-			call("DestroyWindow", v.window)
+			v.closeRequest()
 			return
 		}
 	}

@@ -63,3 +63,16 @@ func (v *view) tick() {
 	default:
 	}
 }
+func (v *view) step() {
+	if v.writing() {
+		v.finishSave()
+		return
+	}
+	v.tick()
+	v.finishDetail()
+}
+func (v *view) timer(w uintptr) {
+	if w == boardTimer {
+		v.step()
+	}
+}

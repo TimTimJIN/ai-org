@@ -118,7 +118,7 @@ func TestDesktop(t *testing.T) {
 		old := v.font
 		v.dpi = dpi
 		v.makeFont()
-		for _, hw := range []uintptr{v.title, v.refresh, v.list, v.notice, v.detail} {
+		for _, hw := range []uintptr{v.title, v.refresh, v.list, v.notice, v.detail, v.comment.field, v.comment.button} {
 			send(hw, 0x30, v.font, 1)
 		}
 		gdi.NewProc("DeleteObject").Call(old)
@@ -136,6 +136,10 @@ func TestDesktop(t *testing.T) {
 		v.layout()
 		send(v.list, 0x197, 10, 0)
 		call("RedrawWindow", v.window, 0, 0, 0x185)
+		if dir != "" && os.Getenv("AI_ORG_CAPTURE_DRAFT") == "1" && !v.writing() {
+			v.beginComment()
+			setText(v.comment.field, "確認したい点があります。")
+		}
 		if dir != "" {
 			time.Sleep(150 * time.Millisecond)
 		}
@@ -156,6 +160,10 @@ func TestDesktop(t *testing.T) {
 			}
 		}
 	}
+	if v.writing() {
+		v.back(true)
+		v.back(true)
+	}
 	wait()
 	if dir != "" {
 		call("SetFocus", v.list)
@@ -165,6 +173,10 @@ func TestDesktop(t *testing.T) {
 		key(9)
 		if call("GetFocus") != v.detail {
 			t.Fatal("details tab")
+		}
+		key(9)
+		if call("GetFocus") != v.comment.button {
+			t.Fatal("comment tab")
 		}
 		key(9)
 		if call("GetFocus") != v.refresh {
@@ -245,6 +257,56 @@ func TestDesktop(t *testing.T) {
 	wait()
 	if v.data[send(v.list, 0x188, 0, 0)].Key != selectedKey || v.data[send(v.list, 0x18e, 0, 0)].Key != topKey {
 		t.Fatal("anchor")
+	}
+	if dir == "" {
+		send(v.window, 0x111, 105, 0)
+		id := v.comment.key
+		if id == "" {
+			t.Fatal("missing key")
+		}
+		setText(v.comment.field, "日本語😀\r\nコメント")
+		key(27)
+		send(v.window, 0x10, 0, 0)
+		if !v.writing() || v.commentText() == "" {
+			t.Fatal("draft lost")
+		}
+		setText(v.comment.field, "訂正したコメント")
+		send(v.window, 0x111, 106|(0x300<<16), v.comment.field)
+		if v.comment.discard {
+			t.Fatal("discard armed")
+		}
+		v.catalog.Cases = filepath.Join(root, "missing")
+		save := func() {
+			send(v.window, 0x111, 105, 0)
+			send(v.window, 0x111, 105, 0)
+			key(27)
+			deadline := time.Now().Add(5 * time.Second)
+			for v.comment.saving != nil {
+				if time.Now().After(deadline) {
+					t.Fatal("save timeout")
+				}
+				v.step()
+				time.Sleep(time.Millisecond)
+			}
+		}
+		save()
+		if !v.writing() || v.commentText() != "訂正したコメント" {
+			t.Fatal("retry")
+		}
+		v.catalog.Cases = root
+		save()
+		wait()
+		if v.writing() || strings.Count(v.details.text, "訂正したコメント") != 1 || v.details.key != id {
+			t.Fatal("wrong target", v.details.text)
+		}
+		v.beginComment()
+		setText(v.comment.field, "未保存")
+		v.back(true)
+		v.back(true)
+		if v.writing() || v.commentText() != "" {
+			t.Fatal("discard")
+		}
+		wait()
 	}
 	v.pending = make(chan boardResult, 1)
 	key(27)
