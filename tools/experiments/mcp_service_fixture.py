@@ -1,6 +1,7 @@
 """Compare local service results using two temporary stores and a trusted reference installation."""
 import json
 import hashlib
+import base64
 import os
 from pathlib import Path
 import subprocess
@@ -141,6 +142,40 @@ def main(source, reference):
         events = journal(new)
         if events != journal(old) or len(events) != 61:
             raise ValueError("journal mismatch")
+        # A single shared synthetic copy models the local operator switching
+        # between installed and native publishers without a network endpoint.
+        local = Service(new, svc.config)
+        publish_name = "照合.bin"
+        output = files / publish_name
+
+        def native_publish():
+            subprocess.run(["go", "test", "-count=1", "-run", "^TestLegacyPublish$", "./extensions/mcp"],
+                           cwd=source / "native", check=True, timeout=90,
+                           env={**os.environ, "AI_ORG_PUBLISH_FIXTURE": str(new.directory)})
+            return (new.directory / "result.id").read_text(encoding="ascii")
+
+        output.write_bytes(b"first")
+        with new.connect() as db:
+            original = local.publish(db, "one", ids[0], publish_name)
+        if native_publish() != original or len(journal(new)) != 62:
+            raise ValueError("native repeat changed the publication")
+        output.write_bytes(b"other")
+        replacement = native_publish()
+        if replacement == original:
+            raise ValueError("stale publication id")
+        with new.connect() as db:
+            if local.publish(db, "one", ids[0], publish_name) != replacement:
+                raise ValueError("legacy repeat changed the publication")
+            if db.execute("SELECT 1 FROM artifacts WHERE id=?", (original,)).fetchone():
+                raise ValueError("old publication retained")
+        fetched = local.fetch_artifact("one", {"artifact_id": replacement, "offset": 0})
+        if base64.b64decode(fetched["data"], validate=True) != b"other":
+            raise ValueError("legacy readback")
+        expected = [(seq, "local-operator", "one", "artifact.publish", key, "ok")
+                    for seq, key in ((62, original), (63, replacement))]
+        if journal(new)[61:] != expected:
+            raise ValueError("publication audit mismatch")
+        print("PASS legacy/native publish, replace, repeat, readback and 63 journal entries")
         print("PASS 35 responses and 61 ordered journal entries")
 
 
