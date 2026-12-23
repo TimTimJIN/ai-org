@@ -66,3 +66,34 @@ func TestRepeatFresh(t *testing.T) {
 		}
 	}
 }
+
+func repeatFresh(targets, expected []string, run func([]string) sample) repetition {
+	return repeatPair(targets, expected, false, func(t []string, _ bool) sample { return run(t) })
+}
+
+func TestCompareReuse(t *testing.T) {
+	for _, mode := range []string{"hit", "miss", "stale", "cached-first", "fallback"} {
+		target := "x"
+		if mode == "fallback" {
+			target = "./..."
+		}
+		calls := 0
+		r := repeatPair([]string{target}, []string{"x"}, true, func(_ []string, cache bool) sample {
+			calls++
+			if cache != (calls == 2 && mode != "fallback") {
+				t.Fatal(mode, calls)
+			}
+			s := sample{Valid: true, Passed: 1, outcomes: map[string]string{"x": "pass"}, tests: map[string]map[string]string{"x": {"T": "pass"}}}
+			if cache && mode != "miss" || mode == "cached-first" {
+				s.Cached = 1
+			}
+			if cache && mode == "stale" {
+				s.tests["x"]["T"] = "skip"
+			}
+			return s
+		})
+		if r.passed() != (mode != "cached-first" && mode != "stale") || r.CacheAllowedOnSecond != (mode != "fallback") {
+			t.Fatal(mode, r)
+		}
+	}
+}

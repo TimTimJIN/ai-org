@@ -104,15 +104,16 @@ func main() {
 	measure := paired || reverse || len(files) > 0 && files[0] == "-compare"
 	iterate := len(files) > 0 && files[0] == "-iterate"
 	repeat := len(files) > 0 && files[0] == "-repeat"
-	if iterate || measure || repeat {
+	reuse := len(files) > 0 && files[0] == "-reuse"
+	if iterate || measure || repeat || reuse {
 		files = files[1:]
 	}
 	if len(files) == 1 && files[0] == "-changed" {
 		files = changedFiles()
 	}
 	targets := selectTests(pkgs, files)
-	if repeat {
-		if !printRepeat(targets, pkgs) {
+	if repeat || reuse {
+		if !printRepeat(targets, pkgs, reuse) {
 			os.Exit(1)
 		}
 		return

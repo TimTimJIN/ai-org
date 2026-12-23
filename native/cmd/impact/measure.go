@@ -130,8 +130,15 @@ func parseResults(raw []byte, ok bool) sample {
 	return r
 }
 func timed(targets []string) sample {
+	return timeTests(targets, false)
+}
+func timeTests(targets []string, allowCache bool) sample {
+	args := []string{"test", "-json", "-timeout=5m"}
+	if !allowCache {
+		args = append(args, "-count=1")
+	}
 	start := time.Now()
-	raw, err := exec.Command("go", append([]string{"test", "-json", "-count=1", "-timeout=5m"}, targets...)...).Output()
+	raw, err := exec.Command("go", append(args, targets...)...).Output()
 	elapsed := time.Since(start).Milliseconds()
 	r := parseResults(raw, err == nil)
 	r.Milliseconds = elapsed
