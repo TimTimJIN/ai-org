@@ -59,7 +59,7 @@ func (r Resolution) supported(dir, owner string) bool {
 		ID, Owner, Summary string
 		Checked            time.Time
 	}
-	return err == nil && decode(raw, &receipt) == nil && receipt.Revision == r.Revision && receipt.ID == r.ID && receipt.Owner == owner && strings.TrimSpace(receipt.Summary) != "" && !receipt.Checked.Before(prior.ModTime()) && !receipt.Checked.After(time.Now())
+	return err == nil && decodeCheckpoint(raw, &receipt) == nil && receipt.Revision == r.Revision && receipt.ID == r.ID && receipt.Owner == owner && strings.TrimSpace(receipt.Summary) != "" && !receipt.Checked.Before(prior.ModTime()) && !receipt.Checked.After(time.Now())
 }
 
 type Selection struct {
