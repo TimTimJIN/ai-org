@@ -37,6 +37,7 @@ type DailyUsage struct {
 	CompletedPerWorkHour  *float64
 	Plan                  *Comparison
 	Quality               *QualitySample
+	QualityRates          *QualityRates `json:",omitempty"`
 	Runs, Failed, Partial int
 	WorkSeconds           float64
 	CostMicros, Tokens    *int64

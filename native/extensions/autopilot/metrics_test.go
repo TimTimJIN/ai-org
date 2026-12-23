@@ -72,12 +72,16 @@ func TestDailyPlanAndRework(t *testing.T) {
 	if len(m.ByDay) != 1 || u.SuspendedSeconds != 15 || u.Completed != 1 || *u.CompletedPerWorkHour != 40 || *u.Plan != (Comparison{1, 60, 45, -15}) || *u.Quality != (QualitySample{2, 1, 1, 5, 45}) {
 		t.Fatalf("%+v", u)
 	}
+	r := u.QualityRates
+	if r == nil || *r.ReworkShare != 5.0/45 || *r.TimeCoverage != 0.5 || *r.RepeatShare != 0.5 {
+		t.Fatal(r)
+	}
 	m, err = MeasureFrom(strings.NewReader(a+b), "b")
 	if err != nil {
 		t.Fatal(err)
 	}
 	u = m.ByDay["2026-01-02"]["unknown"]
-	if u.Plan != nil || u.Quality.Recurrences != 0 || u.Quality.TimedRuns != 0 {
+	if u.Plan != nil || u.Quality.Recurrences != 0 || u.Quality.TimedRuns != 0 || u.QualityRates.ReworkShare != nil || *u.QualityRates.RepeatShare != 0 || *u.QualityRates.TimeCoverage != 0 {
 		t.Fatal(u)
 	}
 	for _, pair := range [][2]string{{"minutes\":1", "minutes\":-1"}, {"seconds\":5", "seconds\":46"}, {"seconds\":5", "seconds\":-1"}, {"test.a", "bad id"}, {"estimate_minutes", "rework_seconds"}, {"rework_seconds", "estimate_minutes"}} {
@@ -113,5 +117,29 @@ func TestDailyUsageCoverage(t *testing.T) {
 		if u.TokenRuns != u.Runs || u.CostRuns != 1 || *u.Tokens != 1 || (u.CostMicros == nil) != (from == "") {
 			t.Fatal(u)
 		}
+	}
+}
+
+func TestQualityCoverage(t *testing.T) {
+	var u DailyUsage
+	seen := map[string]bool{}
+	zero := 0.0
+	if !u.record(event{Result: "partial", Rework: &zero}, 0, 0, seen) || *u.QualityRates != (QualityRates{}) {
+		t.Fatal(u)
+	}
+	for _, work := range []float64{30, 60} {
+		if !u.record(event{Result: "partial"}, work, 0, seen) {
+			t.Fatal(u)
+		}
+	}
+	if !u.record(event{Result: "complete", Rework: &zero}, 30, 0, seen) {
+		t.Fatal(u)
+	}
+	r := u.QualityRates
+	if *r.ReworkShare != 0 || *r.TimeCoverage != 0.25 || r.RepeatShare != nil {
+		t.Fatal(r)
+	}
+	if !u.record(event{Result: "complete"}, 120, 0, seen) || *u.QualityRates.TimeCoverage != 0.125 {
+		t.Fatal(u)
 	}
 }

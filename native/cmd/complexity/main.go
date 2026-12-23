@@ -10,6 +10,7 @@ import (
 	"go/printer"
 	"go/token"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -130,43 +131,83 @@ func scan(root string) (map[string]score, error) {
 	}
 	return result, err
 }
-func regress(now, base map[string]score) bool {
-	for pkg, s := range now {
+
+// An increase is a review signal. Never merge decreases in other packages
+// into it or silently treat a legacy dependency list as a known empty set.
+type increase struct {
+	Package, Metric string
+	Before, After   int
+	Dependency      string `json:",omitempty"`
+}
+
+func increases(now, base map[string]score) []increase {
+	out := []increase{}
+	for _, pkg := range slices.Sorted(maps.Keys(now)) {
+		s := now[pkg]
 		old, ok := base[pkg]
-		// Legacy snapshots recorded only the number of import declarations.
+		if !ok {
+			out = append(out, increase{pkg, "Package", 0, 1, ""})
+			continue
+		}
+		for _, v := range []increase{
+			{pkg, "Files", old.Files, s.Files, ""},
+			{pkg, "Functions", old.Functions, s.Functions, ""},
+			{pkg, "Branches", old.Branches, s.Branches, ""},
+			{pkg, "Max", old.Max, s.Max, ""},
+			{pkg, "Edges", old.Edges, s.Edges, ""},
+			{pkg, "DuplicateBodies", old.DuplicateBodies, s.DuplicateBodies, ""},
+		} {
+			if v.After > v.Before {
+				out = append(out, v)
+			}
+		}
 		if old.Imports != nil {
 			for _, dep := range s.Imports {
 				if !slices.Contains(old.Imports, dep) {
-					return true
+					out = append(out, increase{pkg, "Import", 0, 1, dep})
 				}
 			}
 		}
-		if !ok || s.DuplicateBodies > old.DuplicateBodies || s.Functions > old.Functions || s.Max > old.Max || s.Branches > old.Branches || s.Edges > old.Edges || s.Files > old.Files {
-			return true
-		}
 	}
-	return false
+	return out
 }
+
+func compare(report map[string]score, path string, review bool) int {
+	b, err := os.ReadFile(path)
+	var base map[string]score
+	if err != nil || json.Unmarshal(b, &base) != nil || len(base) == 0 {
+		return 2
+	}
+	changes := increases(report, base)
+	if review {
+		if json.NewEncoder(os.Stdout).Encode(changes) != nil {
+			return 2
+		}
+		return 0
+	}
+	if len(changes) == 0 {
+		return 0
+	}
+	if json.NewEncoder(os.Stderr).Encode(changes) != nil {
+		return 2
+	}
+	return 1
+}
+
 func main() {
-	if len(os.Args) > 2 {
+	args := os.Args[1:]
+	review := len(args) == 2 && args[0] == "-review"
+	if len(args) > 1 && !review {
 		os.Exit(2)
 	}
 	report, err := scan(".")
 	if err != nil {
 		panic(err)
 	}
-	if err = json.NewEncoder(os.Stdout).Encode(report); err != nil {
-		panic(err)
+	if !review && json.NewEncoder(os.Stdout).Encode(report) != nil {
+		os.Exit(2)
 	}
-	if len(os.Args) == 2 {
-		b, e := os.ReadFile(os.Args[1])
-		var base map[string]score
-		if e != nil || json.Unmarshal(b, &base) != nil || len(base) == 0 {
-			os.Exit(2)
-		}
-		if regress(report, base) {
-			fmt.Fprintln(os.Stderr, "structural increase: review required")
-			os.Exit(1)
-		}
+	if len(args) > 0 {
+		os.Exit(compare(report, args[len(args)-1], review))
 	}
 }

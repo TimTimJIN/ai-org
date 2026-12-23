@@ -3,6 +3,7 @@ package main
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 )
 
@@ -88,5 +89,39 @@ func TestDependencyReplacement(t *testing.T) {
 	old.Imports = []string{}
 	if !regress(changed, map[string]score{".": old}) {
 		t.Fatal("known empty dependency set")
+	}
+}
+
+func regress(now, base map[string]score) bool { return len(increases(now, base)) > 0 }
+
+func TestIncreaseDetails(t *testing.T) {
+	base := map[string]score{"b": {Max: 5}, "a": {Files: 1, Functions: 1, Branches: 1, Max: 1, Edges: 1, Imports: []string{"io"}}}
+	now := map[string]score{"z": {}, "a": {Files: 2, Functions: 3, Branches: 4, Max: 5, Edges: 6, DuplicateBodies: 1, Imports: []string{"io", "os"}}, "b": {Max: 4, Imports: []string{"io"}}}
+	want := []increase{
+		{"a", "Files", 1, 2, ""}, {"a", "Functions", 1, 3, ""}, {"a", "Branches", 1, 4, ""},
+		{"a", "Max", 1, 5, ""}, {"a", "Edges", 1, 6, ""}, {"a", "DuplicateBodies", 0, 1, ""},
+		{"a", "Import", 0, 1, "os"}, {"z", "Package", 0, 1, ""},
+	}
+	if got := increases(now, base); !slices.Equal(got, want) {
+		t.Fatal(got)
+	}
+	if got := increases(now, now); len(got) != 0 {
+		t.Fatal(got)
+	}
+}
+
+func TestMissingBaseline(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "empty.json")
+	for _, data := range []string{"", "null", "{}", "not json"} {
+		if data != "" {
+			if err := os.WriteFile(path, []byte(data), 0600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		for _, review := range []bool{false, true} {
+			if got := compare(nil, path, review); got != 2 {
+				t.Fatal(data, got)
+			}
+		}
 	}
 }

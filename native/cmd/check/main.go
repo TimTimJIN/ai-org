@@ -87,6 +87,7 @@ func main() {
 		return
 	}
 	run("", "", 0, "go", "vet", "./...")
+	fmt.Print("Structural review: ", run("", "", 0, "go", "run", "./cmd/complexity", "-review", "cmd/complexity/baseline.json"))
 	isolatedRoutes()
 	model(os.Getenv("TLA_JAR"), "none", "No error has been found", 0)
 	model(os.Getenv("TLA_JAR"), "race", "Invariant Exclusive is violated", 12)

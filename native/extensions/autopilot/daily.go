@@ -42,23 +42,47 @@ func (u *DailyUsage) record(e event, work float64, estimate int, defects map[str
 		}
 		u.Plan.add(estimate, work)
 	}
-	if e.Rework != nil || e.Defect != "" {
-		if u.Quality == nil {
-			u.Quality = &QualitySample{}
-		}
-		q := u.Quality
-		if e.Rework != nil {
-			q.TimedRuns++
-			q.ObservedSeconds += work
-			q.ReworkSeconds += *e.Rework
-		}
-		if e.Defect != "" {
-			q.DefectReports++
-			if defects[e.Defect] {
-				q.Recurrences++
-			}
-			defects[e.Defect] = true
-		}
-	}
+	u.recordQuality(e, work, defects)
 	return true
+}
+
+// Ratios are fractions, not percentages. No timing is inferred for a run
+// merely because it reported an issue.
+type QualityRates struct {
+	ReworkShare, TimeCoverage, RepeatShare *float64
+}
+
+func fraction(n, d float64) *float64 {
+	if d <= 0 {
+		return nil
+	}
+	v := n / d
+	return &v
+}
+
+func (u *DailyUsage) recordQuality(e event, work float64, defects map[string]bool) {
+	if u.Quality == nil {
+		if e.Rework == nil && e.Defect == "" {
+			return
+		}
+		u.Quality = &QualitySample{}
+	}
+	q := u.Quality
+	if e.Rework != nil {
+		q.TimedRuns++
+		q.ObservedSeconds += work
+		q.ReworkSeconds += *e.Rework
+	}
+	if e.Defect != "" {
+		q.DefectReports++
+		if defects[e.Defect] {
+			q.Recurrences++
+		}
+		defects[e.Defect] = true
+	}
+	u.QualityRates = &QualityRates{
+		ReworkShare:  fraction(q.ReworkSeconds, q.ObservedSeconds),
+		TimeCoverage: fraction(q.ObservedSeconds, u.WorkSeconds),
+		RepeatShare:  fraction(float64(q.Recurrences), float64(q.DefectReports)),
+	}
 }
