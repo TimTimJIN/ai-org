@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="ja"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>優先改善の進捗 | ai-org</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f4f6fa;color:#172b42;font:11pt/1.6 "Yu Gothic UI",sans-serif;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+main{max-width:1080px;margin:auto;padding:16px}header,.line,li{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
+header{color:#526579;margin-bottom:16px}strong{color:#0b5cad}h1,h2,p,ul{margin:0}h1{font-size:18pt}h2,summary{font-size:11pt;font-weight:700}
+section,details{background:white;border-radius:12px;padding:16px;margin-top:16px}
+.hero{border-top:4px solid #0b5cad}.hero p{margin-top:8px}
+b{font-size:14pt}.badge{display:inline-block;background:#e8f1fb;color:#0b5cad;font-weight:bold;border-radius:8px;padding:4px 8px}
+.ok{background:#e6f4ea;color:#1d6b3a}.alert{background:#fdecea;color:#a1261b}.wait{background:#fdf1e1;color:#8a4b00}
+.grid,ul{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,260px),1fr));gap:16px}
+.grid section{display:grid;gap:8px;align-content:start}small,footer{font-size:10pt;color:#526579}
+summary{cursor:pointer;color:#0b5cad;padding:8px}summary:focus-visible{outline:3px solid #0b5cad;outline-offset:4px}
+ul{padding:0;margin-top:8px;list-style:none;grid-template-columns:repeat(auto-fit,minmax(min(100%,380px),1fr));gap:0 24px}
+li{padding:8px 0;border-top:1px solid #d7e1ed}footer{margin-top:16px}
+@media(max-width:880px){.grid{grid-template-columns:1fr;gap:0}}
+</style></head>
+<body><main>
+<header><strong>ai-org　/　Phase 1</strong><span>{{.Date}} 時点（自動更新なし）</span></header>
+<div class="line"><h1>優先改善の進捗</h1><span class="badge {{.Tone}}">{{.Watch}}</span></div>
+<section class="hero"><div class="line"><h2>次の候補</h2><span>受入済み <b>{{.Accepted}} / {{.Total}}</b> 件</span></div>
+<p><b>{{.Next}}</b></p>
+{{if .Missing}}<p class="badge alert">{{.Missing}} 件の記録を確認してください</p>{{end}}
+{{if .Failed}}<p class="badge alert">失敗した実行が {{.Failed}} 回あります</p>{{end}}
+{{if .Open}}<p class="badge wait">終了記録のない実行が {{.Open}} 回あります</p>{{end}}</section>
+<div class="grid">
+<section><h2>作業率</h2><b>{{.Rate}}</b><small>作業 {{.Work}}　待機 {{.Wait}}<br>休止 {{.Rest}} を作業から除外</small></section>
+<section><h2>GitHub との差</h2><b>未送信 {{.Ahead}} 件</b><small>未取得 {{.Behind}} 件<br>このPCの追跡記録との比較</small></section>
+<section><h2>使用版との差</h2><b>開発版のみ {{.Local}} 件</b><small>使用版のみ {{.Older}} 件<br>使用版 {{.Version}}</small></section>
+</div>
+<details open><summary>案件ごとの状況（{{.Total}} 件）</summary><ul>{{range .Rows}}<li>{{.Name}}<span class="badge {{.Tone}}">{{.State}}</span></li>{{end}}</ul></details>
+<footer>公開と使用版の切替には個別の承認が必要です。</footer>
+</main></body></html>

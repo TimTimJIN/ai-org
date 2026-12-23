@@ -109,8 +109,12 @@ func watch(path string, at time.Time) string {
 	return string(b)
 }
 func run(args []string) error {
-	if len(args) < 4 || len(args) > 6 {
-		return fmt.Errorf("usage: phase-report PARENT_OUTPUTS OWNER REVISION WATCH_FILE [FROM_RUN [BASE_REPORT]]")
+	html := len(args) > 0 && args[0] == "-html"
+	if html {
+		args = args[1:]
+	}
+	if len(args) < 4 || len(args) > 6 || html && len(args) == 6 {
+		return fmt.Errorf("usage: phase-report [-html] PARENT_OUTPUTS OWNER REVISION WATCH_FILE [FROM_RUN [BASE_REPORT (JSON only)]]")
 	}
 	rev, e := strconv.Atoi(args[2])
 	if e != nil {
@@ -176,6 +180,9 @@ func run(args []string) error {
 		}
 	} else if b.Pending == "" {
 		r.Next = autopilot.Selection{Action: r.Handoff.State}
+	}
+	if html {
+		return dashboard(os.Stdout, r)
 	}
 	if len(args) == 6 {
 		var baseline report
