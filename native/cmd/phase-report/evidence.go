@@ -13,9 +13,20 @@ import (
 // Records are local attestations. Checking the scope and immutable git
 // revision does not authenticate their author or enact a release.
 type evidence struct {
+	MajorAt, CorrectedAt, RecheckedAt   *time.Time
 	Item, Commit, Kind, Result, Summary string
 	Recorded                            time.Time
 }
+
+// A major finding requires a recorded fix followed by a later independent
+// review. The local report cannot verify who authored these attestations.
+func (r evidence) resolved() bool {
+	if r.MajorAt == nil && r.CorrectedAt == nil && r.RecheckedAt == nil {
+		return true
+	}
+	return (r.Kind == "claude" || r.Kind == "gemini") && r.MajorAt != nil && r.CorrectedAt != nil && r.RecheckedAt != nil && !r.MajorAt.IsZero() && r.MajorAt.Before(*r.CorrectedAt) && r.CorrectedAt.Before(*r.RecheckedAt) && !r.RecheckedAt.After(r.Recorded)
+}
+
 type audit struct {
 	Stage   string
 	Missing []string
@@ -38,7 +49,7 @@ func validateRecord(root *os.Root, item, commit, kind string, at time.Time) bool
 	var r evidence
 	d := json.NewDecoder(io.LimitReader(f, 32769))
 	d.DisallowUnknownFields()
-	return d.Decode(&r) == nil && d.Decode(new(any)) == io.EOF && r.Item == item && r.Commit == commit && r.Kind == kind && r.Result == "pass" && !r.Recorded.IsZero() && !r.Recorded.After(at) && strings.TrimSpace(r.Summary) != ""
+	return d.Decode(&r) == nil && d.Decode(new(any)) == io.EOF && r.Item == item && r.Commit == commit && r.Kind == kind && r.Result == "pass" && !r.Recorded.IsZero() && !r.Recorded.After(at) && strings.TrimSpace(r.Summary) != "" && r.resolved()
 }
 
 func checkEvidence(root *os.Root, w autopilot.Work, commit string, at time.Time) audit {

@@ -1,0 +1,75 @@
+package main
+
+import (
+	"crypto/sha256"
+	"encoding/json"
+	"fmt"
+	"reflect"
+	"slices"
+)
+
+// A delta is for compact local context only. Always re-read the case controls
+// and current board before acting. The baseline must be retained by the reader.
+type changes struct {
+	BaseSHA256             string
+	BaseRevision, Revision int
+	FullBytes              int
+	Monitor, State         string
+	Next                   any
+	Release                release
+	Deferred               map[string]string
+	Order                  []string
+	Steps                  []step
+	Evidence               map[string]audit
+	Removed                []string
+	Runs, Failed, Open     int
+	Utilization            *float64
+}
+
+func compact(previous, current report) (any, error) {
+	if previous.Revision < 1 || previous.Revision >= current.Revision || previous.Handoff.Revision != previous.Revision || previous.Handoff.Head != previous.Release.Head || len(previous.Evidence) == 0 || previous.AsOf.IsZero() || !previous.AsOf.Before(current.AsOf) {
+		return nil, fmt.Errorf("invalid baseline")
+	}
+	base, e := json.Marshal(previous)
+	if e != nil {
+		return nil, e
+	}
+	full, e := json.Marshal(current)
+	if e != nil {
+		return nil, e
+	}
+	d := changes{
+		BaseSHA256: fmt.Sprintf("%x", sha256.Sum256(base)), BaseRevision: previous.Revision, Revision: current.Revision, FullBytes: len(full),
+		Monitor: current.Monitor, State: current.Handoff.State, Next: current.Next, Release: current.Release, Deferred: current.Handoff.Deferred,
+		Evidence: map[string]audit{}, Runs: current.Runs.Runs, Failed: current.Runs.Failed, Open: current.Runs.Open, Utilization: current.Runs.Utilization,
+	}
+	old := map[string]step{}
+	for _, s := range previous.Handoff.Steps {
+		old[s.ID] = s
+	}
+	for _, s := range current.Handoff.Steps {
+		d.Order = append(d.Order, s.ID)
+		if !reflect.DeepEqual(old[s.ID], s) {
+			d.Steps = append(d.Steps, s)
+		}
+	}
+	for id, a := range current.Evidence {
+		if prior, ok := previous.Evidence[id]; !ok || !reflect.DeepEqual(a, prior) {
+			d.Evidence[id] = a
+		}
+	}
+	for id := range previous.Evidence {
+		if _, ok := current.Evidence[id]; !ok {
+			d.Removed = append(d.Removed, id)
+		}
+	}
+	slices.Sort(d.Removed)
+	encoded, e := json.Marshal(d)
+	if e != nil {
+		return nil, e
+	}
+	if len(encoded) >= len(full) {
+		return current, nil
+	}
+	return d, nil
+}

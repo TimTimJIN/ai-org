@@ -1,0 +1,41 @@
+package main
+
+import (
+	"fmt"
+	"testing"
+	"time"
+)
+
+func TestCompact(t *testing.T) {
+	now := time.Now()
+	makeReport := func(rev int) report {
+		r := report{Revision: rev, AsOf: now.Add(time.Duration(rev) * time.Second), Evidence: map[string]audit{}, Handoff: handoff{Revision: rev, State: "ready"}}
+		for i := 0; i < 20; i++ {
+			id := fmt.Sprint(i)
+			r.Evidence[id] = audit{Stage: "test"}
+			r.Handoff.Steps = append(r.Handoff.Steps, step{ID: id, Actions: []string{"test", "review"}})
+		}
+		return r
+	}
+	a, b := makeReport(1), makeReport(2)
+	if _, e := compact(b, a); e == nil {
+		t.Fatal("old target")
+	}
+	b.Monitor = "stale_or_clock_error"
+	b.Handoff.State = "blocked"
+	b.Handoff.Steps = nil
+	b.Evidence["2"] = audit{Stage: "blocked"}
+	delete(b.Evidence, "3")
+	x, e := compact(a, b)
+	d, ok := x.(changes)
+	if e != nil || !ok || d.State != "blocked" || d.Monitor != b.Monitor || len(d.Order) != 0 || len(d.Evidence) != 1 || len(d.Removed) != 1 || d.Removed[0] != "3" {
+		t.Fatal(x, e)
+	}
+	b = makeReport(2)
+	b.Handoff.Steps[2].Actions = []string{"review"}
+	x, e = compact(a, b)
+	d, ok = x.(changes)
+	if e != nil || !ok || len(d.Steps) != 1 || len(d.Order) != 20 || d.Steps[0].ID != "2" {
+		t.Fatal(x, e)
+	}
+}

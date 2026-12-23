@@ -93,11 +93,19 @@ func main() {
 		}
 	}
 	files := os.Args[1:]
+	measure := len(files) > 0 && files[0] == "-compare"
 	iterate := len(files) > 0 && files[0] == "-iterate"
-	if iterate {
+	if iterate || measure {
 		files = files[1:]
 	}
+	if len(files) == 1 && files[0] == "-changed" {
+		files = changedFiles()
+	}
 	targets := selectTests(pkgs, files)
+	if measure {
+		printComparison(files, targets)
+		return
+	}
 	fmt.Println("packages", strings.Join(targets, " "))
 	if !exercise(targets, iterate, os.Getenv("AI_ORG_LAST_FAILURE"), func(args []string) bool {
 		cmd := exec.Command("go", args...)

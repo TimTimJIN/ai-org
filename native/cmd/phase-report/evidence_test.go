@@ -28,7 +28,7 @@ func TestEvidence(t *testing.T) {
 	}
 	check("criteria", 6)
 	put := func(kind, commit string, at time.Time) {
-		b, e := json.Marshal(evidence{w.ID, commit, kind, "pass", "synthetic", at})
+		b, e := json.Marshal(evidence{Item: w.ID, Commit: commit, Kind: kind, Result: "pass", Summary: "synthetic", Recorded: at})
 		if e != nil {
 			t.Fatal(e)
 		}
@@ -54,5 +54,27 @@ func TestEvidence(t *testing.T) {
 	check("blocked", 0)
 	if a := checkEvidence(root, w, "", now); a.Stage != "unverified_commit" {
 		t.Fatal(a)
+	}
+}
+
+func TestRecheck(t *testing.T) {
+	now := time.Now()
+	found, fixed, rechecked := now.Add(-3*time.Minute), now.Add(-2*time.Minute), now.Add(-time.Minute)
+	r := evidence{Kind: "gemini", MajorAt: &found, Recorded: now}
+	if r.resolved() {
+		t.Fatal("unresolved")
+	}
+	r.CorrectedAt = &fixed
+	r.RecheckedAt = &found
+	if r.resolved() {
+		t.Fatal("recheck before correction")
+	}
+	r.RecheckedAt = &rechecked
+	if !r.resolved() {
+		t.Fatal("valid sequence")
+	}
+	r.Recorded = fixed
+	if r.resolved() {
+		t.Fatal("late recheck")
 	}
 }

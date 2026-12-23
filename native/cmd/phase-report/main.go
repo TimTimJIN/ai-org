@@ -109,8 +109,8 @@ func watch(path string, at time.Time) string {
 	return string(b)
 }
 func run(args []string) error {
-	if len(args) != 4 && len(args) != 5 {
-		return fmt.Errorf("usage: phase-report PARENT_OUTPUTS OWNER REVISION WATCH_FILE [FROM_RUN]")
+	if len(args) < 4 || len(args) > 6 {
+		return fmt.Errorf("usage: phase-report PARENT_OUTPUTS OWNER REVISION WATCH_FILE [FROM_RUN [BASE_REPORT]]")
 	}
 	rev, e := strconv.Atoi(args[2])
 	if e != nil {
@@ -135,7 +135,7 @@ func run(args []string) error {
 	}
 	defer f.Close()
 	from := ""
-	if len(args) == 5 {
+	if len(args) >= 5 {
 		from = args[4]
 		if from == "" {
 			return fmt.Errorf("missing run")
@@ -171,6 +171,25 @@ func run(args []string) error {
 		}
 	} else if b.Pending == "" {
 		r.Next = autopilot.Selection{Action: r.Handoff.State}
+	}
+	if len(args) == 6 {
+		var baseline report
+		raw, err := os.ReadFile(args[5])
+		if err != nil {
+			return err
+		}
+		if json.Unmarshal(raw, &baseline) != nil {
+			return fmt.Errorf("invalid report")
+		}
+		prior, err := autopilot.LoadBoard(filepath.Join(dir, "phase1-board"), baseline.Revision)
+		if err != nil || prior.Owner != b.Owner {
+			return fmt.Errorf("unrelated baseline")
+		}
+		result, err := compact(baseline, r)
+		if err != nil {
+			return err
+		}
+		return json.NewEncoder(os.Stdout).Encode(result)
 	}
 	return json.NewEncoder(os.Stdout).Encode(r)
 }
