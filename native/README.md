@@ -133,6 +133,8 @@ Windows版の `extensions/mcp` はOSのwinsqlite3.dllを使う。信頼できる
 
 `go test -run 'TestCodeExchange|TestSingleConsumer' ./extensions/mcp` は一回限りの引き渡しについて、条件不一致の拒否、監査保存失敗時の取り消し、並行実行を確認する。上記の旧版比較用環境変数を設定した状態で `go test -count=1 -v -run '^TestLegacyCodeExchange$' ./extensions/mcp` を実行すると、一時DBで旧版の承認前・承認後を比較し、Go で交換して旧版で読み直す。操作は合成データに限定し、実ユーザーの承認は行わない。
 
+`go test -run 'TestConsent|TestCapacitySnapshot' ./extensions/mcp` は Go 単体で申請・ローカル承認・引き渡し・交換・照合を確認する。承認処理は HTTP に公開しない。合成試験用の一時DBに限り、申請の期限を5分、引き渡し後の交換期限を60秒とする。未完了の申請は同一の送信元で8件、全体で100件まで。これらは接続申請に関する制限で、自動推進の実行回数には影響しない。
+
 ### Windows用の独立配布試験
 
 1. Windows の native 直下で `go run ./cmd/mcp-package` を実行する。出力 JSON の archive は一時フォルダーの ZIP、sha256 は ZIP 全体、binary_sha256 は実行ファイルの SHA-256。配布対象はオフライン検証用の EXE・README.txt・SHA256SUMS の3点。設定や DB は含めない。

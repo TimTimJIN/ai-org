@@ -72,39 +72,42 @@ func (s Store) samplePending(ctx context.Context, actor, project string, clock f
 	if !projectID.MatchString(actor) || !projectID.MatchString(project) || !s.Projects[project] {
 		return false, ErrUnavailable
 	}
-	const action = "oauth.request"
-	key := "[\"" + actor + "\", \"" + project + "\", \"" + action + "\", \"pending\"]"
 	added := false
 	err := s.changeJournal(ctx, func(db connection, root *os.Root) error {
-		now := clock()
-		at := float64(now.Unix()) + float64(now.Nanosecond())/1e9
-		stamp := strconv.FormatFloat(at, 'f', -1, 64)
-		last, e := db.one("SELECT CASE WHEN typeof(at)='real' THEN printf('%!.17g',at) END FROM audit_samples WHERE key=?", key)
-		if e != nil && e != ErrUnavailable {
-			return e
-		}
-		if e == nil {
-			prev, err := strconv.ParseFloat(string(last), 64)
-			if err != nil || prev < 0 || prev > at {
-				return ErrAudit
-			}
-			if at-prev < 60 {
-				return nil
-			}
-		}
-		event := auditEvent{Actor: actor, Project: project, Action: action, Outcome: "pending", At: at}
-		if e := appendEvent(ctx, db, root, event); e != nil {
-			return e
-		}
-		if e := db.rows("INSERT OR REPLACE INTO audit_samples(key,at) VALUES(?,CAST(? AS REAL))", nil, key, stamp); e != nil {
-			return e
-		}
-		b, e := db.one("SELECT 1 FROM audit_samples WHERE key=? AND at=CAST(? AS REAL)", key, stamp)
-		if e != nil || string(b) != "1" {
-			return ErrAudit
-		}
-		added = true
-		return nil
+		return sampleWithin(ctx, db, root, actor, project, clock, &added)
 	})
 	return added && err == nil, err
+}
+func sampleWithin(ctx context.Context, db connection, root *os.Root, actor, project string, clock func() time.Time, added *bool) error {
+	const action = "oauth.request"
+	key := "[\"" + actor + "\", \"" + project + "\", \"" + action + "\", \"pending\"]"
+	now := clock()
+	at := float64(now.Unix()) + float64(now.Nanosecond())/1e9
+	stamp := strconv.FormatFloat(at, 'f', -1, 64)
+	last, e := db.one("SELECT CASE WHEN typeof(at)='real' THEN printf('%!.17g',at) END FROM audit_samples WHERE key=?", key)
+	if e != nil && e != ErrUnavailable {
+		return e
+	}
+	if e == nil {
+		prev, err := strconv.ParseFloat(string(last), 64)
+		if err != nil || prev < 0 || prev > at {
+			return ErrAudit
+		}
+		if at-prev < 60 {
+			return nil
+		}
+	}
+	event := auditEvent{Actor: actor, Project: project, Action: action, Outcome: "pending", At: at}
+	if e := appendEvent(ctx, db, root, event); e != nil {
+		return e
+	}
+	if e := db.rows("INSERT OR REPLACE INTO audit_samples(key,at) VALUES(?,CAST(? AS REAL))", nil, key, stamp); e != nil {
+		return e
+	}
+	b, e := db.one("SELECT 1 FROM audit_samples WHERE key=? AND at=CAST(? AS REAL)", key, stamp)
+	if e != nil || string(b) != "1" {
+		return ErrAudit
+	}
+	*added = true
+	return nil
 }
