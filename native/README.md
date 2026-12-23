@@ -129,6 +129,8 @@ Windows版の `extensions/mcp` はOSのwinsqlite3.dllを使う。信頼できる
 
 Windowsで native 直下から `go run ./cmd/mcp-offline tool-contracts` を実行すると標準11ツールの名前・入力スキーマ・操作属性をJSONで出力する。PC操作は含まない。Goの CallTool は呼び出し元を別引数で受け取り、引数JSONの重複キーや未定義項目を拒否する。サーバーは起動しない。旧版の宣言との比較にはリポジトリ直下で `python -B tools/experiments/mcp_contract_fixture.py . <旧版ルート>` を使う。
 
+`ResearchQueue.OfflineSession` は検証済みの呼び出し元ごとに生成し、`Handle` に JSON-RPC を1通ずつ渡す。対象は MCP 2025-06-18 の initialize、notifications/initialized、ping、tools/list、tools/call。通知は応答なし。1通128 KiB、ツール引数64 KiBまで。バッチ・ページング・通信層は扱わない。一時DBでの確認は `go test -run 'TestRPC|TestContract' ./extensions/mcp`。
+
 Pythonを使わずに一連の動作を確認するには、Windowsで native 直下から `go run ./cmd/mcp-offline self-test` を実行する。ビルド済みなら `mcp-offline.exe self-test` だけでよい。OSの一時フォルダーに新しい合成DBを作り、下書き受付・確定・調査受付・模擬報告の登録・履歴9件の退避と検証を行う。外部モデルや本番サービスには接続しない。
 
 空の合成DBを作る場合は `new-fixture` を使う。どちらも既存の保存先を引数に取らない。出力された `fixture` のパスは `mcp-offline.exe --fixture DIR status` などで再利用できる。手動実行した合成フォルダーは試験後も残る。旧版との比較にはリポジトリ直下で `python -B tools/experiments/mcp_init_fixture.py . <信頼済み旧版のルート>` を使う。

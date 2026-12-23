@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"path/filepath"
+	"sort"
 	"strings"
 	"testing"
 )
@@ -74,6 +75,12 @@ func TestContractWorkflow(t *testing.T) {
 	if len(called) != len(ToolContracts()) {
 		t.Fatal("coverage")
 	}
+	expected := []string{"artifact.publish:ok=1", "job.finish:completed=1", "job.start:ok=1"}
+	for name := range called {
+		expected = append(expected, name+":attempt=1", name+":ok=1")
+	}
+	sort.Strings(expected)
+	checkOutcomes(t, q.Service.DB, strings.Join(expected, ","))
 	if a, e := q.Service.DB.VerifyAudit(ctx); e != nil || a.Events != 25 {
 		t.Fatal(a, e)
 	}
