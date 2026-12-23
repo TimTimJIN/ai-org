@@ -132,6 +132,13 @@ Go 1.25 以上の Windows で native から go build -o <一時フォルダー>\
 
 `go test -run TestKnowledgeExport ./internal/knowledge` で再生成・8並列・既存編集の保護と異常系を確認する。上記の比較試験では使用版の出力と Go による2回の書き出しでファイル名と全バイトを照合する。
 
+開発CLIでは `ai-org knowledge --store <既存の絶対パス>` に続けて
+`add <JSONファイル>`、`seed <JSON配列ファイル>`、`export <新規の絶対パス>`、
+`handoff <案件名> [--for-sharing]` を指定する。保存先省略時は設定先の data/knowledge を使う。
+add と seed の入力は最大8 MiB。seed では参照先を先に並べ、既存IDは内容を比較せず飛ばす。
+新規IDの重複や参照不備は書き込み前に検出する。公開は1件単位で、I/O障害時は保存済みの
+内容を確認してから再実行する。旧版固有の初期データは実行ファイルに含めない。
+
 ## MCPの非同期処理（P1-56）
 
 `ResearchWorker.ServeFixtures` は一時領域の合成データ専用。呼び出し側で goroutine を起動し、終了時は context を取り消して戻りを待つ。調査を1件ずつ処理し、空のときだけ通知または指定した正の間隔まで待つ。通知チャネルを閉じてもタイマーで再確認する。基盤エラーは呼び出し側へ返す。PC操作は対象外。

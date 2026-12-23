@@ -92,11 +92,18 @@ func run(args []string, out io.Writer) error {
 		return (dev.Runtime{ReadToken: readToken, Finish: finish}).Run(args[1:], os.Stdin, out)
 	case "snapshot", "review-note", "recover", "work-state", "confirm-direction", "history":
 		return auditCommand(args, out)
+	case "knowledge":
+		return knowledgeCommand(args[1:], out)
 	case "report":
 		return reportCommand(args, out)
 	case "create", "queue-draft", "draft-status", "confirm-draft", "search", "details", "comment", "acknowledge", "handoff":
 		return casesCommand(args, out)
 	}
+	return sessionCommand(args, out)
+}
+
+func sessionCommand(args []string, out io.Writer) error {
+	cmd := args[0]
 	fs := flag.NewFlagSet(cmd, flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	id := fs.String("case", "", "")
