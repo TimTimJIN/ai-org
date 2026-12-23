@@ -25,7 +25,7 @@ func TestDesktop(t *testing.T) {
 	wait := func() {
 		t.Helper()
 		deadline := time.Now().Add(5 * time.Second)
-		for v.pending != nil {
+		for v.pending != nil || v.details.pending != nil {
 			if time.Now().After(deadline) {
 				t.Fatal("refresh timeout")
 			}
@@ -48,11 +48,18 @@ func TestDesktop(t *testing.T) {
 		if e := os.Mkdir(dir, 0700); e != nil {
 			t.Fatal(e)
 		}
-		task := fmt.Sprintf(`{"schema_version":1,"title":"例：試験%d","objective":"","acceptance":"","created_at":"%03d","id":"%s"}`, i, i, id)
+		task := fmt.Sprintf(`{"schema_version":1,"title":"例：試験%d","objective":"一覧表示の確認","acceptance":"選択を維持","created_at":"%03d","id":"%s"}`, i, i, id)
+		if i == 24 {
+			task = strings.Replace(task, "一覧表示の確認", "個別の目的", 1)
+		}
 		if e := os.WriteFile(filepath.Join(dir, "TASK.json"), []byte(task), 0600); e != nil {
 			t.Fatal(e)
 		}
-		if e := os.WriteFile(filepath.Join(dir, "STATUS.md"), []byte("状態: 進行中"), 0600); e != nil {
+		status := "状態: 進行中"
+		if i == 24 {
+			status += "\n詳細の切替"
+		}
+		if e := os.WriteFile(filepath.Join(dir, "STATUS.md"), []byte(status), 0600); e != nil {
 			t.Fatal(e)
 		}
 	}
@@ -72,12 +79,46 @@ func TestDesktop(t *testing.T) {
 	if send(v.list, 0x188, 0, 0) != 15 || send(v.list, 0x18e, 0, 0) != 5 {
 		t.Fatal("lost position")
 	}
+	if !strings.Contains(v.details.text, "試験25") || !strings.Contains(v.details.text, "選択を維持") {
+		t.Fatal(v.details.text)
+	}
+	if _, e := v.catalog.Feedback(v.data[16].Key, "確認用コメント"); e != nil {
+		t.Fatal(e)
+	}
+	delayed := make(chan detailResult, 1)
+	v.details.pending = delayed
+	send(v.list, 0x186, 16, 0)
+	send(v.window, 0x111, 102|(1<<16), v.list)
+	delayed <- detailResult{v.data[15].Key, "stale"}
+	v.finishDetail()
+	if v.details.text != "" {
+		t.Fatal("stale response")
+	}
+	wait()
+	for _, word := range []string{"試験24", "個別の目的", "詳細の切替", "確認用コメント"} {
+		if !strings.Contains(v.details.text, word) {
+			t.Fatal("fresh response", word, v.details.text)
+		}
+	}
+	send(v.list, 0x186, 15, 0)
+	v.selectDetail()
+	wait()
+	if strings.Contains(v.details.text, "確認用コメント") {
+		t.Fatal("previous comment")
+	}
+	send(v.detail, 0xb1, 1, 3)
+	v.updateDetail(v.details.text+"追加", true)
+	if send(v.detail, 0xb0, 0, 0) != 0x30001 {
+		t.Fatal("selection")
+	}
+	v.updateDetail(v.details.text, false)
+	send(v.detail, 0xb1, 0, 0)
 	dir := os.Getenv("AI_ORG_DESKTOP_CAPTURE")
 	for _, dpi := range []uintptr{96, 144} {
 		old := v.font
 		v.dpi = dpi
 		v.makeFont()
-		for _, hw := range []uintptr{v.title, v.refresh, v.list, v.notice} {
+		for _, hw := range []uintptr{v.title, v.refresh, v.list, v.notice, v.detail} {
 			send(hw, 0x30, v.font, 1)
 		}
 		gdi.NewProc("DeleteObject").Call(old)
@@ -122,8 +163,12 @@ func TestDesktop(t *testing.T) {
 	key := func(k uintptr) { v.dispatch(&message{Window: call("GetFocus"), ID: 0x100, W: k}) }
 	if dir != "" {
 		key(9)
+		if call("GetFocus") != v.detail {
+			t.Fatal("details tab")
+		}
+		key(9)
 		if call("GetFocus") != v.refresh {
-			t.Fatal("tab")
+			t.Fatal("tab", call("GetFocus"), v.refresh, v.list, v.detail)
 		}
 		key(9)
 		if call("GetFocus") != v.list {

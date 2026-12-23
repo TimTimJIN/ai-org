@@ -49,6 +49,8 @@ type message struct {
 }
 type view struct {
 	catalog                                                   catalog.Catalog
+	detail                                                    uintptr
+	details                                                   detailState
 	instance, window, title, refresh, list, notice, font, dpi uintptr
 	data                                                      []catalog.BoardRow
 	pending                                                   <-chan boardResult
@@ -84,7 +86,9 @@ func (v *view) layout() {
 	m := v.px(16)
 	call("MoveWindow", v.title, m, m, w-v.px(180), v.px(32), 1)
 	call("MoveWindow", v.refresh, w-v.px(148), v.px(10), v.px(132), v.px(36), 1)
-	call("MoveWindow", v.list, m, v.px(56), w-2*m, h-v.px(116), 1)
+	half := (w - 3*m) / 2
+	call("MoveWindow", v.list, m, v.px(56), half, h-v.px(116), 1)
+	call("MoveWindow", v.detail, half+2*m, v.px(56), w-half-3*m, h-v.px(116), 1)
 	call("MoveWindow", v.notice, m, h-v.px(50), w-2*m, v.px(48), 1)
 }
 func (v *view) proc(hwnd, msg, w, l uintptr) uintptr {
@@ -98,6 +102,7 @@ func (v *view) proc(hwnd, msg, w, l uintptr) uintptr {
 	case 0x113: // WM_TIMER
 		if w == boardTimer {
 			v.tick()
+			v.finishDetail()
 			return 0
 		}
 	case 5:
@@ -115,6 +120,8 @@ func (v *view) command(hwnd, w, l uintptr) uintptr {
 	switch w {
 	case 100:
 		v.refreshBoard(true)
+	case 102 | (1 << 16):
+		v.selectDetail()
 	case 2:
 		call("DestroyWindow", hwnd)
 	default:
@@ -128,7 +135,7 @@ func (v *view) makeFont() {
 	runtime.KeepAlive(face)
 }
 func (v *view) ready() bool {
-	return v.title != 0 && v.refresh != 0 && v.list != 0 && v.notice != 0
+	return v.title != 0 && v.refresh != 0 && v.list != 0 && v.notice != 0 && v.detail != 0
 }
 func (v *view) open() error {
 	v.instance, _, _ = kernel.NewProc("GetModuleHandleW").Call(0)
@@ -149,7 +156,8 @@ func (v *view) open() error {
 	v.makeFont()
 	v.title = v.create("STATIC", "案件一覧　／　優先度順", 0x50000080, v.window, 101)
 	v.refresh = v.create("BUTTON", "更新 (&R)", 0x50010001, v.window, 100)
-	v.list = v.create("LISTBOX", "案件とタスク", 0x50b10000, v.window, 102)
+	v.list = v.create("LISTBOX", "案件とタスク", 0x50b10001, v.window, 102)
+	v.detail = v.create("EDIT", chooseCase, 0x50a10844, v.window, 104)
 	v.notice = v.create("STATIC", "", 0x50000080, v.window, 103)
 	if !v.ready() {
 		return errors.New("一覧を準備できません。アプリを再起動してください。")
@@ -190,6 +198,7 @@ func (v *view) display(rows []catalog.BoardRow, warnings []string, err error) {
 	if !slices.Equal(rows, v.data) {
 		v.replaceRows(rows)
 	}
+	v.selectDetail()
 	status := "更新しました。上下キーで移動　Enter で更新　Esc で閉じる"
 	if len(rows) == 0 {
 		status = "表示できる案件がありません。"
@@ -255,6 +264,13 @@ func Run(c catalog.Catalog) error {
 func (v *view) dispatch(m *message) {
 	if m.ID == 0x100 {
 		switch m.W {
+		case 9:
+			back := call("GetKeyState", 16) >> 15 & 1
+			next := call("GetNextDlgTabItem", v.window, call("GetFocus"), back)
+			if next != 0 {
+				call("SetFocus", next)
+			}
+			return
 		case 13:
 			v.refreshBoard(true)
 			return
