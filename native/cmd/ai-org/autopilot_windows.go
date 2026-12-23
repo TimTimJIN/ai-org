@@ -18,181 +18,72 @@ import (
 
 func autopilotCommand(args []string, out io.Writer) error {
 	if len(args) == 3 && args[0] == "queue-end" {
-		cases, e := dataRoot()
-		if e != nil {
-			return e
-		}
-		folders, e := os.OpenRoot(cases)
-		if e != nil {
-			return autopilot.ErrBlocked
-		}
-		defer folders.Close()
-		root, e := os.OpenRoot(filepath.Join(filepath.Dir(cases), "autopilot"))
-		if e != nil {
-			return autopilot.ErrBlocked
-		}
-		defer root.Close()
-		data, e := io.ReadAll(io.LimitReader(os.Stdin, (1<<20)+1))
-		if e != nil || len(data) > 1<<20 || autopilot.EndPending(root, folders, args[1], args[2], os.Getppid(), data) != nil {
-			return autopilot.ErrBlocked
-		}
-		return json.NewEncoder(out).Encode(true)
+		return endQueueCommand(args, out)
 	}
 	if len(args) == 4 && (args[0] == "queue-pending" || args[0] == "queue-verify" || args[0] == "queue-begin") {
-		cases, err := dataRoot()
-		if err != nil {
-			return err
-		}
-		root, err := os.OpenRoot(filepath.Join(filepath.Dir(cases), "autopilot"))
-		if err != nil {
-			return err
-		}
-		defer root.Close()
-		var preview struct {
-			autopilot.Plan
-			Git string
-		}
-		if json.Unmarshal([]byte(args[3]), &preview) != nil || preview.Git == "" {
-			return autopilot.ErrBlocked
-		}
-		operation := autopilot.SavePending
-		if args[0] == "queue-verify" {
-			operation = autopilot.VerifyPending
-		}
-		available := func(dir string) bool {
-			if !dev.MatchesCase(dir, args[1], filepath.Dir(cases)) {
-				return false
-			}
-			git, e := dev.ReadLaunchState(dir)
-			return e == nil && git.Fingerprint() == preview.Git && caseAvailable(cases, args[1])
-		}
-		var pos autopilot.Position
-		if args[0] == "queue-begin" {
-			folders, e := os.OpenRoot(cases)
-			if e != nil {
-				return autopilot.ErrBlocked
-			}
-			defer folders.Close()
-			pos, err = autopilot.BeginPending(root, folders, args[1], args[2], os.Getppid(), preview.Plan, time.Now, available)
-		} else {
-			pos, err = operation(root, args[1], args[2], os.Getppid(), preview.Plan, time.Now, available)
-		}
-		if err != nil {
-			return err
-		}
-		return json.NewEncoder(out).Encode(pos)
+		return withQueue(args, out, reserveQueueCommand)
 	}
 	if len(args) == 8 && (args[0] == "queue-confirm" || args[0] == "queue-save") {
-		cases, err := dataRoot()
-		if err != nil {
-			return err
-		}
-		root, err := os.OpenRoot(filepath.Join(filepath.Dir(cases), "autopilot"))
-		if err != nil {
-			return err
-		}
-		defer root.Close()
-		index, err := strconv.Atoi(args[6])
-		if err != nil {
-			return autopilot.ErrBlocked
-		}
-		exit, err := strconv.Atoi(args[7])
-		if err != nil {
-			return autopilot.ErrBlocked
-		}
-		c := autopilot.Completion{Case: args[1], Run: args[2], Relay: args[3], Step: args[4], Digest: args[5], Index: index, Exit: &exit}
-		available := func() bool { return caseAvailable(cases, c.Case) }
-		var position autopilot.Position
-		if args[0] == "queue-save" {
-			position, err = autopilot.SaveCompletion(root, c, os.Getppid(), available)
-		} else {
-			position, err = autopilot.CompletedCursor(root, c)
-			if err == nil && !available() {
-				return autopilot.ErrBlocked
-			}
-		}
-		if err != nil {
-			return autopilot.ErrBlocked
-		}
-		return json.NewEncoder(out).Encode(position)
+		return withQueue(args, out, completeQueueCommand)
 	}
 	if len(args) == 2 && args[0] == "status" {
-		cases, err := dataRoot()
-		if err != nil {
-			return err
-		}
-		root, err := os.OpenRoot(filepath.Join(filepath.Dir(cases), "autopilot"))
-		if err != nil {
-			return err
-		}
-		defer root.Close()
-		c, err := autopilot.ObserveControls(root, args[1])
-		if err != nil {
-			return err
-		}
-		return json.NewEncoder(out).Encode(struct {
-			autopilot.Controls
-			Unavailable bool `json:"case_unavailable"`
-		}{c, !caseAvailable(cases, args[1])})
+		return withQueue(args, out, statusQueueCommand)
 	}
 	if (len(args) == 2 || len(args) == 3) && args[0] == "queue-plan" || len(args) == 2 && args[0] == "queue-health" {
-		cases, err := dataRoot()
-		if err != nil {
-			return err
-		}
-		root, err := os.OpenRoot(filepath.Join(filepath.Dir(cases), "autopilot"))
-		if err != nil {
-			return err
-		}
-		defer root.Close()
-		if args[0] == "queue-health" {
-			return json.NewEncoder(out).Encode(autopilot.Health(root, args[1], time.Now()))
-		}
-		id, owner := args[1], ""
-		if len(args) == 3 {
-			owner = args[2]
-		}
-		plan, err := autopilot.Inspect(root, id, time.Now())
-		if err != nil {
-			return err
-		}
-		var fingerprint string
-		if plan.State == "ready" {
-			if !autopilot.LockedBy(root, id, owner) {
-				plan.State = "locked"
-			} else if !caseAvailable(cases, id) || !dev.MatchesCase(plan.Project, id, filepath.Dir(cases)) {
-				plan.State = "blocked"
-			} else if git, e := dev.ReadLaunchState(plan.Project); e != nil {
-				plan.State = "git_changed"
-			} else {
-				fingerprint = git.Fingerprint()
-			}
-		}
-		return json.NewEncoder(out).Encode(struct {
-			autopilot.Plan
-			Git string `json:"git"`
-		}{plan, fingerprint})
+		return withQueue(args, out, inspectQueueCommand)
 	}
 	if (len(args) == 1 || len(args) == 2 && args[1] == "--live") && args[0] == "doctor" {
-		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
-		defer stop()
-		report, err := autopilot.Doctor(ctx, len(args) == 2)
-		if err != nil {
-			return err
-		}
-		if err = json.NewEncoder(out).Encode(report); err != nil {
-			return err
-		}
-		for _, d := range report {
-			if !d.Installed || d.Read != nil && !*d.Read {
-				return errors.New("diagnostic failed")
-			}
-		}
-		return nil
+		return doctorQueueCommand(args, out)
 	}
 	if len(args) != 2 || args[0] != "tick" || args[1] != "--dry-run" {
 		return errors.New("autopilot tick --dry-run only")
 	}
+	return withQueue(args, out, dryRunQueueCommand)
+}
+
+func endQueueCommand(args []string, out io.Writer) error {
+	cases, e := dataRoot()
+	if e != nil {
+		return e
+	}
+	folders, e := os.OpenRoot(cases)
+	if e != nil {
+		return autopilot.ErrBlocked
+	}
+	defer folders.Close()
+	root, e := os.OpenRoot(filepath.Join(filepath.Dir(cases), "autopilot"))
+	if e != nil {
+		return autopilot.ErrBlocked
+	}
+	defer root.Close()
+	data, e := io.ReadAll(io.LimitReader(os.Stdin, (1<<20)+1))
+	if e != nil || len(data) > 1<<20 || autopilot.EndPending(root, folders, args[1], args[2], os.Getppid(), data) != nil {
+		return autopilot.ErrBlocked
+	}
+	return json.NewEncoder(out).Encode(true)
+}
+
+func doctorQueueCommand(args []string, out io.Writer) error {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	defer stop()
+	report, err := autopilot.Doctor(ctx, len(args) == 2)
+	if err != nil {
+		return err
+	}
+	if err = json.NewEncoder(out).Encode(report); err != nil {
+		return err
+	}
+	for _, d := range report {
+		if !d.Installed || d.Read != nil && !*d.Read {
+			return errors.New("diagnostic failed")
+		}
+	}
+	return nil
+}
+
+type queueAction func(*os.Root, string, []string, io.Writer) error
+
+func withQueue(args []string, out io.Writer, action queueAction) error {
 	cases, err := dataRoot()
 	if err != nil {
 		return err
@@ -202,6 +93,114 @@ func autopilotCommand(args []string, out io.Writer) error {
 		return err
 	}
 	defer root.Close()
+	return action(root, cases, args, out)
+}
+
+func reserveQueueCommand(root *os.Root, cases string, args []string, out io.Writer) error {
+	var err error
+	var preview struct {
+		autopilot.Plan
+		Git string
+	}
+	if json.Unmarshal([]byte(args[3]), &preview) != nil || preview.Git == "" {
+		return autopilot.ErrBlocked
+	}
+	operation := autopilot.SavePending
+	if args[0] == "queue-verify" {
+		operation = autopilot.VerifyPending
+	}
+	available := func(dir string) bool {
+		if !dev.MatchesCase(dir, args[1], filepath.Dir(cases)) {
+			return false
+		}
+		git, e := dev.ReadLaunchState(dir)
+		return e == nil && git.Fingerprint() == preview.Git && caseAvailable(cases, args[1])
+	}
+	var pos autopilot.Position
+	if args[0] == "queue-begin" {
+		folders, e := os.OpenRoot(cases)
+		if e != nil {
+			return autopilot.ErrBlocked
+		}
+		defer folders.Close()
+		pos, err = autopilot.BeginPending(root, folders, args[1], args[2], os.Getppid(), preview.Plan, time.Now, available)
+	} else {
+		pos, err = operation(root, args[1], args[2], os.Getppid(), preview.Plan, time.Now, available)
+	}
+	if err != nil {
+		return err
+	}
+	return json.NewEncoder(out).Encode(pos)
+}
+
+func completeQueueCommand(root *os.Root, cases string, args []string, out io.Writer) error {
+	index, err := strconv.Atoi(args[6])
+	if err != nil {
+		return autopilot.ErrBlocked
+	}
+	exit, err := strconv.Atoi(args[7])
+	if err != nil {
+		return autopilot.ErrBlocked
+	}
+	c := autopilot.Completion{Case: args[1], Run: args[2], Relay: args[3], Step: args[4], Digest: args[5], Index: index, Exit: &exit}
+	available := func() bool { return caseAvailable(cases, c.Case) }
+	var position autopilot.Position
+	if args[0] == "queue-save" {
+		position, err = autopilot.SaveCompletion(root, c, os.Getppid(), available)
+	} else {
+		position, err = autopilot.CompletedCursor(root, c)
+		if err == nil && !available() {
+			return autopilot.ErrBlocked
+		}
+	}
+	if err != nil {
+		return autopilot.ErrBlocked
+	}
+	return json.NewEncoder(out).Encode(position)
+}
+
+func statusQueueCommand(root *os.Root, cases string, args []string, out io.Writer) error {
+	c, err := autopilot.ObserveControls(root, args[1])
+	if err != nil {
+		return err
+	}
+	return json.NewEncoder(out).Encode(struct {
+		autopilot.Controls
+		Unavailable bool `json:"case_unavailable"`
+	}{c, !caseAvailable(cases, args[1])})
+}
+
+func inspectQueueCommand(root *os.Root, cases string, args []string, out io.Writer) error {
+	if args[0] == "queue-health" {
+		return json.NewEncoder(out).Encode(autopilot.Health(root, args[1], time.Now()))
+	}
+	id, owner := args[1], ""
+	if len(args) == 3 {
+		owner = args[2]
+	}
+	plan, err := autopilot.Inspect(root, id, time.Now())
+	if err != nil {
+		return err
+	}
+	var fingerprint string
+	if plan.State == "ready" {
+		if !autopilot.LockedBy(root, id, owner) {
+			plan.State = "locked"
+		} else if !caseAvailable(cases, id) || !dev.MatchesCase(plan.Project, id, filepath.Dir(cases)) {
+			plan.State = "blocked"
+		} else if git, e := dev.ReadLaunchState(plan.Project); e != nil {
+			plan.State = "git_changed"
+		} else {
+			fingerprint = git.Fingerprint()
+		}
+	}
+	return json.NewEncoder(out).Encode(struct {
+		autopilot.Plan
+		Git string `json:"git"`
+	}{plan, fingerprint})
+}
+
+func dryRunQueueCommand(root *os.Root, cases string, args []string, out io.Writer) error {
 	decision, recheck, err := selectCandidate(root, cases)
 	if err != nil {
 		return err
