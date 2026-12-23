@@ -76,3 +76,39 @@ func TestCompact(t *testing.T) {
 		t.Fatal(x, e)
 	}
 }
+
+func TestRestoreContext(t *testing.T) {
+	old := report{Scope: "same", Revision: 1, Evidence: map[string]audit{"gone": {Stage: "test"}}, Handoff: handoff{Steps: []step{{ID: "a"}, {ID: "b"}}}}
+	now := time.Now()
+	b := step{ID: "b", Actions: []string{"review"}}
+	current := report{Scope: "same", Revision: 2, AsOf: now, Evidence: map[string]audit{"b": {Stage: "review"}}, Handoff: handoff{Revision: 2, Steps: []step{b, {ID: "a"}}}}
+	d := changes{Scope: "same", AsOf: now, BaseRevision: 1, Revision: 2, Order: []string{"b", "a"}, Steps: []step{b}, Evidence: current.Evidence, Removed: []string{"gone"}}
+	check := func(d changes, want bool) {
+		t.Helper()
+		raw, e := json.Marshal(d)
+		if e != nil || reconstructs(old, current, raw) != want {
+			t.Fatal(d, e)
+		}
+	}
+	check(d, true)
+	for _, mutate := range []func(*changes){
+		func(d *changes) { d.Steps = nil },
+		func(d *changes) { d.Order = []string{"a", "b"} },
+		func(d *changes) { d.Order = []string{"b", "b"} },
+		func(d *changes) { d.Order = []string{"b", "unknown"} },
+		func(d *changes) { d.Removed = nil },
+		func(d *changes) { d.Evidence = nil },
+		func(d *changes) { d.Monitor = "blocked" },
+		func(d *changes) { d.AsOf = now.Add(time.Second) },
+		func(d *changes) { d.Next.Action = "accept" },
+		func(d *changes) { d.Open = 1 },
+		func(d *changes) { d.Deferred = map[string]string{"b": "hold"} },
+	} {
+		changed := d
+		mutate(&changed)
+		check(changed, false)
+	}
+	if len(old.Evidence) != 1 || old.Evidence["gone"].Stage != "test" {
+		t.Fatal("base mutated")
+	}
+}

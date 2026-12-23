@@ -1,12 +1,15 @@
 package main
 
 import (
+	"ai-org/native/extensions/autopilot"
 	"bytes"
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"reflect"
 	"slices"
+	"time"
 )
 
 // A delta is for compact local context only. Always re-read the case controls
@@ -17,7 +20,8 @@ type changes struct {
 	BaseRevision, Revision int
 	FullBytes              int
 	Monitor, State         string
-	Next                   any
+	Next                   autopilot.Selection
+	AsOf                   time.Time
 	Release                release
 	Deferred               map[string]string
 	Order                  []string
@@ -68,7 +72,7 @@ func compact(previous, current report) (any, error) {
 	if e != nil {
 		return nil, e
 	}
-	d := changes{Scope: current.Scope,
+	d := changes{Scope: current.Scope, AsOf: current.AsOf,
 		BaseSHA256: fmt.Sprintf("%x", sha256.Sum256(base)), BaseRevision: previous.Revision, Revision: current.Revision, FullBytes: len(full),
 		Monitor: current.Monitor, State: current.Handoff.State, Next: current.Next, Release: current.Release, Deferred: current.Handoff.Deferred,
 		Evidence: map[string]audit{}, Runs: current.Runs.Runs, Failed: current.Runs.Failed, Open: current.Runs.Open, Utilization: current.Runs.Utilization,
@@ -98,8 +102,69 @@ func compact(previous, current report) (any, error) {
 	if e != nil {
 		return nil, e
 	}
-	if len(encoded) >= len(full) {
+	if len(encoded) >= len(full) || !reconstructs(previous, current, encoded) {
 		return current, nil
 	}
 	return d, nil
+}
+
+// Check the wire representation against the current scheduling context.
+// Detailed accounting is deliberately excluded and requires a full report.
+func reconstructs(base, current report, encoded []byte) bool {
+	var d changes
+	if json.Unmarshal(encoded, &d) != nil || d.Scope != current.Scope || d.Scope != base.Scope ||
+		d.BaseRevision != base.Revision || d.Revision != current.Revision || !d.AsOf.Equal(current.AsOf) ||
+		d.Next != current.Next || d.Release != current.Release || d.Monitor != current.Monitor {
+		return false
+	}
+	if d.Runs != current.Runs.Runs || d.Open != current.Runs.Open || d.Failed != current.Runs.Failed || !reflect.DeepEqual(d.Utilization, current.Runs.Utilization) {
+		return false
+	}
+	restored, ok := restoreSteps(base.Handoff.Steps, d)
+	if !ok || !slices.EqualFunc(restored, current.Handoff.Steps, func(x, y step) bool { return reflect.DeepEqual(x, y) }) ||
+		d.State != current.Handoff.State || !maps.Equal(d.Deferred, current.Handoff.Deferred) ||
+		current.Handoff.Head != d.Release.Head || current.Handoff.Revision != d.Revision {
+		return false
+	}
+	evidence := maps.Clone(base.Evidence)
+	if evidence == nil {
+		return false
+	}
+	for _, id := range d.Removed {
+		if _, ok := evidence[id]; !ok {
+			return false
+		}
+		delete(evidence, id)
+	}
+	maps.Copy(evidence, d.Evidence)
+	return reflect.DeepEqual(evidence, current.Evidence)
+}
+
+func restoreSteps(prior []step, d changes) ([]step, bool) {
+	index := map[string]step{}
+	for _, s := range prior {
+		if s.ID == "" || index[s.ID].ID != "" {
+			return nil, false
+		}
+		index[s.ID] = s
+	}
+	changed := map[string]bool{}
+	for _, s := range d.Steps {
+		if s.ID == "" || changed[s.ID] {
+			return nil, false
+		}
+		changed[s.ID] = true
+		index[s.ID] = s
+	}
+	var out []step
+	for _, id := range d.Order {
+		s, ok := index[id]
+		if !ok {
+			return nil, false
+		}
+		out = append(out, s)
+		delete(index, id)
+		delete(changed, id)
+	}
+	return out, len(changed) == 0
 }
