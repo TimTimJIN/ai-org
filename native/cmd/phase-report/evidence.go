@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"io"
 	"os"
+	"reflect"
 	"regexp"
 	"strings"
 	"time"
@@ -112,9 +113,14 @@ func outdated(records map[string]evidence, kind string) bool {
 }
 
 func checkEvidence(root *os.Root, w autopilot.Work, commit string, at time.Time) audit {
+	a, _ := readEvidence(root, w, commit, at)
+	return a
+}
+
+func readEvidence(root *os.Root, w autopilot.Work, commit string, at time.Time) (audit, map[string]evidence) {
 	a := audit{}
 	if !regexp.MustCompile("^[0-9a-f]{40}$").MatchString(commit) || w.Commit == "" || !strings.HasPrefix(commit, w.Commit) {
-		return audit{"unverified_commit", []string{"commit"}}
+		return audit{"unverified_commit", []string{"commit"}}, nil
 	}
 	var latest time.Time
 	records := map[string]evidence{}
@@ -139,7 +145,7 @@ func checkEvidence(root *os.Root, w autopilot.Work, commit string, at time.Time)
 		}
 	}
 	a.Stage = w.Stage(at)
-	return a
+	return a, records
 }
 
 // A local tracking ref is only a consistency check, never proof of a live
@@ -161,7 +167,30 @@ func verifyDelivery(a audit, commit string, r release, contains func(string, str
 	return a
 }
 
-func auditBoard(dir string, b autopilot.Board, r release, at time.Time) map[string]audit {
+type evidenceSnapshot struct {
+	work    autopilot.Work
+	commit  string
+	records map[string]evidence
+}
+
+// Reopen the directory and recheck the actual accepted records, not just
+// their aggregate stage. No Git lookups or raw review data in the report.
+func stableEvidence(dir string, snapshots []evidenceSnapshot, at time.Time) bool {
+	root, e := os.OpenRoot(dir)
+	if e == nil {
+		defer root.Close()
+	}
+	for _, s := range snapshots {
+		_, latest := readEvidence(root, s.work, s.commit, at)
+		if !reflect.DeepEqual(s.records, latest) {
+			return false
+		}
+	}
+	return true
+}
+
+func auditBoard(dir string, b autopilot.Board, r release, at time.Time) (map[string]audit, []evidenceSnapshot) {
+	var snapshots []evidenceSnapshot
 	root, e := os.OpenRoot(dir)
 	if e == nil {
 		defer root.Close()
@@ -178,10 +207,12 @@ func auditBoard(dir string, b autopilot.Board, r release, at time.Time) map[stri
 			}
 		}
 		full := commits[w.Commit]
-		results[w.ID] = verifyDelivery(checkEvidence(root, w, full, at), full, r, func(sha, ref string) bool {
+		a, records := readEvidence(root, w, full, at)
+		snapshots = append(snapshots, evidenceSnapshot{w, full, records})
+		results[w.ID] = verifyDelivery(a, full, r, func(sha, ref string) bool {
 			_, err := git("merge-base", "--is-ancestor", sha, ref)
 			return err == nil
 		})
 	}
-	return results
+	return results, snapshots
 }

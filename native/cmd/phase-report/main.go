@@ -168,7 +168,9 @@ func run(args []string) error {
 		return e
 	}
 
-	r.Evidence = auditBoard(filepath.Join(dir, "phase1-evidence"), b, r.Release, r.AsOf)
+	proofDir := filepath.Join(dir, "phase1-evidence")
+	var proofs []evidenceSnapshot
+	r.Evidence, proofs = auditBoard(proofDir, b, r.Release, r.AsOf)
 	r.Handoff, e = plan(b, args[1], r.Release.Head, r.AsOf, r.Evidence)
 	if e != nil {
 		return e
@@ -179,6 +181,9 @@ func run(args []string) error {
 	}
 	if latest, err := inspectBuild(string(again), filepath.Join(dir, "phase1-evidence")); err != nil || latest != r.Release {
 		return fmt.Errorf("release refs changed during audit")
+	}
+	if !stableEvidence(proofDir, proofs, r.AsOf) {
+		return fmt.Errorf("evidence changed during audit")
 	}
 	if e = currentSnapshot(filepath.Join(dir, "phase1-board"), b); e != nil {
 		return e
