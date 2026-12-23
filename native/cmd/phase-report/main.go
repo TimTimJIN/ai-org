@@ -163,6 +163,7 @@ func run(args []string) error {
 	if head, err := git("rev-parse", "--verify", "HEAD^{commit}"); err != nil || head != r.Release.Head {
 		return fmt.Errorf("HEAD changed during audit")
 	}
+	r.Handoff.calibrate(r.Runs)
 	if len(r.Handoff.Steps) > 0 {
 		s := r.Handoff.Steps[0]
 		r.Next = autopilot.Selection{ID: s.ID, Action: s.Actions[0]}

@@ -31,12 +31,14 @@ func changedFiles() []string {
 }
 
 type sample struct {
+	outcomes                map[string]string
 	Milliseconds            int64
 	Passed, Cached, Skipped int
 	Failed                  []string
 	Valid                   bool
 }
 type comparison struct {
+	Inconsistent             []string
 	Changed, Selected        int
 	FullFallback             bool
 	SelectedFresh, FullFresh sample
@@ -45,7 +47,7 @@ type comparison struct {
 }
 
 func parseResults(raw []byte, ok bool) sample {
-	var r sample
+	r := sample{outcomes: map[string]string{}}
 	done := map[string]bool{}
 	cache := map[string]bool{}
 	for _, line := range bytes.Split(raw, []byte{'\n'}) {
@@ -69,6 +71,7 @@ func parseResults(raw []byte, ok bool) sample {
 			return sample{}
 		}
 		done[v.Package] = true
+		r.outcomes[v.Package] = v.Action
 		switch v.Action {
 		case "pass":
 			r.Passed++
@@ -92,30 +95,59 @@ func timed(targets []string) sample {
 	r.Milliseconds = elapsed
 	return r
 }
-func compare(files, targets []string, run func([]string) sample) comparison {
+func (s sample) covers(expected []string) bool {
+	if len(expected) == 0 || len(expected) != len(s.outcomes) {
+		return false
+	}
+	seen := map[string]bool{}
+	for _, name := range expected {
+		if seen[name] || s.outcomes[name] == "" {
+			return false
+		}
+		seen[name] = true
+	}
+	return true
+}
+func compare(files, targets, all []string, run func([]string) sample) comparison {
 	r := comparison{Changed: len(files), Selected: len(targets), FullFallback: slices.Contains(targets, "./...")}
 	if !r.FullFallback {
 		r.SelectedFresh = run(targets)
+		r.SelectedFresh.Valid = r.SelectedFresh.Valid && r.SelectedFresh.covers(targets)
 	}
 	r.FullFresh = run([]string{"./..."})
+	if len(all) > 0 {
+		r.FullFresh.Valid = r.FullFresh.Valid && r.FullFresh.covers(all)
+	}
 	if r.FullFallback {
 		r.SelectedFresh = r.FullFresh
 		r.Selected = r.FullFresh.Passed + r.FullFresh.Skipped + len(r.FullFresh.Failed)
 	}
+	for name, action := range r.SelectedFresh.outcomes {
+		if other, ok := r.FullFresh.outcomes[name]; !ok {
+			r.FullFresh.Valid = false
+		} else if action != other {
+			r.Inconsistent = append(r.Inconsistent, name)
+		}
+	}
+	slices.Sort(r.Inconsistent)
 	for _, name := range r.FullFresh.Failed {
-		if !slices.Contains(r.SelectedFresh.Failed, name) {
+		if !slices.Contains(targets, name) && !r.FullFallback {
 			r.Missed = append(r.Missed, name)
 		}
 	}
 	a, b := r.SelectedFresh, r.FullFresh
-	if !r.FullFallback && a.Valid && b.Valid && a.Passed+a.Skipped == len(targets) && len(a.Failed)+len(b.Failed)+a.Cached+b.Cached == 0 && b.Milliseconds > 0 {
+	if !r.FullFallback && len(r.Inconsistent) == 0 && a.Valid && b.Valid && a.Passed+a.Skipped == len(targets) && len(a.Failed)+len(b.Failed)+a.Cached+b.Cached == 0 && b.Milliseconds > 0 {
 		v := 100 * (1 - float64(a.Milliseconds)/float64(b.Milliseconds))
 		r.SavedPercent = &v
 	}
 	return r
 }
-func printComparison(files, targets []string) {
-	r := compare(files, targets, timed)
+func printComparison(files, targets []string, pkgs []pkg) {
+	var all []string
+	for _, p := range pkgs {
+		all = append(all, p.ImportPath)
+	}
+	r := compare(files, targets, all, timed)
 	if err := json.NewEncoder(os.Stdout).Encode(r); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)

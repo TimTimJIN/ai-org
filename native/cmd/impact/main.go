@@ -103,7 +103,7 @@ func main() {
 	}
 	targets := selectTests(pkgs, files)
 	if measure {
-		printComparison(files, targets)
+		printComparison(files, targets, pkgs)
 		return
 	}
 	fmt.Println("packages", strings.Join(targets, " "))

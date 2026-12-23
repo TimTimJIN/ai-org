@@ -22,25 +22,34 @@ func TestCompare(t *testing.T) {
 	run := func(targets []string) sample {
 		calls++
 		if targets[0] == "./..." {
-			return sample{Milliseconds: 100, Valid: true, Passed: 2}
+			return sample{Milliseconds: 100, Valid: true, Passed: 2, outcomes: map[string]string{"x": "pass", "y": "pass"}}
 		}
-		return sample{Milliseconds: 60, Valid: true, Passed: 1}
+		return sample{Milliseconds: 60, Valid: true, Passed: 1, outcomes: map[string]string{"x": "pass"}}
 	}
-	r := compare([]string{"x.go"}, []string{"x"}, run)
+	all := []string{"x", "y"}
+	r := compare([]string{"x.go"}, []string{"x"}, all, run)
 	if calls != 2 || r.SavedPercent == nil || *r.SavedPercent != 40 {
 		t.Fatal(r)
 	}
-	r = compare(nil, []string{"./..."}, run)
+	r = compare(nil, []string{"./..."}, all, run)
 	if calls != 3 || r.SavedPercent != nil || r.Selected != 2 {
 		t.Fatal(r)
 	}
-	r = compare(nil, []string{"x"}, func(a []string) sample {
+	r = compare(nil, []string{"x"}, all, func(a []string) sample {
 		if a[0] == "x" {
-			return sample{Valid: true, Passed: 1}
+			return sample{Valid: true, Passed: 1, outcomes: map[string]string{"x": "pass"}}
 		}
-		return sample{Valid: true, Failed: []string{"y"}}
+		return sample{Valid: true, Failed: []string{"x", "y"}, outcomes: map[string]string{"x": "fail", "y": "fail"}}
 	})
-	if !slices.Equal(r.Missed, []string{"y"}) || r.SavedPercent != nil {
+	if !slices.Equal(r.Missed, []string{"y"}) || !slices.Equal(r.Inconsistent, []string{"x"}) || r.SavedPercent != nil {
+		t.Fatal(r)
+	}
+	r = compare(nil, []string{"z"}, all, run)
+	if r.SelectedFresh.Valid || r.SavedPercent != nil {
+		t.Fatal(r)
+	}
+	r = compare(nil, []string{"x"}, []string{"x", "z"}, run)
+	if r.FullFresh.Valid || r.SavedPercent != nil {
 		t.Fatal(r)
 	}
 }

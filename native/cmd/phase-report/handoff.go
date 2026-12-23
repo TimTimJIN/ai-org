@@ -19,9 +19,23 @@ type handoff struct {
 	State    string
 }
 type step struct {
+	AdjustedMinutes *float64 `json:",omitempty"`
+	CalibrationRuns int      `json:",omitempty"`
 	ID              string
 	Actions         []string
 	EstimateMinutes *int
+}
+
+func (h *handoff) calibrate(m autopilot.Metrics) {
+	for i := range h.Steps {
+		s := &h.Steps[i]
+		u := m.ByItem[s.ID]
+		s.AdjustedMinutes = u.AdjustedMinutes(s.EstimateMinutes)
+		s.CalibrationRuns = 0
+		if s.AdjustedMinutes != nil {
+			s.CalibrationRuns = u.Calibration.Runs
+		}
+	}
 }
 
 // Reject a superseded snapshot, including a partially damaged newer revision.

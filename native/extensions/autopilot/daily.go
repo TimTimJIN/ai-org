@@ -34,10 +34,7 @@ func (u *DailyUsage) record(e event, work float64, estimate int, defects map[str
 		if u.Plan == nil {
 			u.Plan = &Comparison{}
 		}
-		u.Plan.Runs++
-		u.Plan.PlannedSeconds += float64(estimate) * 60
-		u.Plan.ActualSeconds += work
-		u.Plan.VarianceSeconds = u.Plan.ActualSeconds - u.Plan.PlannedSeconds
+		u.Plan.add(estimate, work)
 	}
 	if e.Rework != nil || e.Defect != "" {
 		if u.Quality == nil {

@@ -13,6 +13,8 @@ var modelName = regexp.MustCompile("^[A-Za-z0-9][A-Za-z0-9._-]{0,95}$")
 
 // Metrics uses elapsed time, never the per-run rounded billing minutes.
 type Metrics struct {
+	ByItem                                                  map[string]*ItemUsage
+	UnattributedSeconds                                     float64
 	ByDay                                                   map[string]map[string]*DailyUsage
 	Runs, Partial, Failed, Completed, Open                  int
 	WorkSeconds, IdleSeconds, ElapsedSeconds, MaxGapSeconds float64
@@ -35,6 +37,7 @@ type DailyUsage struct {
 }
 
 type event struct {
+	Item                       string
 	Estimate                   *int     `json:"estimate_minutes"`
 	Rework                     *float64 `json:"rework_seconds"`
 	Defect                     string   `json:"defect_id"`
@@ -74,6 +77,7 @@ func MeasureFrom(r io.Reader, from string) (Metrics, error) {
 	m.ByDay = make(map[string]map[string]*DailyUsage)
 	var start, first, end time.Time
 	var estimate int
+	var item string
 	defects := map[string]bool{}
 	var active, id string
 	seen := map[string]bool{}
@@ -96,6 +100,7 @@ func MeasureFrom(r io.Reader, from string) (Metrics, error) {
 		}
 		switch e.Event {
 		case "start":
+			item = e.Item
 			if e.Rework != nil || e.Defect != "" || (e.Estimate != nil && *e.Estimate < 0) {
 				return Metrics{}, bad
 			}
@@ -157,6 +162,9 @@ func MeasureFrom(r io.Reader, from string) (Metrics, error) {
 				return Metrics{}, bad
 			}
 			m.SuspendedSeconds += e.Suspended
+			if !m.recordItem(item, e, estimate, work) {
+				return Metrics{}, bad
+			}
 			if !accumulate(&u.CostMicros, e.Cost) || !accumulate(&u.Tokens, e.Tokens) {
 				return Metrics{}, bad
 			}
