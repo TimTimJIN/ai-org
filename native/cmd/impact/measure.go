@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"os"
 	"os/exec"
 	"slices"
@@ -32,6 +33,7 @@ func changedFiles() []string {
 
 type sample struct {
 	outcomes                map[string]string
+	tests                   map[string]map[string]string
 	Milliseconds            int64
 	Passed, Cached, Skipped int
 	Failed                  []string
@@ -47,8 +49,34 @@ type comparison struct {
 	SavedPercent             *float64
 }
 
+// Keep individual results in memory only. Package-level success can hide
+// skipped or missing tests in one of the two runs.
+func (s *sample) observe(pkg, test, action string) bool {
+	if pkg == "" {
+		return false
+	}
+	group := s.tests[pkg]
+	switch action {
+	case "run":
+		if group == nil {
+			group = map[string]string{}
+			s.tests[pkg] = group
+		}
+		if group[test] != "" {
+			return false
+		}
+		group[test] = action
+	case "pass", "skip", "fail":
+		if group[test] != "run" {
+			return false
+		}
+		group[test] = action
+	}
+	return true
+}
+
 func parseResults(raw []byte, ok bool) sample {
-	r := sample{outcomes: map[string]string{}}
+	r := sample{outcomes: map[string]string{}, tests: map[string]map[string]string{}}
 	done := map[string]bool{}
 	cache := map[string]bool{}
 	for _, line := range bytes.Split(raw, []byte{'\n'}) {
@@ -60,6 +88,9 @@ func parseResults(raw []byte, ok bool) sample {
 			return sample{}
 		}
 		if v.Test != "" {
+			if done[v.Package] || !r.observe(v.Package, v.Test, v.Action) {
+				return sample{}
+			}
 			continue
 		}
 		if v.Action == "output" && strings.HasSuffix(strings.TrimSpace(v.Output), "(cached)") && strings.HasPrefix(v.Output, "ok  ") {
@@ -83,6 +114,16 @@ func parseResults(raw []byte, ok bool) sample {
 			r.Skipped++
 		case "fail":
 			r.Failed = append(r.Failed, v.Package)
+		}
+	}
+	for name, group := range r.tests {
+		for _, action := range group {
+			if action == "run" || action == "fail" && r.outcomes[name] != "fail" {
+				return sample{}
+			}
+		}
+		if !done[name] {
+			return sample{}
 		}
 	}
 	r.Valid = len(done) > 0 && ok == (len(r.Failed) == 0)
@@ -134,7 +175,7 @@ func orderedComparison(files, targets, all []string, run func([]string) sample, 
 	for name, action := range r.SelectedFresh.outcomes {
 		if other, ok := r.FullFresh.outcomes[name]; !ok {
 			r.FullFresh.Valid = false
-		} else if action != other {
+		} else if action != other || !maps.Equal(r.SelectedFresh.tests[name], r.FullFresh.tests[name]) {
 			r.Inconsistent = append(r.Inconsistent, name)
 		}
 	}
@@ -145,7 +186,7 @@ func orderedComparison(files, targets, all []string, run func([]string) sample, 
 		}
 	}
 	a, b := r.SelectedFresh, r.FullFresh
-	if !r.FullFallback && len(r.Inconsistent) == 0 && a.Valid && b.Valid && a.Passed+a.Skipped == len(targets) && len(a.Failed)+len(b.Failed)+a.Cached+b.Cached == 0 && b.Milliseconds > 0 {
+	if !r.FullFallback && len(r.Inconsistent) == 0 && a.Valid && b.Valid && a.Passed+a.Skipped == len(targets) && len(a.Failed)+len(b.Failed)+a.Cached+b.Cached == 0 && a.Milliseconds > 0 && b.Milliseconds > 0 {
 		v := 100 * (1 - float64(a.Milliseconds)/float64(b.Milliseconds))
 		r.SavedPercent = &v
 	}

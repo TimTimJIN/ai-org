@@ -2,11 +2,13 @@ package main
 
 import (
 	"slices"
+	"strings"
 	"testing"
 )
 
 func TestResults(t *testing.T) {
 	r := parseResults([]byte(`{"Action":"output","Package":"x","Output":"ok  x (cached)"}
+{"Action":"run","Test":"x","Package":"x"}
 {"Action":"pass","Test":"x","Package":"x"}
 {"Action":"pass","Package":"x"}
 {"Action":"skip","Package":"y"}`), true)
@@ -70,6 +72,38 @@ func TestReverseOrder(t *testing.T) {
 		r := orderedComparison(nil, []string{tc.target}, []string{"x"}, run, true)
 		if !r.FullFirst || !slices.Equal(calls, tc.want) || (r.SavedPercent == nil) != r.FullFallback {
 			t.Fatal(r, calls)
+		}
+	}
+}
+
+func TestHiddenSkip(t *testing.T) {
+	test := `{"Action":"run","Test":"subcase","Package":"x"}
+{"Action":"pass","Test":"subcase","Package":"x"}
+`
+	skip := `{"Action":"run","Test":"subcase","Package":"x"}
+{"Action":"skip","Test":"subcase","Package":"x"}
+`
+	pkg := `{"Action":"pass","Package":"x"}
+`
+	for _, v := range []string{test, test + test + pkg, pkg + test,
+		strings.SplitAfterN(test, "\n", 2)[0] + pkg, strings.SplitAfterN(test, "\n", 2)[1] + pkg,
+		strings.Replace(test, "pass", "fail", 1) + pkg} {
+		if parseResults([]byte(v), true).Valid {
+			t.Fatal("incomplete or duplicate result")
+		}
+	}
+	for _, other := range []string{test, skip, ""} {
+		r := compare(nil, []string{"x"}, []string{"x"}, func(args []string) sample {
+			raw := test
+			if args[0] == "./..." {
+				raw = other
+			}
+			s := parseResults([]byte(raw+pkg), true)
+			s.Milliseconds = 10
+			return s
+		})
+		if (r.SavedPercent != nil) != (other == test) || (len(r.Inconsistent) > 0) != (other != test) {
+			t.Fatal(r)
 		}
 	}
 }
