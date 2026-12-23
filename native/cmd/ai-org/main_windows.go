@@ -2,9 +2,11 @@
 package main
 
 import (
+	"ai-org/native/extensions/desktop"
 	"ai-org/native/extensions/dev"
 	"ai-org/native/extensions/relay"
 	"ai-org/native/internal/casestore"
+	"ai-org/native/internal/catalog"
 	"ai-org/native/internal/editing"
 	"bufio"
 	"encoding/json"
@@ -81,6 +83,15 @@ func run(args []string, out io.Writer) error {
 	}
 	cmd := args[0]
 	switch cmd {
+	case "desktop":
+		if len(args) != 1 {
+			return errors.New("desktop に追加の引数は不要です。")
+		}
+		root, err := dataRoot()
+		if err != nil {
+			return err
+		}
+		return desktop.Run(catalog.Catalog{Cases: root})
 	case "autopilot":
 		return autopilotCommand(args[1:], out)
 	case "relay":
