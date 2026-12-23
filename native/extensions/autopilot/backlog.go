@@ -6,10 +6,12 @@ import (
 	"os"
 	"regexp"
 	"slices"
+	"strings"
 	"time"
 )
 
 type Work struct {
+	Observation                                         string `json:",omitempty"`
 	ID                                                  string
 	Priority, EstimateMinutes                           int
 	Requires                                            []string
@@ -20,10 +22,18 @@ type Work struct {
 	Failure, Correction                                 string
 }
 type Board struct {
-	Revision int
-	Owner    string
-	Pending  string
-	Items    []Work
+	Reconciled *Resolution `json:",omitempty"`
+	Revision   int
+	Owner      string
+	Pending    string
+	Items      []Work
+}
+
+// Resolution records which pending checkpoint was inspected. It is never
+// permission to clear a hold or release a change.
+type Resolution struct {
+	Revision     int
+	ID, Evidence string
 }
 type Selection struct {
 	ID, Action      string
@@ -43,8 +53,11 @@ func (w Work) Stage(at time.Time) string {
 		}
 		return "inspect_test"
 	}
-	if w.Failure != "" && (w.Correction == "" || at.Before(w.RetryAfter)) {
+	if w.Failure != "" && (strings.TrimSpace(w.Correction) == "" || at.Before(w.RetryAfter)) {
 		return "retry_wait"
+	}
+	if w.Observation != "" {
+		return "measuring"
 	}
 	if w.Commit == "" {
 		return "implement"
@@ -73,6 +86,9 @@ func (b Board) Select(owner string, at time.Time) (Selection, error) {
 	}
 	items := map[string]Work{}
 	for _, w := range b.Items {
+		if w.Observation != "" && (!stepID.MatchString(w.Observation) || w.Accepted) {
+			return Selection{}, invalid
+		}
 		if !stepID.MatchString(w.ID) || items[w.ID].ID != "" || w.Priority < 0 || w.EstimateMinutes < 0 || w.Commit != "" && !revisionID.MatchString(w.Commit) || w.Accepted && !w.Released || w.Released && (!w.Criteria || !w.Tests || !w.Claude || !w.Gemini || w.Commit == "") {
 			return Selection{}, invalid
 		}
@@ -157,15 +173,39 @@ func SaveBoard(dir, owner string, b Board) error {
 	if _, e := b.Select(owner, time.Now()); e != nil {
 		return e
 	}
+	if b.Revision == 1 && b.Reconciled != nil {
+		return ErrBlocked
+	}
 	if b.Revision > 1 {
 		prior, e := LoadBoard(dir, b.Revision-1)
 		if e != nil || prior.Owner != owner {
+			return ErrBlocked
+		}
+		if prior.Pending != "" && prior.Pending != b.Pending {
+			r := b.Reconciled
+			if r == nil || r.Revision != prior.Revision || r.ID != prior.Pending || !stepID.MatchString(r.Evidence) || b.Pending != "" {
+				return ErrBlocked
+			}
+		} else if b.Reconciled != nil {
 			return ErrBlocked
 		}
 		for _, old := range prior.Items {
 			i := slices.IndexFunc(b.Items, func(w Work) bool { return w.ID == old.ID })
 			if i < 0 || old.Block != "" && b.Items[i].Block != old.Block {
 				return ErrBlocked
+			}
+			if old.Failure != "" && old.Stage(time.Now()) == "retry_wait" {
+				next := b.Items[i]
+				if next.Failure != old.Failure || next.RetryAfter.Before(old.RetryAfter) {
+					return ErrBlocked
+				}
+			}
+			if old.Commit != "" && b.Items[i].Commit != old.Commit {
+				// A new commit must be registered before release or acceptance.
+				w := b.Items[i]
+				if w.Accepted || w.Released {
+					return ErrBlocked
+				}
 			}
 		}
 	}

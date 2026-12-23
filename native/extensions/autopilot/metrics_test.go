@@ -12,6 +12,19 @@ func TestMeasure(t *testing.T) {
 `
 	c := strings.NewReplacer("00:00:00", "00:01:30", "\"a\"", "\"b\"").Replace(a)
 	d := strings.NewReplacer("00:01:00", "00:02:00", "\"a\"", "\"b\"", "partial", "failed").Replace(b)
+	window, err := MeasureFrom(strings.NewReader(a+b+c+d), "b")
+	if err != nil || window.Runs != 1 || window.WorkSeconds != 30 || window.IdleSeconds != 0 || window.ElapsedSeconds != 30 || window.Failed != 1 || window.Partial != 0 || *window.CostMicros != 5 || window.ByDay["2026-01-01"]["unknown"].Runs != 1 {
+		t.Fatal(window, err)
+	}
+	open, err := MeasureFrom(strings.NewReader(a+b+c), "b")
+	if err != nil || open.Open != 1 || open.Runs != 0 || open.Utilization != nil {
+		t.Fatal(open, err)
+	}
+	for _, input := range []string{a + b, b + c + d, a + b + c + d + a} {
+		if _, e := MeasureFrom(strings.NewReader(input), "b"); e == nil {
+			t.Fatal("invalid anchor or history accepted")
+		}
+	}
 	m, err := Measure(strings.NewReader(a + b + c + d))
 	u := m.ByDay["2026-01-01"]["unknown"]
 	if u == nil || u.Runs != 2 || u.Failed != 1 || u.WorkSeconds != 90 || u.Tokens != nil || *u.CostMicros != 10 {

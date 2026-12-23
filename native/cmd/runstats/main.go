@@ -4,12 +4,18 @@ package main
 import (
 	"ai-org/native/extensions/autopilot"
 	"encoding/json"
+	"flag"
 	"fmt"
 	"os"
 )
 
 func main() {
-	m, err := autopilot.Measure(os.Stdin)
+	from := flag.String("from-run", "", "first run after resuming")
+	flag.Parse()
+	if flag.NArg() != 0 {
+		os.Exit(2)
+	}
+	m, err := autopilot.MeasureFrom(os.Stdin, *from)
 	if err == nil {
 		err = json.NewEncoder(os.Stdout).Encode(m)
 	}

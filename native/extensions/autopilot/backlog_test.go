@@ -6,6 +6,59 @@ import (
 	"time"
 )
 
+func TestReconcile(t *testing.T) {
+	d := t.TempDir()
+	b := Board{Revision: 1, Owner: "one", Items: []Work{{ID: "monitor", Observation: "12h"}, {ID: "next", Priority: 1}}}
+	s, e := b.Select("one", time.Now())
+	if e != nil || s.ID != "next" {
+		t.Fatal(s, e)
+	}
+	b.Pending = "next"
+	if e = SaveBoard(d, "one", b); e != nil {
+		t.Fatal(e)
+	}
+	b.Revision++
+	b.Pending = ""
+	if SaveBoard(d, "one", b) == nil {
+		t.Fatal("silent replay")
+	}
+	b.Reconciled = &Resolution{Revision: 2, ID: "next", Evidence: "run-1"}
+	if SaveBoard(d, "one", b) == nil {
+		t.Fatal("wrong revision")
+	}
+	b.Reconciled.Revision = 1
+	b.Items[1].Failure = "failed"
+	b.Items[1].RetryAfter = time.Now().Add(time.Hour)
+	if e = SaveBoard(d, "one", b); e != nil {
+		t.Fatal(e)
+	}
+	b.Revision++
+	b.Reconciled = nil
+	b.Items[1].Correction = "fixed"
+	b.Items[1].RetryAfter = time.Time{}
+	if SaveBoard(d, "one", b) == nil {
+		t.Fatal("shortened delay")
+	}
+}
+
+func TestReleaseEvidence(t *testing.T) {
+	d := t.TempDir()
+	b := Board{Revision: 1, Owner: "a", Items: []Work{{ID: "step", Commit: "abc1234", Criteria: true, Tests: true, Claude: true, Gemini: true, Released: true, Accepted: true}}}
+	if e := SaveBoard(d, "a", b); e != nil {
+		t.Fatal(e)
+	}
+	b.Revision++
+	b.Items[0].Commit = "abc1235"
+	if SaveBoard(d, "a", b) == nil {
+		t.Fatal("carried acceptance across commits")
+	}
+	b.Items[0].Released = false
+	b.Items[0].Accepted = false
+	if e := SaveBoard(d, "a", b); e != nil {
+		t.Fatal(e)
+	}
+}
+
 func TestBoard(t *testing.T) {
 	d := t.TempDir()
 	now := time.Now()

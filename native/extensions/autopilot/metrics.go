@@ -54,11 +54,18 @@ func accumulate(total **int64, value *int64) bool {
 // Measure accepts a serial single-case ledger. A trailing active run is
 // reported separately. The elapsed window ends at the last completed run.
 func Measure(r io.Reader) (Metrics, error) {
+	return MeasureFrom(r, "")
+}
+
+// MeasureFrom starts at a specific start event, validating earlier history
+// without charging a manual pause to the new observation window.
+func MeasureFrom(r io.Reader, from string) (Metrics, error) {
 	var m Metrics
 	m.ByDay = make(map[string]map[string]*DailyUsage)
 	var start, first, end time.Time
 	var active, id string
 	seen := map[string]bool{}
+	found := from == ""
 	m.CostMicros = new(int64)
 	m.Tokens = new(int64)
 	scan := bufio.NewScanner(r)
@@ -81,6 +88,12 @@ func Measure(r io.Reader) (Metrics, error) {
 				return Metrics{}, bad
 			}
 			seen[e.Run] = true
+			if e.Run == from {
+				found = true
+				m = Metrics{ByDay: make(map[string]map[string]*DailyUsage), CostMicros: new(int64), Tokens: new(int64)}
+				first = e.At
+				end = time.Time{}
+			}
 			active = e.Run
 			start = e.At
 			m.Open = 1
@@ -146,6 +159,9 @@ func Measure(r io.Reader) (Metrics, error) {
 	}
 	if err := scan.Err(); err != nil {
 		return Metrics{}, err
+	}
+	if !found {
+		return Metrics{}, fmt.Errorf("start event not found")
 	}
 	if m.Runs == 0 {
 		m.CostMicros = nil

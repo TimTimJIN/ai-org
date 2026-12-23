@@ -107,8 +107,8 @@ func watch(path string, at time.Time) string {
 	return string(b)
 }
 func run(args []string) error {
-	if len(args) != 4 {
-		return fmt.Errorf("usage: phase-report PARENT_OUTPUTS OWNER REVISION WATCH_FILE")
+	if len(args) != 4 && len(args) != 5 {
+		return fmt.Errorf("usage: phase-report PARENT_OUTPUTS OWNER REVISION WATCH_FILE [FROM_RUN]")
 	}
 	rev, e := strconv.Atoi(args[2])
 	if e != nil {
@@ -132,7 +132,14 @@ func run(args []string) error {
 		return e
 	}
 	defer f.Close()
-	if r.Runs, e = autopilot.Measure(f); e != nil {
+	from := ""
+	if len(args) == 5 {
+		from = args[4]
+		if from == "" {
+			return fmt.Errorf("missing run")
+		}
+	}
+	if r.Runs, e = autopilot.MeasureFrom(f, from); e != nil {
 		return e
 	}
 	raw, e := os.ReadFile(filepath.Join(dir, "..", "..", "..", "ai-org-home.txt"))
