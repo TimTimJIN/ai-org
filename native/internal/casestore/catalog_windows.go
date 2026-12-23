@@ -99,12 +99,19 @@ func PublishCase(cases, id string, task, roles, guide, status, claude []byte) er
 	if e := checkTask(task, id); e != nil {
 		return e
 	}
-	root, h, e := pinRoot(cases)
+	files := map[string][]byte{"TASK.json": task, "ROLES.json": roles, "AGENTS.md": guide, "STATUS.md": status, "CLAUDE.md": claude}
+	return publishDirectory(cases, id, ".draft-", []string{"outputs", "feedback"}, files, MaxBytes)
+}
+
+// The caller validates every leaf name. Flush all files before a single
+// no-replace rename, with both the parent and staging directory pinned.
+func publishDirectory(parent, id, prefix string, folders []string, files map[string][]byte, limit int) error {
+	root, h, e := pinRoot(parent)
 	if e != nil {
 		return e
 	}
 	defer syscall.CloseHandle(h)
-	stage, e := os.MkdirTemp(root, ".draft-")
+	stage, e := os.MkdirTemp(root, prefix)
 	if e != nil {
 		return e
 	}
@@ -113,7 +120,7 @@ func PublishCase(cases, id string, task, roles, guide, status, claude []byte) er
 		return e
 	}
 	defer syscall.CloseHandle(dir)
-	// Only remove our own fixed staging entries on a failed publish.
+	// Only remove our own staging entries on a failed publish.
 	var created []string
 	published := false
 	defer func() {
@@ -124,14 +131,14 @@ func PublishCase(cases, id string, task, roles, guide, status, claude []byte) er
 			setDisposition(dir)
 		}
 	}()
-	for _, name := range []string{"outputs", "feedback"} {
+	for _, name := range folders {
 		if e = os.Mkdir(filepath.Join(stage, name), 0700); e != nil {
 			return e
 		}
 		created = append(created, name)
 	}
-	for name, b := range map[string][]byte{"TASK.json": task, "ROLES.json": roles, "AGENTS.md": guide, "STATUS.md": status, "CLAUDE.md": claude} {
-		if len(b) > MaxBytes {
+	for name, b := range files {
+		if limit > 0 && len(b) > limit {
 			return ErrTooLarge
 		}
 		f, e := os.OpenFile(filepath.Join(stage, name), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)

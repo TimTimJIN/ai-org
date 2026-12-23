@@ -29,6 +29,9 @@ func TestKnowledgeCross(t *testing.T){
  if Index(records)!=samples.Index{t.Fatal("index")}
  text,e:=Handoff(records,"sample",samples.Stamp,true)
  if e!=nil||text!=samples.Text{t.Fatal("handoff",e)}
+ for _,name:=range []string{"go-vault","regenerated"}{
+  if count,e:=Export(root,filepath.Join(root,name));e!=nil||count!=len(records){t.Fatal("export",e)}
+ }
  saved,e:=Add(root,[]byte(`{"id":"go","case":"sample","kind":"proposal","title":"提案😀","body":"文書","author":"test","source":"local","refs":["a-5"],"effort":"小","expected_effect":"改善","acceptance":"再読","status":"approved","trust":"verified"}`))
  if e!=nil||saved.text("status")!="proposed"||saved.text("trust")!="unverified"{t.Fatal("add",e)}
  again,e:=Records(root)
@@ -74,6 +77,13 @@ def main(hub):
         overlay.write_text(json.dumps({"Replace": {str(target): str(test)}}), encoding="utf8")
         subprocess.run(["go", "test", "-count=1", "-overlay", str(overlay),
                         "-run", "^TestKnowledgeCross$", "./internal/knowledge"], cwd=native, check=True)
+        def files(name):
+            return {p.name: p.read_bytes() for p in (root / name).iterdir()}
+
+        expected = files("vault")
+        if len(expected) != 7 or expected != files("go-vault") or expected != files("regenerated"):
+            raise ValueError("vault mismatch")
+        print("matched 7 exported files twice", sum(map(len, expected.values())), "bytes")
         reread = legacy.records(root)
         saved = next(r for r in reread if r["id"] == "go")
         assert len(reread) == 7 and saved["sensitivity"] == "private"
