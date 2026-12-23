@@ -20,7 +20,7 @@ func (w ResearchWorker) RunReportFixture(ctx context.Context, report FixtureRepo
 	if report == nil {
 		return WorkerStep{}, ErrStorage
 	}
-	return w.runFixture(ctx, nil, report)
+	return singleStep(w.runFixture(ctx, nil, report))
 }
 
 // Reserve SQLite before taking the case gate (same ordering as Pause). Keep

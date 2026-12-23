@@ -22,7 +22,7 @@ type execution struct {
 }
 
 func (w ResearchWorker) RunFixture(ctx context.Context, adapter FixtureAdapter) (WorkerStep, error) {
-	return w.runFixture(ctx, adapter, nil)
+	return singleStep(w.runFixture(ctx, adapter, nil))
 }
 func (w ResearchWorker) runFixture(ctx context.Context, adapter FixtureAdapter, report FixtureReport) (WorkerStep, error) {
 	s := w.Queue.Service.DB

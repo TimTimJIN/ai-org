@@ -36,7 +36,7 @@ func (w ResearchWorker) ClaimNext(ctx context.Context) (WorkerStep, error) {
 	var result WorkerStep
 	e := s.whileStopped(func() error {
 		var err error
-		result, err = w.claimLocked(ctx, new(workerJob))
+		result, err = singleStep(w.claimLocked(ctx, new(workerJob)))
 		return err
 	})
 	if e != nil {
@@ -48,6 +48,9 @@ func (w ResearchWorker) claimLocked(ctx context.Context, out *workerJob) (Worker
 	var result WorkerStep
 	e := w.Queue.Service.DB.changeJournal(ctx, func(db connection, root *os.Root) error {
 		b, e := db.one(nextResearch)
+		if e == ErrUnavailable {
+			return errIdle
+		}
 		if e != nil {
 			return e
 		}

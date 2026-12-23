@@ -118,6 +118,12 @@ Go 1.25 以上の Windows で native から go build -o <一時フォルダー>\
 - `go run ./cmd/measure` は一時領域のキュー判定1,000回に意図的な再試行50回・失敗10回を含める。判定への時刻入力は固定し、実際の経過時間の95・99百分位をナノ秒で出す。割当累計差と終了時ヒープはバイト単位。実運用の障害率や性能合否には使わない。エラーとパスは集計結果に含めない。
 - `go run ./cmd/complexity cmd/complexity/baseline.json` は Go のソースを構文解析し、パッケージ単位でファイル数・関数数・分岐数・関数内最大値・import 記述数の増加を検知すると終了コード1で要確認とする。テスト・vendor・testdata を除く。関数内最大値は1に if、for、range、非default節、論理積・論理和を加えた値。関数リテラルも別に数える。新規パッケージも要確認。引数なしで現在値を出力し、基準変更は差分を確認してから行う。
 
+## MCPの非同期処理（P1-56）
+
+`ResearchWorker.ServeFixtures` は一時領域の合成データ専用。呼び出し側で goroutine を起動し、終了時は context を取り消して戻りを待つ。調査を1件ずつ処理し、空のときだけ通知または指定した正の間隔まで待つ。通知チャネルを閉じてもタイマーで再確認する。基盤エラーは呼び出し側へ返す。PC操作は対象外。
+
+Windows で `go test -count=10 -run TestServeFixtures ./extensions/mcp` を実行し、同一キーの再要求、追加投入、起動前のキャンセルと再開を確認する。
+
 ## MCPのオフライン互換試験（P1-55）
 
 Windows版の `extensions/mcp` はOSのwinsqlite3.dllを使う。信頼できる一時フォルダーの state.sqlite3 だけを対象とし、get_job と get_registration は読み取り専用で開く。クライアント入力から Principal を作らない。検証済みの主体を受け取るための型であり、呼び出し元が認証を行う。監査付き照会と監査保守は合成DBに書き込む。運用サーバーには未接続。
