@@ -131,6 +131,8 @@ Windowsで native 直下から `go run ./cmd/mcp-offline tool-contracts` を実�
 
 `ResearchQueue.OfflineSession` は検証済みの呼び出し元ごとに生成し、`Handle` に JSON-RPC を1通ずつ渡す。対象は MCP 2025-06-18 の initialize、notifications/initialized、ping、tools/list、tools/call。通知は応答なし。1通128 KiB、ツール引数64 KiBまで。バッチ・ページング・通信層は扱わない。一時DBでの確認は `go test -run 'TestRPC|TestContract' ./extensions/mcp`。
 
+隔離した双方向ストリームの試験には `go test -run TestOffline ./extensions/mcp` を使う。`ResearchQueue.ServeOffline` は接続ごとに初期化を要求し、LF または CRLF で終わる JSON を順番に処理する。改行を除く128 KiB超の行や改行前の切断はエラーで終了する。渡すストリームは Close で読み書きを中断できるものに限る。接続単位の context 取消は通信を閉じるが、確定済みの登録は残る。応答が届かなかった場合は再初期化後に同一の request_key と同一内容で再送する。JSON-RPC の id は応答の対応付けに使う。
+
 Pythonを使わずに一連の動作を確認するには、Windowsで native 直下から `go run ./cmd/mcp-offline self-test` を実行する。ビルド済みなら `mcp-offline.exe self-test` だけでよい。OSの一時フォルダーに新しい合成DBを作り、下書き受付・確定・調査受付・模擬報告の登録・履歴9件の退避と検証を行う。外部モデルや本番サービスには接続しない。
 
 空の合成DBを作る場合は `new-fixture` を使う。どちらも既存の保存先を引数に取らない。出力された `fixture` のパスは `mcp-offline.exe --fixture DIR status` などで再利用できる。手動実行した合成フォルダーは試験後も残る。旧版との比較にはリポジトリ直下で `python -B tools/experiments/mcp_init_fixture.py . <信頼済み旧版のルート>` を使う。

@@ -6,14 +6,13 @@ import (
 	"context"
 	"encoding/json"
 	"strconv"
-	"sync"
 	"unicode/utf8"
 )
 
 // OfflineSession handles one JSON-RPC message at a time, without a transport.
 // Construct a separate session per verified caller.
 type OfflineSession struct {
-	mu     sync.Mutex
+	gate   chan struct{}
 	queue  ResearchQueue
 	caller Principal
 	phase  int
@@ -21,7 +20,7 @@ type OfflineSession struct {
 
 func (q ResearchQueue) OfflineSession(p Principal) *OfflineSession {
 	p.Scopes = append([]string(nil), p.Scopes...)
-	return &OfflineSession{queue: q, caller: p}
+	return &OfflineSession{gate: make(chan struct{}, 1), queue: q, caller: p}
 }
 
 type fields map[string]json.RawMessage
@@ -89,9 +88,7 @@ func rpcReply(id json.RawMessage, result any, code int) []byte {
 
 // Handle returns nil for notifications. Requests without IDs never dispatch tools.
 func (s *OfflineSession) Handle(ctx context.Context, raw []byte) []byte {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if len(raw) > 131072 || !utf8.Valid(raw) || !json.Valid(raw) || !catalog.ValidJSONEscapes(raw) {
+	if len(raw) > rpcLimit || !utf8.Valid(raw) || !json.Valid(raw) || !catalog.ValidJSONEscapes(raw) {
 		return rpcReply(nil, nil, -32700)
 	}
 	f := object(raw, "jsonrpc", "id", "method", "params")
@@ -100,19 +97,39 @@ func (s *OfflineSession) Handle(ctx context.Context, raw []byte) []byte {
 		return rpcReply(nil, nil, -32600)
 	}
 	id := f["id"]
+	if id != nil && !validID(id) {
+		return rpcReply(nil, nil, -32600)
+	}
+	return s.dispatch(ctx, id, method, f["params"])
+}
+
+func (s *OfflineSession) dispatch(ctx context.Context, id json.RawMessage, method string, params []byte) []byte {
+	if s.gate == nil {
+		if id == nil {
+			return nil
+		}
+		return rpcReply(id, nil, -32603)
+	}
+	select {
+	case s.gate <- struct{}{}:
+		defer func() { <-s.gate }()
+	case <-ctx.Done():
+		if id == nil {
+			return nil
+		}
+		return rpcReply(id, nil, -32603)
+	}
 	if id == nil {
-		if method == "notifications/initialized" && s.phase == 1 && ctx.Err() == nil && emptyParams(f["params"]) {
+		if method == "notifications/initialized" && s.phase == 1 && ctx.Err() == nil && emptyParams(params) {
 			s.phase = 2
 		}
 		return nil
 	}
-	if !validID(id) {
-		return rpcReply(nil, nil, -32600)
-	}
+
 	if ctx.Err() != nil {
 		return rpcReply(id, nil, -32603)
 	}
-	return s.request(ctx, id, method, f["params"])
+	return s.request(ctx, id, method, params)
 }
 func emptyParams(raw []byte) bool {
 	if raw == nil {
