@@ -13,7 +13,7 @@ import (
 )
 
 func TestNativeQueueHost(t *testing.T) {
-	for _, mode := range []string{"drain", "between", "schedule", "complete", "busy", "stop", "stop-before-launch", "stop-during", "cancel", "missing", "wrong", "uncertain", "replaced", "reentry"} {
+	for _, mode := range []string{"late-start", "rollback", "overtime", "shortened", "drain", "between", "schedule", "complete", "busy", "stop", "stop-before-launch", "stop-during", "cancel", "missing", "wrong", "uncertain", "replaced", "reentry"} {
 		t.Run(mode, func(t *testing.T) {
 			open := func() *os.Root {
 				r, e := os.OpenRoot(t.TempDir())
@@ -50,6 +50,13 @@ func TestNativeQueueHost(t *testing.T) {
 				if mode == "between" && calls == 1 && !present(root, "LOCK") {
 					put("STOP", "")
 				}
+				if (mode == "late-start" || mode == "shortened") && calls == 0 && present(root, "runs/2026-12-23.jsonl") {
+					offset := 59
+					if mode == "late-start" {
+						offset = 60
+					}
+					at = time.Date(2026, 12, 23, 2, offset, 0, 0, time.Local)
+				}
 				if mode == "schedule" && present(root, "runs/2026-12-23.jsonl") {
 					put("schedule.json", `{"entries":[{"case":"`+a+`","project":"fixture"}]}`)
 				}
@@ -60,6 +67,12 @@ func TestNativeQueueHost(t *testing.T) {
 			}}
 			host.Run = func(ctx context.Context, job Invocation) (string, error) {
 				calls++
+				if mode == "shortened" && calls == 1 {
+					deadline, ok := ctx.Deadline()
+					if !ok || time.Until(deadline) > time.Minute || time.Until(deadline) <= 0 {
+						t.Fatal("reservation ignored")
+					}
+				}
 				if job.Case != a || job.Project != "fixture" || job.Minutes != 60 || job.TurnMinutes != 30 || job.Task != []string{"first sample", "second sample"}[calls-1] {
 					t.Fatal(job)
 				}
@@ -83,8 +96,14 @@ func TestNativeQueueHost(t *testing.T) {
 				if err != nil || !result.Approved {
 					return "", ErrBlocked
 				}
-				at = at.Add(time.Minute)
+				if mode != "shortened" {
+					at = at.Add(time.Minute)
+				}
 				switch mode {
+				case "rollback":
+					at = at.Add(-2 * time.Minute)
+				case "overtime":
+					at = at.Add(time.Hour)
 				case "cancel":
 					cancel()
 				case "stop-during":
@@ -118,7 +137,7 @@ func TestNativeQueueHost(t *testing.T) {
 			}
 			pos, err := host.Execute(ctx)
 			switch mode {
-			case "complete", "reentry":
+			case "complete", "reentry", "shortened":
 				if err != nil || pos.Next != 1 {
 					t.Fatal(pos, err)
 				}
@@ -134,7 +153,7 @@ func TestNativeQueueHost(t *testing.T) {
 				if e != nil || e2 != nil || string(day) != string(mirror) || strings.Count(string(day), "\n") != 4 {
 					t.Fatal("records")
 				}
-			case "busy", "stop", "stop-before-launch", "schedule":
+			case "late-start", "busy", "stop", "stop-before-launch", "schedule":
 				if err == nil || calls != 0 {
 					t.Fatal(err, calls)
 				}

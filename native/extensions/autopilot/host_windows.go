@@ -229,13 +229,22 @@ func (h QueueHost) dispatch(ctx context.Context, job Invocation, at time.Time, p
 	var relay string
 	var err error
 	code := 1
+	budget := time.Duration(job.Minutes) * time.Minute
+	launched := at
 	if ready(job.Project) && h.canLaunch(job, at, p) && owned() && ctx.Err() == nil {
-		child, cancel := context.WithTimeout(ctx, time.Duration(job.Minutes)*time.Minute)
-		relay, err = h.Run(child, job)
-		if err == nil && child.Err() == nil {
-			code = 0
+		// Account for reservation and journal work on both wall and monotonic clocks.
+		launched = h.Now()
+		elapsed := max(launched.Sub(at), launched.Round(0).Sub(at.Round(0)))
+		if !launched.Round(0).Before(at.Round(0)) && !launched.Before(at) && elapsed < budget {
+			child, cancel := context.WithTimeout(ctx, budget-elapsed)
+			if child.Err() == nil {
+				relay, err = h.Run(child, job)
+				if err == nil && child.Err() == nil {
+					code = 0
+				}
+			}
+			cancel()
 		}
-		cancel()
 	}
 	if !owned() {
 		return Position{}, ErrBlocked
@@ -243,6 +252,9 @@ func (h QueueHost) dispatch(ctx context.Context, job Invocation, at time.Time, p
 	c := Completion{Case: h.Case, Run: job.Run, Relay: relay, Step: job.Step, Digest: p.Digest, Index: p.Next, Exit: &code}
 	_, e := CompletedCursor(h.Root, c)
 	ok := e == nil && ctx.Err() == nil && ready(job.Project)
+	end := h.Now()
+	elapsed := max(end.Sub(at), end.Round(0).Sub(at.Round(0)))
+	ok = ok && !end.Before(launched) && !end.Round(0).Before(launched.Round(0)) && elapsed < budget
 	if !owned() {
 		return Position{}, ErrBlocked
 	}
@@ -251,7 +263,6 @@ func (h QueueHost) dispatch(ctx context.Context, job Invocation, at time.Time, p
 			return Position{}, e
 		}
 	}
-	end := h.Now()
 	kind := "interrupted"
 	if ok {
 		kind = "done"
@@ -259,7 +270,7 @@ func (h QueueHost) dispatch(ctx context.Context, job Invocation, at time.Time, p
 	if !stepID.MatchString(relay) {
 		relay = ""
 	}
-	row, e := json.Marshal(map[string]any{"event": "end", "case": h.Case, "day": at.Format("2006-01-02"), "at": end.Format("2006-01-02T15:04:05"), "run_id": job.Run, "step": job.Step, "mode": "unattended", "exit_code": code, "relay_run_id": relay, "hold": !ok, "kind": kind, "minutes": max(0, int(end.Sub(at).Round(time.Minute)/time.Minute))})
+	row, e := json.Marshal(map[string]any{"event": "end", "case": h.Case, "day": at.Format("2006-01-02"), "at": end.Format("2006-01-02T15:04:05"), "run_id": job.Run, "step": job.Step, "mode": "unattended", "exit_code": code, "relay_run_id": relay, "hold": !ok, "kind": kind, "minutes": max(0, int(elapsed.Round(time.Minute)/time.Minute))})
 	if e != nil || !owned() || EndPending(h.Root, h.Cases, h.Case, job.Run, os.Getpid(), row) != nil || !ok {
 		return Position{}, ErrBlocked
 	}
