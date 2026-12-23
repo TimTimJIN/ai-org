@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
@@ -32,6 +33,20 @@ type changes struct {
 func reportScope(parent, owner, from string) string {
 	key, _ := json.Marshal([3]string{parent, owner, from})
 	return fmt.Sprintf("%x", sha256.Sum256(key))
+}
+
+// The reader retains the exact JSON baseline without an outer newline.
+// A different encoding or unknown fields must not yield a delta whose digest
+// names a reconstructed baseline that the reader never received.
+func compactFrom(raw []byte, previous, current report) (any, error) {
+	result, err := compact(previous, current)
+	if err != nil {
+		return nil, err
+	}
+	if d, ok := result.(changes); ok && d.BaseSHA256 != fmt.Sprintf("%x", sha256.Sum256(bytes.TrimSpace(raw))) {
+		return current, nil
+	}
+	return result, nil
 }
 
 func compact(previous, current report) (any, error) {

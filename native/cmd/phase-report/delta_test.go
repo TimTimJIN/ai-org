@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"fmt"
 	"testing"
 	"time"
@@ -18,6 +19,28 @@ func TestCompact(t *testing.T) {
 		return r
 	}
 	a, b := makeReport(1), makeReport(2)
+	raw, err := json.Marshal(a)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		input string
+		delta bool
+	}{
+		{string(raw) + "\r\n", true},
+		{`{"Future":true,` + string(raw[1:]), false},
+		{`{"Revision":4,` + string(raw[1:]), false},
+	} {
+		var prior report
+		if err := json.Unmarshal([]byte(tc.input), &prior); err != nil {
+			t.Fatal(err)
+		}
+		got, err := compactFrom([]byte(tc.input), prior, b)
+		if _, ok := got.(changes); err != nil || ok != tc.delta {
+			t.Fatal(err, got)
+		}
+	}
+
 	for _, scope := range []string{reportScope("other", "owner", "from"), reportScope("parent", "other", "from"), reportScope("parent", "owner", "")} {
 		other := a
 		other.Scope = scope

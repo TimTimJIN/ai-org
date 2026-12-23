@@ -32,6 +32,7 @@ type report struct {
 	Release  release
 }
 type release struct {
+	ArchiveFiles           int `json:",omitempty"`
 	Head, InstalledTag     string
 	Tracking, Installed    delta
 	Push, Switch, Rollback string
@@ -157,7 +158,7 @@ func run(args []string) error {
 	if e != nil {
 		return e
 	}
-	if r.Release, e = inspect(filepath.Base(strings.TrimSpace(string(raw)))); e != nil {
+	if r.Release, e = inspectInstallation(string(raw)); e != nil {
 		return e
 	}
 	r.Monitor = watch(args[3], time.Now())
@@ -173,7 +174,7 @@ func run(args []string) error {
 	if err != nil || string(again) != string(raw) {
 		return fmt.Errorf("installed path changed during audit")
 	}
-	if latest, err := inspect(r.Release.InstalledTag); err != nil || latest != r.Release {
+	if latest, err := inspectInstallation(string(again)); err != nil || latest != r.Release {
 		return fmt.Errorf("release refs changed during audit")
 	}
 	r.Handoff.calibrate(r.Runs)
@@ -202,7 +203,7 @@ func run(args []string) error {
 		if err != nil || prior.Owner != b.Owner {
 			return fmt.Errorf("unrelated baseline")
 		}
-		result, err := compact(baseline, r)
+		result, err := compactFrom(raw, baseline, r)
 		if err != nil {
 			return err
 		}
