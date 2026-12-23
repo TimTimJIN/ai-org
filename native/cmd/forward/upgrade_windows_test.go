@@ -107,6 +107,7 @@ func TestVersionRoundTrip(t *testing.T) {
 	// Pin one reader to each build so scheduler timing cannot silently
 	// select the same version for both sides. Do not race pointer writes.
 	mixedReads(t, base, data, binary(old), binary(newer))
+	mixedClaims(t, binary(old), binary(newer))
 	check(newer, true)
 	must(os.Remove(binary(newer)))
 	check(newer, false)
