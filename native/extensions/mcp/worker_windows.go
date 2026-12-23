@@ -35,34 +35,46 @@ func (w ResearchWorker) ClaimNext(ctx context.Context) (WorkerStep, error) {
 	s := w.Queue.Service.DB
 	var result WorkerStep
 	e := s.whileStopped(func() error {
-		return s.changeJournal(ctx, func(db connection, root *os.Root) error {
-			b, e := db.one(nextResearch)
-			if e != nil {
-				return e
-			}
-			var j workerJob
-			if json.Unmarshal(b, &j) != nil || !jobID.MatchString(j.ID) || !projectID.MatchString(j.Project) || !validCase.MatchString(j.Case) {
-				return ErrStorage
-			}
-			if e = workerEvent(ctx, db, root, j, "job.start", "ok"); e != nil {
-				return e
-			}
-			result.ID = j.ID
-			allowed, e := w.authorized(db, j)
-			if e != nil {
-				return e
-			}
-			if allowed {
-				result.Status = "running"
-				return moveJob(db, j.ID, "queued", "running", "", false)
-			}
-			result.Status = "cancelled"
-			if e = moveJob(db, j.ID, "queued", "cancelled", "Authority or stop generation changed before start", true); e != nil {
-				return e
-			}
-			return workerEvent(ctx, db, root, j, "job.finish", "cancelled")
-		})
+		var err error
+		result, err = w.claimLocked(ctx, new(workerJob))
+		return err
 	})
+	if e != nil {
+		return WorkerStep{}, e
+	}
+	return result, nil
+}
+func (w ResearchWorker) claimLocked(ctx context.Context, out *workerJob) (WorkerStep, error) {
+	var result WorkerStep
+	e := w.Queue.Service.DB.changeJournal(ctx, func(db connection, root *os.Root) error {
+		b, e := db.one(nextResearch)
+		if e != nil {
+			return e
+		}
+		var j workerJob
+		if json.Unmarshal(b, &j) != nil || !jobID.MatchString(j.ID) || !projectID.MatchString(j.Project) || !validCase.MatchString(j.Case) {
+			return ErrStorage
+		}
+		if e = workerEvent(ctx, db, root, j, "job.start", "ok"); e != nil {
+			return e
+		}
+		*out = j
+		result.ID = j.ID
+		allowed, e := w.authorized(db, j)
+		if e != nil {
+			return e
+		}
+		if allowed {
+			result.Status = "running"
+			return moveJob(db, j.ID, "queued", "running", "", false)
+		}
+		result.Status = "cancelled"
+		if e = moveJob(db, j.ID, "queued", "cancelled", "Authority or stop generation changed before start", true); e != nil {
+			return e
+		}
+		return workerEvent(ctx, db, root, j, "job.finish", "cancelled")
+	})
+
 	if e != nil {
 		return WorkerStep{}, e
 	}
@@ -71,11 +83,7 @@ func (w ResearchWorker) ClaimNext(ctx context.Context) (WorkerStep, error) {
 
 func (w ResearchWorker) authorized(db connection, j workerJob) (bool, error) {
 	q := w.Queue
-	if j.Client == nil || j.Control == nil || !projectID.MatchString(j.Profile) || !q.Enabled[j.Profile] || !q.Allowed[j.Project][j.Profile] {
-		return false, nil
-	}
-	p := w.Clients[*j.Client]
-	if p.ClientID != *j.Client || !q.Service.DB.actionAllowed(p, j.Project, "request_research") {
+	if !w.clientAllowed(j) {
 		return false, nil
 	}
 	if _, e := db.one("SELECT 1 FROM cases WHERE project=? AND case_id=?", j.Project, j.Case); e != nil {
@@ -123,4 +131,13 @@ func moveJob(db connection, id, from, to, detail string, clear bool) error {
 	}
 	_, e := db.one("SELECT 1 FROM jobs WHERE changes()=1 AND id=? AND status=? AND detail=? AND (?='no' OR task='')", id, to, detail, flag)
 	return e
+}
+
+func (w ResearchWorker) clientAllowed(j workerJob) bool {
+	q := w.Queue
+	if j.Client == nil || j.Control == nil || !projectID.MatchString(j.Profile) || !q.Enabled[j.Profile] || !q.Allowed[j.Project][j.Profile] {
+		return false
+	}
+	p := w.Clients[*j.Client]
+	return p.ClientID == *j.Client && q.Service.DB.actionAllowed(p, j.Project, "request_research")
 }
