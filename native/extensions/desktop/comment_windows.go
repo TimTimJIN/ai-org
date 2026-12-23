@@ -42,6 +42,7 @@ func (v *view) beginComment() {
 	call("SetFocus", v.comment.field)
 }
 func (v *view) endComment(result string) {
+	v.hideRecovery()
 	c := &v.comment
 	c.key = ""
 	c.request = ""
@@ -102,6 +103,10 @@ func (v *view) saveComment() {
 		setText(v.notice, "12,000文字以内で入力してください。")
 		return
 	}
+	if v.recovery.claim != "" {
+		v.saveRecovery(text)
+		return
+	}
 	if text == "" && c.request == "" {
 		setText(v.notice, "1〜12,000文字で入力してください。自動送信しません。")
 		return
@@ -123,6 +128,10 @@ func (v *view) finishSave() {
 	case err := <-c.saving:
 		c.saving = nil
 		send(c.field, 0xcf, 0, 0)
+		if v.recovery.claim != "" {
+			v.recoveryResult(err)
+			return
+		}
 		if c.request != "" {
 			v.resumeResult(err)
 			return
@@ -153,6 +162,17 @@ func (v *view) commentCommand(w uintptr) bool {
 	return true
 }
 func (v *view) enter(m *message) {
+	if m.Window == v.recovery.open {
+		v.startRecovery()
+		return
+	}
+	if m.Window == v.recovery.identity {
+		return
+	}
+	if m.Window == v.recovery.confirm {
+		send(v.recovery.confirm, 0xf5, 0, 0)
+		return
+	}
 	if m.Window == v.pause.button {
 		v.startPause()
 		return

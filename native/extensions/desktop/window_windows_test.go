@@ -137,6 +137,8 @@ func TestDesktop(t *testing.T) {
 		if v.details.owner == nil {
 			t.Fatal("missing owner")
 		}
+		v.startRecovery()
+		setText(v.comment.field, "旧担当の終了を確認しました。")
 	}
 	demoResume := dir != "" && os.Getenv("AI_ORG_CAPTURE_RESUME") == "1"
 	if demoResume {
@@ -152,7 +154,7 @@ func TestDesktop(t *testing.T) {
 		old := v.font
 		v.dpi = dpi
 		v.makeFont()
-		for _, hw := range []uintptr{v.title, v.refresh, v.list, v.notice, v.detail, v.comment.field, v.comment.button, v.pause.button, v.pause.hint} {
+		for _, hw := range []uintptr{v.title, v.refresh, v.list, v.notice, v.detail, v.comment.field, v.comment.button, v.pause.button, v.pause.hint, v.recovery.open, v.recovery.identity, v.recovery.confirm} {
 			send(hw, 0x30, v.font, 1)
 		}
 		gdi.NewProc("DeleteObject").Call(old)
@@ -203,6 +205,8 @@ func TestDesktop(t *testing.T) {
 		}
 	}
 	if releaseDemo != nil {
+		v.back(true)
+		v.back(true)
 		releaseDemo()
 		v.refreshBoard(false)
 		wait()
@@ -432,6 +436,7 @@ func TestDesktop(t *testing.T) {
 			t.Fatal("request not captured")
 		}
 		checkResume(t, &v, manager, token, *st.RequestID, wait)
+		checkRecovery(t, &v, manager, token, wait)
 		send(v.list, 0x186, 0, 0)
 		v.selectDetail()
 		v.startPause()

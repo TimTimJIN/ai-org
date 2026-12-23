@@ -49,6 +49,7 @@ type message struct {
 }
 type view struct {
 	catalog                                                   catalog.Catalog
+	recovery                                                  recoveryForm
 	pause                                                     pauseAction
 	comment                                                   composer
 	result                                                    string
@@ -95,8 +96,9 @@ func (v *view) layout() {
 
 	call("MoveWindow", v.list, m, v.px(56), half, h-v.px(160), 1)
 	call("MoveWindow", v.detail, half+2*m, v.px(56), w-half-3*m, h-v.px(160), 1)
+	v.recoveryLayout(w, h, m, half)
 	call("MoveWindow", v.pause.button, m, h-v.px(98), v.px(142), v.px(36), 1)
-	call("MoveWindow", v.pause.hint, m+v.px(154), h-v.px(92), w-2*m-v.px(154), v.px(40), 1)
+	call("MoveWindow", v.pause.hint, m+v.px(154), h-v.px(92), w-2*m-v.px(278), v.px(40), 1)
 	call("MoveWindow", v.notice, m, h-v.px(50), w-2*m, v.px(48), 1)
 }
 func (v *view) proc(hwnd, msg, w, l uintptr) uintptr {
@@ -152,7 +154,7 @@ func (v *view) makeFont() {
 	runtime.KeepAlive(face)
 }
 func (v *view) ready() bool {
-	for _, h := range []uintptr{v.title, v.refresh, v.list, v.notice, v.detail, v.comment.button, v.comment.field, v.pause.button, v.pause.hint} {
+	for _, h := range []uintptr{v.title, v.refresh, v.list, v.notice, v.detail, v.comment.button, v.comment.field, v.pause.button, v.pause.hint, v.recovery.open, v.recovery.identity, v.recovery.confirm} {
 		if h == 0 {
 			return false
 		}
@@ -184,6 +186,7 @@ func (v *view) open() error {
 	v.comment.field = v.create("EDIT", "", 0x40a11044, v.window, 106)
 	v.pause.button = v.create("BUTTON", "停止を要求 (&P)", 0x50010000, v.window, 107)
 	v.pause.hint = v.create("STATIC", "", 0x50000080, v.window, 108)
+	v.recoveryControls()
 	v.notice = v.create("STATIC", "", 0x50000080, v.window, 103)
 	if !v.ready() {
 		return errors.New("一覧を準備できません。アプリを再起動してください。")
