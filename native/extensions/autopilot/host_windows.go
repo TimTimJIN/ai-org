@@ -135,7 +135,16 @@ func (h QueueHost) execute(ctx context.Context, expected *Position) (pos Positio
 	if _, e = BeginPending(h.Root, h.Cases, h.Case, job.Run, pid, plan, h.Now, ready); e != nil {
 		return Position{}, e
 	}
-	return h.dispatch(ctx, job, at, plan, ready, owned)
+	day := "runs/" + at.Format("2006-01-02") + ".jsonl"
+	daily, e := read(h.Root, day, "")
+	if e != nil {
+		return Position{}, ErrBlocked
+	}
+	start := matchingStart(daily, endRecord{Case: job.Case, Run: job.Run, Day: at.Format("2006-01-02"), Step: job.Step, Mode: "unattended"})
+	if start == nil {
+		return Position{}, ErrBlocked
+	}
+	return h.dispatch(ctx, job, at, plan, ready, owned, start)
 }
 
 func (h QueueHost) invocation(p Plan, at time.Time) (Invocation, error) {
@@ -225,7 +234,7 @@ func (h QueueHost) validStart(job Invocation, day string, l limits) bool {
 	return e == nil && acceptRecord(mirror, job.Case, job.Run, start)
 }
 
-func (h QueueHost) dispatch(ctx context.Context, job Invocation, at time.Time, p Plan, ready func(string) bool, owned func() bool) (Position, error) {
+func (h QueueHost) dispatch(ctx context.Context, job Invocation, at time.Time, p Plan, ready func(string) bool, owned func() bool, start []byte) (Position, error) {
 	var relay string
 	var err error
 	code := 1
@@ -274,7 +283,39 @@ func (h QueueHost) dispatch(ctx context.Context, job Invocation, at time.Time, p
 	if e != nil || !owned() || EndPending(h.Root, h.Cases, h.Case, job.Run, os.Getpid(), row) != nil || !ok {
 		return Position{}, ErrBlocked
 	}
-	return SaveCompletion(h.Root, c, os.Getpid(), func() bool { return ready(job.Project) })
+	return SaveCompletion(h.Root, c, os.Getpid(), func() bool {
+		return ready(job.Project) && h.paired(job, at.Format("2006-01-02"), start, row)
+	})
+}
+
+// Recheck both journals after the last admission callback. A divergent
+// journal leaves the reservation pending for explicit reconciliation.
+func (h QueueHost) paired(job Invocation, day string, start, end []byte) bool {
+	st, err := h.Cases.Lstat(job.Case)
+	if err != nil || !st.IsDir() {
+		return false
+	}
+	folder, err := h.Cases.OpenRoot(job.Case)
+	if err != nil {
+		return false
+	}
+	defer folder.Close()
+	name := "runs/" + day + ".jsonl"
+	if !safeJournal(folder, caseJournal) || !safeJournal(h.Root, name) {
+		return false
+	}
+	tail := append(bytes.Clone(end), '\n')
+	mirror, err := read(folder, caseJournal, "")
+	if err != nil || !bytes.HasSuffix(mirror, tail) || !acceptRecord(bytes.TrimSuffix(mirror, tail), job.Case, job.Run, start) {
+		return false
+	}
+	daily, err := read(h.Root, name, "")
+	if err != nil || !bytes.HasSuffix(daily, tail) {
+		return false
+	}
+	prior := matchingStart(bytes.TrimSuffix(daily, tail), endRecord{Case: job.Case, Run: job.Run, Day: day, Step: job.Step, Mode: "unattended"})
+	current, err := h.Cases.Lstat(job.Case)
+	return err == nil && os.SameFile(st, current) && bytes.Equal(prior, start)
 }
 
 func (h QueueHost) hold(job Invocation) error {

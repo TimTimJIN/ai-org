@@ -13,7 +13,7 @@ import (
 )
 
 func TestNativeQueueHost(t *testing.T) {
-	for _, mode := range []string{"late-start", "rollback", "overtime", "shortened", "drain", "between", "schedule", "complete", "busy", "stop", "stop-before-launch", "stop-during", "cancel", "missing", "wrong", "uncertain", "replaced", "reentry"} {
+	for _, mode := range []string{"lost-end", "changed-start", "duplicate-end", "late-start", "rollback", "overtime", "shortened", "drain", "between", "schedule", "complete", "busy", "stop", "stop-before-launch", "stop-during", "cancel", "missing", "wrong", "uncertain", "replaced", "reentry"} {
 		t.Run(mode, func(t *testing.T) {
 			open := func() *os.Root {
 				r, e := os.OpenRoot(t.TempDir())
@@ -62,6 +62,25 @@ func TestNativeQueueHost(t *testing.T) {
 				}
 				if mode == "stop-before-launch" && present(root, "runs/2026-12-23.jsonl") {
 					put("STOP", "")
+				}
+				if calls == 1 && present(root, base+".state.json.committing") && (mode == "lost-end" || mode == "changed-start" || mode == "duplicate-end") {
+					path := a + "/" + caseJournal
+					data, err := cases.ReadFile(path)
+					if err != nil || strings.Count(string(data), "\n") != 2 {
+						t.Fatal("missing fixture", err)
+					}
+					lines := strings.Split(string(data), "\n")
+					switch mode {
+					case "lost-end":
+						lines[1] = ""
+					case "changed-start":
+						lines[0] = strings.Replace(lines[0], "fixture", "another", 1)
+					case "duplicate-end":
+						lines = append(lines, lines[1], "")
+					}
+					if err = cases.WriteFile(path, []byte(strings.Join(lines, "\n")), 0600); err != nil {
+						t.Fatal(err)
+					}
 				}
 				return dir == "fixture"
 			}}
@@ -156,6 +175,13 @@ func TestNativeQueueHost(t *testing.T) {
 			case "late-start", "busy", "stop", "stop-before-launch", "schedule":
 				if err == nil || calls != 0 {
 					t.Fatal(err, calls)
+				}
+			case "lost-end", "changed-start", "duplicate-end":
+				if err == nil || calls != 1 {
+					t.Fatal("advanced despite divergence")
+				}
+				if _, retry := host.Execute(context.Background()); retry == nil || calls != 1 {
+					t.Fatal("replayed")
 				}
 			case "replaced":
 				if b, _ := root.ReadFile("LOCK"); err == nil || string(b) != "foreign" {
