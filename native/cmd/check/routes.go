@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -54,6 +55,16 @@ func isolatedRoutes() {
 	call := func(name, input, want string, args ...string) { execute(path(name+".exe"), input, want, args...) }
 	token := path("session.token")
 	call("ai-org", "", `"case_unavailable":false`, "autopilot", "status", id)
+	task := `{"case":"` + id + `","project":"example","steps":[{"id":"one","task":"sample"}]}`
+	digest := fmt.Sprintf("%x", sha256.Sum256([]byte(task)))
+	put("autopilot/queue-"+id+".json", task)
+	put("autopilot/queue-"+id+".state.json", `{"digest":"`+digest+`","pending":"worker","next":0}`)
+	put("autopilot/LOCK", `{"case":"`+id+`","run_id":"worker"}`)
+	put("autopilot/results/worker.json", `{"kind":"done","outcome":"done","run_id":"relay"}`)
+	call("ai-org", "", `"next":1,"pending":""`, "autopilot", "queue-confirm", id, "worker", "relay", "one", digest, "0", "0")
+	if err := os.Remove(path("autopilot/LOCK")); err != nil {
+		panic(err)
+	}
 	prepareSyntheticCase(path("cases"), id)
 	call("ai-org", "", `"case_unavailable":true`, "autopilot", "status", id)
 	call("ai-org", "", "", "start", "--case", id, "--agent", "Codex synthetic", "--token-file", token)

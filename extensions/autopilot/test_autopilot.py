@@ -121,6 +121,44 @@ class AutopilotTests(unittest.TestCase):
             self.assertEqual(p.queued_tick(self.case)["why"], "interrupted")
             self.assertEqual(len(self.relay.calls), 4)
 
+    def check_late_change(self, action):
+        p = self.pilot
+        plan = dict(step="first", digest="example", next=0)
+        name = f"queue-{self.case}.state.json"
+
+        def change(*args):
+            if action == "stop":
+                p.stop()
+            if action == "hold":
+                p.hold(self.case, "test", "test", "sample")
+            if action == "lock":
+                p.update_lock(dict(run_id="other"))
+            if action == "state":
+                p.write_json(name, dict(digest="example", next=0, pending="other"))
+            return dict(digest="example", next=1, pending="")
+
+        entry = dict(case=self.case, project=str(self.project), task="example")
+        with mock.patch.object(p, "queue_plan", return_value=plan), mock.patch.object(
+                p, "confirm_queue", side_effect=change) as confirm, mock.patch.object(p, "blockers", return_value=[]):
+            result = p.run(entry, "unattended", 60, p.limits(), self.clock(), [], plan)
+        confirm.assert_called_once()
+        self.assertNotIn("advanced", result)
+        self.assertTrue(p.read_json(name, {})["pending"])
+        if action == "lock":
+            self.assertEqual(p.read_lock(), dict(run_id="other"))
+
+    def test_late_stop(self):
+        self.check_late_change("stop")
+
+    def test_late_hold(self):
+        self.check_late_change("hold")
+
+    def test_late_lock(self):
+        self.check_late_change("lock")
+
+    def test_late_state(self):
+        self.check_late_change("state")
+
     def make(self, **kw):
         options = {"clock": self.clock, "runner": self.relay, "started": dead, "binding": lambda project: None,
                    "claude_token": self.token}

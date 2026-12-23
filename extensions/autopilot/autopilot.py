@@ -553,6 +553,22 @@ class Autopilot:
             raise Refused("Goの実行条件を確認できません。") from error
         return json.loads(result.stdout)
 
+    def confirm_queue(self, case, plan, run, relay, code):
+        """The native check is read-only. Keep pending on any uncertainty."""
+        if not isinstance(relay, str) or not relay or code != 0:
+            return None
+        cmd = [str(HOME / "native" / "ai-org.exe"), "autopilot", "queue-confirm", case,
+               run, relay, plan["step"], plan["digest"], str(plan["next"]), str(code)]
+        try:
+            result = subprocess.run(cmd, check=True, capture_output=True, timeout=120,
+                                    env={**os.environ, "AI_ORG_DATA": str(self.store.root.parent)})
+            position = json.loads(result.stdout)
+        except (OSError, ValueError, subprocess.SubprocessError):
+            return None
+        if position == dict(digest=plan["digest"], next=plan["next"] + 1, pending=""):
+            return position
+        return None
+
     def queued_tick(self, case, dry_run=False):
         plan = self.queue_plan(case)
         if plan["state"] != "ready":
@@ -649,7 +665,8 @@ class Autopilot:
         except FileExistsError:
             return {"action": "none", "why": "別の tick が始まった"}
         if self.stop_file.exists():  # ロックを取る間に全体の停止がかかった
-            self.lock_file.unlink(missing_ok=True)
+            if not plan or self.read_lock() == lock:
+                self.lock_file.unlink(missing_ok=True)
             return {"action": "none", "why": "全体の停止中（autopilot resume で再開）"}
         try:
             extra = {}
@@ -718,13 +735,19 @@ class Autopilot:
                       "relay_run_dir": (result or {}).get("run_dir"), "notes": notes, "hold": held}
             record.update(extra)
             self.append(record, case)
-            if plan and not held and code == 0 and kind == "done" and (result or {}).get("outcome") == "done":
-                self.write_json(state_file, dict(digest=plan["digest"], next=plan["next"] + 1, pending=""))
-                record["advanced"] = True
+            if plan and not held and kind == "done" and (result or {}).get("kind") == "done" and result.get("outcome") == "done":
+                position = self.confirm_queue(case, plan, run_id, relay_run_id, code)
+                if (position and self.read_lock() == lock and not self.hold_path(case).exists()
+                        and self.read_json(state_file, {}) == dict(digest=plan["digest"], next=plan["next"], pending=run_id)
+                        and not self.stop_file.exists()
+                        and not (self.store.folder(case) / "relay" / "STOP").exists()):
+                    self.write_json(state_file, position)
+                    record["advanced"] = True
             return {"action": "ran", **record}
         finally:
-            self.lock_file.unlink(missing_ok=True)
-            result_file.unlink(missing_ok=True)
+            if not plan or self.read_lock() == lock:
+                self.lock_file.unlink(missing_ok=True)
+                result_file.unlink(missing_ok=True)
 
     # 状態 ----------------------------------------------------------------------
     def status(self):

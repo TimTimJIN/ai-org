@@ -141,7 +141,7 @@ func LockedBy(root *os.Root, id, run string) bool {
 		Case string
 		Run  string `json:"run_id"`
 	}
-	return e == nil && json.Unmarshal(b, &lock) == nil && lock.Case == id && lock.Run == run
+	return e == nil && uniqueObject(b) && json.Unmarshal(b, &lock) == nil && lock.Case == id && lock.Run == run
 }
 
 func (q queue) validFor(id string) bool {
