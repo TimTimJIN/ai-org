@@ -149,6 +149,12 @@ func encode(v any) ([]byte, error) {
 	return b.Bytes(), nil
 }
 func (c Catalog) Confirm(id, agent, plan string, alternate bool) (Record, error) {
+	return c.ConfirmVia(id, agent, plan, alternate, "confirm-draft")
+}
+func (c Catalog) ConfirmVia(id, agent, plan string, alternate bool, via string) (Record, error) {
+	if via != "confirm-draft" && via != "mcp confirm_case" {
+		return nil, errors.New("確定経路が不正です。")
+	}
 	agent = trim(agent)
 	if !valid(agent, 200) || strings.IndexFunc(agent, func(r rune) bool { return unicode.IsControl(r) || unicode.Is(unicode.Cf, r) }) >= 0 {
 		return nil, errors.New("確定した担当名が不正です。")
@@ -157,12 +163,12 @@ func (c Catalog) Confirm(id, agent, plan string, alternate bool) (Record, error)
 	if e != nil {
 		return nil, e
 	}
-	return c.create(raw, id, agent, plan, alternate)
+	return c.create(raw, id, agent, plan, alternate, via)
 }
 func (c Catalog) Create(raw []byte, plan string, alternate bool) (Record, error) {
-	return c.create(raw, newID(), "", plan, alternate)
+	return c.create(raw, newID(), "", plan, alternate, "")
 }
-func (c Catalog) create(raw []byte, key, agent, plan string, alternate bool) (Record, error) {
+func (c Catalog) create(raw []byte, key, agent, plan string, alternate bool, via string) (Record, error) {
 	fields, e := ParseDraft(raw)
 	if e != nil {
 		return nil, e
@@ -185,7 +191,7 @@ func (c Catalog) create(raw []byte, key, agent, plan string, alternate bool) (Re
 	task := Record{"id": id, "title": fields["title"], "objective": fields["objective"], "acceptance": fields["acceptance"], "created_at": stamp(), "schema_version": 1}
 	roles := Record{"case_id": id, "plan": plan, "implementer": impl, "reviewer": review, "alternate": alternate, "updated_at": stamp(), "schema_version": 1, "note": "担当予定です。編集権（.editing）とは別に管理します。"}
 	if agent != "" {
-		task["confirmed_by"] = Record{"agent": agent, "via": "confirm-draft"}
+		task["confirmed_by"] = Record{"agent": agent, "via": via}
 		roles["changed_by"] = agent
 	}
 	t, e := encode(task)

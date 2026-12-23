@@ -7,6 +7,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import time
 from types import SimpleNamespace
 
 
@@ -196,6 +197,51 @@ def main(source, reference):
         if journal(new)[63:] != expected:
             raise ValueError("registration audit mismatch")
         print("PASS bidirectional registration replay, normalized draft and 71 journal entries")
+        def confirm(receipt):
+            key = receipt["draft_id"]
+            result = local.call(writer, "one", "confirm_case", {"draft_id": key})
+            if result != dict(case_id="case-" + key, draft_id=key, status="confirmed"):
+                raise ValueError("confirmation mismatch")
+
+        confirm(first)
+        with subprocess.Popen(["go", "test", "-count=1", "-run", "^TestLegacyConfirm$", "-timeout=60s",
+                               "./extensions/mcp"], cwd=source / "native",
+                              env={**os.environ, "AI_ORG_CONFIRM_FIXTURE": str(new.directory)}) as proc:
+            deadline = time.monotonic() + 60
+            while not (new.directory / "ready").exists():
+                if proc.poll() is not None or time.monotonic() > deadline:
+                    raise ValueError("native confirmation barrier")
+                time.sleep(0.01)
+            (new.directory / "start").touch()
+            args["request_key"] = "mixed"
+            for _ in range(8):
+                mixed = local.call(writer, "one", "register_case", args)
+                confirm(mixed)
+            if proc.wait(timeout=60):
+                raise ValueError("native concurrent confirmation")
+        confirm(native)
+        for receipt in (first, native, mixed):
+            case_id = "case-" + receipt["draft_id"]
+            folder = new.directory / "cases" / case_id
+            task = json.loads((folder / "TASK.json").read_bytes())
+            roles = json.loads((folder / "ROLES.json").read_bytes())
+            if task["confirmed_by"] != dict(agent="MCP one (client)", via="mcp confirm_case"):
+                raise ValueError("confirmation provenance")
+            if roles["plan"] != "codex-implements" or roles["alternate"] is not True:
+                raise ValueError("roles")
+            with new.connect() as db:
+                if db.execute("SELECT count(*) FROM cases WHERE project='one' AND case_id=?", (case_id,)).fetchone()[0] != 1:
+                    raise ValueError("case binding")
+        events = journal(new)[71:]
+        expected = [(action, target, outcome)
+                    for action, target, count in (("confirm_case", first["draft_id"], 2),
+                                                  ("confirm_case", native["draft_id"], 2),
+                                                  ("register_case", "", 16),
+                                                  ("confirm_case", mixed["draft_id"], 16))
+                    for outcome in ("attempt", "ok") for _ in range(count)]
+        if sorted(row[3:] for row in events) != sorted(expected):
+            raise ValueError("confirmation history")
+        print("PASS bidirectional confirmation, mixed writers and 143 journal entries")
         print("PASS 35 responses and 61 ordered journal entries")
 
 

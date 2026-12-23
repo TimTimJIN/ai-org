@@ -127,26 +127,29 @@ func (s CaseService) registerOnce(db connection, project string, a RegisterInput
 // Register stages an inbox entry only. A retry after a DB rollback can reuse
 // the identical immutable file. Never return a receipt before audit commit.
 func (s CaseService) Register(ctx context.Context, p Principal, project string, a RegisterInput) (Receipt, error) {
-	const action = "register_case"
-	if err := s.DB.recordLookup(ctx, p, project, action, "", "attempt"); err != nil {
-		return Receipt{}, ErrOperation
+	return intake(ctx, s, p, project, "register_case", "", func(db connection) (Receipt, error) { return s.registerOnce(db, project, a) })
+}
+func intake[T any](ctx context.Context, s CaseService, p Principal, project, action, target string, fn func(connection) (T, error)) (T, error) {
+	var zero T
+	if err := s.DB.recordLookup(ctx, p, project, action, target, "attempt"); err != nil {
+		return zero, ErrOperation
 	}
 	if !s.DB.actionAllowed(p, project, action) {
-		return Receipt{}, ErrDenied
+		return zero, ErrDenied
 	}
-	var r Receipt
+	var r T
 	err := s.DB.changeJournal(ctx, func(db connection, root *os.Root) error {
 		var e error
-		r, e = s.registerOnce(db, project, a)
+		r, e = fn(db)
 		if e != nil {
 			return e
 		}
 		now := time.Now()
-		return appendEvent(ctx, db, root, auditEvent{Actor: p.ClientID, Project: project, Action: action, Outcome: "ok", At: float64(now.Unix()) + float64(now.Nanosecond())/1e9})
+		return appendEvent(ctx, db, root, auditEvent{Actor: p.ClientID, Project: project, Action: action, Target: target, Outcome: "ok", At: float64(now.Unix()) + float64(now.Nanosecond())/1e9})
 	})
 	if err != nil {
-		_ = s.DB.recordLookup(ctx, p, project, action, "", "failed")
-		return Receipt{}, ErrOperation
+		_ = s.DB.recordLookup(ctx, p, project, action, target, "failed")
+		return zero, ErrOperation
 	}
 	return r, nil
 }

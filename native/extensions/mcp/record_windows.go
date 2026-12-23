@@ -15,7 +15,7 @@ const insertSQL = `INSERT INTO audit(seq,at,actor,project,action,target,outcome,
 // Never log arguments, arbitrary errors, result text or caller-supplied tokens.
 func (s Store) recordLookup(ctx context.Context, p Principal, project, action, id, outcome string) error {
 	switch action {
-	case "get_job", "get_registration", "get_artifact":
+	case "get_job", "get_registration", "get_artifact", "confirm_case":
 		if !jobID.MatchString(id) {
 			id = ""
 		}
