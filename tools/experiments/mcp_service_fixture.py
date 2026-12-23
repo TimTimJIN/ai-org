@@ -272,6 +272,31 @@ def main(source, reference):
         if [row[3:] for row in journal(new)[143:]] != expected:
             raise ValueError("control history")
         print("PASS bidirectional pause, resume, cancellation, direction and 155 journal entries")
+        local.config["projects"]["one"].update(profiles=["probe"], max_jobs_per_day=100)
+        local.config["profiles"] = {"probe": {"enabled": True}}
+        researcher = SimpleNamespace(subject="one", client_id="client", scopes=["research:run"])
+        inquiry = dict(target, task='  試験😀\n"<&>"  ', request_key="old-task", profile="probe")
+        original_job = local.call(researcher, "one", "request_research", inquiry)
+        (new.directory / "research.json").write_text(
+            json.dumps(dict(input=inquiry, expected=original_job)), encoding="utf-8")
+        with new.connect() as db:
+            db.execute("UPDATE jobs SET status='done' WHERE id=?", (original_job["job_id"],))
+        subprocess.run(["go", "test", "-count=1", "-run", "^TestLegacyResearch$", "./extensions/mcp"],
+                       cwd=source / "native", check=True, timeout=90,
+                       env={**os.environ, "AI_ORG_RESEARCH_FIXTURE": str(new.directory)})
+        queued = json.loads((new.directory / "queued.json").read_bytes())
+        inquiry["request_key"] = "new-task"
+        if local.call(researcher, "one", "request_research", inquiry) != queued:
+            raise ValueError("legacy research replay")
+        with new.connect() as db:
+            row = db.execute("SELECT project,case_id,profile,task,status,client,control_id FROM jobs "
+                             "JOIN job_authority USING(id) WHERE id=?", (queued["job_id"],)).fetchone()
+            if tuple(row) != ("one", ids[0], "probe", inquiry["task"], "queued", "client", again["request_id"]):
+                raise ValueError("research fields")
+        if [row[3:] for row in journal(new)[155:]] != [
+                ("request_research", ids[0], outcome) for _ in range(4) for outcome in ("attempt", "ok")]:
+            raise ValueError("research audit")
+        print("PASS bidirectional research receipts, queue metadata and 163 journal entries")
         print("PASS 35 responses and 61 ordered journal entries")
 
 

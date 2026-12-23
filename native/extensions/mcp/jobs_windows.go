@@ -47,6 +47,9 @@ func (s Store) actionAllowed(principal Principal, project, action string) bool {
 	if action == "pause_case" || action == "resume_case" {
 		required = "cases:control"
 	}
+	if action == "request_research" {
+		required = "research:run"
+	}
 	if action == "register_case" || action == "confirm_case" {
 		required = "cases:write"
 	}
