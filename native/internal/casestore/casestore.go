@@ -62,7 +62,7 @@ const (
 )
 
 var (
-	pcOutput       = regexp.MustCompile("^outputs/((codex|claude_code)-[0-9a-f]{32}[.]md|excel-[0-9a-f]{32}[.]xlsx)$")
+	pcOutput       = regexp.MustCompile("^outputs/((codex|claude_code)-[0-9a-f]{32}[.]md|excel-[0-9a-f]{32}[.]xlsx|powerpoint-[0-9a-f]{32}[.]pptx)$")
 	feedbackName   = regexp.MustCompile(`^feedback/(applied/)?[0-9a-f]{32}\.json$`)
 	recoveryName   = regexp.MustCompile(`\Arecovery-[0-9a-f]{32}\.json\z`)
 	reviewCopyName = regexp.MustCompile(`\Areviews/[0-9a-f]{32}\.zip\z`)

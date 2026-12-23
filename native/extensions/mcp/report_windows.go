@@ -90,12 +90,17 @@ func (r *execution) reportName(task string, body []byte) (string, error) {
 	if len(body) == 0 || len(body) > maxArtifact {
 		return "", ErrArguments
 	}
-	if r.pc != nil && r.pc.Request.Operation == "excel" {
-		expected, e := spreadsheet(task)
+	if r.pc != nil && (r.pc.Request.Operation == "excel" || r.pc.Request.Operation == "powerpoint") {
+		op := r.pc.Request.Operation
+		generate, suffix := spreadsheet, ".xlsx"
+		if op == "powerpoint" {
+			generate, suffix = presentation, ".pptx"
+		}
+		expected, e := generate(task)
 		if e != nil || !bytes.Equal(expected, body) {
 			return "", ErrArguments
 		}
-		return "excel-" + r.job.ID + ".xlsx", nil
+		return op + "-" + r.job.ID + suffix, nil
 	}
 	if !utf8.Valid(body) || bytes.IndexByte(body, 0) >= 0 {
 		return "", ErrArguments

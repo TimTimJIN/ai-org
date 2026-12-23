@@ -107,10 +107,15 @@ func worksheet(rows [][]string) (string, error) {
 	return b.String(), nil
 }
 
-func (w ResearchWorker) runSpreadsheetFixture(ctx context.Context, pc pcRun) (WorkerStep, error) {
-	if pc.Request.Operation != "excel" || !jobID.MatchString(pc.ID) {
+func (w ResearchWorker) runOfficeFixture(ctx context.Context, pc pcRun) (WorkerStep, error) {
+	if (pc.Request.Operation != "excel" && pc.Request.Operation != "powerpoint") || !jobID.MatchString(pc.ID) {
 		return WorkerStep{}, ErrArguments
 	}
-	report := func(_ context.Context, task string, _ func() error) ([]byte, error) { return spreadsheet(task) }
+	report := func(_ context.Context, task string, _ func() error) ([]byte, error) {
+		if pc.Request.Operation == "powerpoint" {
+			return presentation(task)
+		}
+		return spreadsheet(task)
+	}
 	return singleStep(w.runBound(ctx, nil, report, &pc))
 }

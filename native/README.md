@@ -147,6 +147,10 @@ Excel 依頼は Go 標準ライブラリだけで `outputs/excel-<受付番号>.
 
 `go test -run TestPCSpreadsheet ./extensions/mcp` で登録と改変拒否を確認する。比較時だけリポジトリ直下から旧版の MCP 用 Python で `python -B tools/experiments/mcp_sheet_fixture.py <使用版のextensions/mcp>` を実行する。比較対象は合成6冊のセル値、シート名、行高、列幅、固定行、グリッド線、フィルター範囲。Excel アプリでの描画は未確認。
 
+PowerPoint 依頼では Go 標準ライブラリで最大20枚の `outputs/powerpoint-<受付番号>.pptx` を生成する。空白レイアウトにページ番号、タイトル、本文を配置し、登録前に再生成したバイト列と照合する。
+
+`go test -run TestPCSlides ./extensions/mcp` で合成案件への登録・改変拒否を確認する。比較時だけリポジトリ直下から使用版の MCP 用 Python で `python -B tools/experiments/mcp_slide_fixture.py <使用版のextensions/mcp>` を実行する。3冊24枚でスライド寸法、テキスト、配置、折り返し、フォント設定を読み戻して比較する。PowerPoint アプリでの描画は未確認。
+
 ## MCPのオフライン互換試験（P1-55）
 
 Windows版の `extensions/mcp` はOSのwinsqlite3.dllを使う。信頼できる一時フォルダーの state.sqlite3 だけを対象とし、get_job と get_registration は読み取り専用で開く。クライアント入力から Principal を作らない。検証済みの主体を受け取るための型であり、呼び出し元が認証を行う。監査付き照会と監査保守は合成DBに書き込む。運用サーバーには未接続。
