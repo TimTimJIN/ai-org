@@ -11,6 +11,14 @@ import (
 )
 
 func allowed(layer, dep string) bool {
+	if layer == "knowledge" {
+		// Snapshot transformations use only validated JSON and pure text helpers.
+		switch dep {
+		case "ai-org/native/internal/catalog", "bytes", "crypto/sha256", "encoding/json", "errors", "fmt", "regexp", "slices", "strings", "unicode", "unicode/utf8":
+			return true
+		}
+		return false
+	}
 	if layer == "policy" {
 		switch dep {
 		case "strings", "time", "unicode", "math", "errors", "fmt", "bytes":
@@ -62,7 +70,7 @@ func TestBoundaries(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, m := range [][2]string{{"policy", "os"}, {"policy", "ai-org/native/internal/editing"}, {"casestore", "ai-org/native/internal/editing"}, {"editing", "ai-org/native/extensions/dev"}, {"editing", "syscall"}} {
+	for _, m := range [][2]string{{"knowledge", "os"}, {"knowledge", "net/http"}, {"knowledge", "ai-org/native/extensions/dev"}, {"policy", "os"}, {"policy", "ai-org/native/internal/editing"}, {"casestore", "ai-org/native/internal/editing"}, {"editing", "ai-org/native/extensions/dev"}, {"editing", "syscall"}} {
 		if allowed(m[0], m[1]) {
 			t.Fatal("reverse dependency accepted", m)
 		}
