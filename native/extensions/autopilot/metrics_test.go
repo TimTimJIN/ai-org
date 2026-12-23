@@ -57,3 +57,43 @@ func TestSuspended(t *testing.T) {
 		}
 	}
 }
+func TestDailyPlanAndRework(t *testing.T) {
+	a := `{"case":"x","at":"2026-01-01T23:59:30Z","event":"start","run_id":"a","estimate_minutes":1}
+{"case":"x","at":"2026-01-02T00:00:30Z","event":"end","run_id":"a","result":"complete","suspended_seconds":15,"rework_seconds":5,"defect_id":"test.a"}
+`
+	b := `{"case":"x","at":"2026-01-02T00:00:30Z","event":"start","run_id":"b","estimate_minutes":0}
+{"case":"x","at":"2026-01-02T00:01:15Z","event":"end","run_id":"b","result":"partial","defect_id":"test.a"}
+`
+	m, err := Measure(strings.NewReader(a + b))
+	if err != nil {
+		t.Fatal(err)
+	}
+	u := m.ByDay["2026-01-02"]["unknown"]
+	if len(m.ByDay) != 1 || u.Completed != 1 || *u.CompletedPerWorkHour != 40 || *u.Plan != (Comparison{1, 60, 45, -15}) || *u.Quality != (QualitySample{2, 1, 1, 5, 45}) {
+		t.Fatalf("%+v", u)
+	}
+	m, err = MeasureFrom(strings.NewReader(a+b), "b")
+	if err != nil {
+		t.Fatal(err)
+	}
+	u = m.ByDay["2026-01-02"]["unknown"]
+	if u.Plan != nil || u.Quality.Recurrences != 0 || u.Quality.TimedRuns != 0 {
+		t.Fatal(u)
+	}
+	for _, pair := range [][2]string{{"minutes\":1", "minutes\":-1"}, {"seconds\":5", "seconds\":46"}, {"seconds\":5", "seconds\":-1"}, {"test.a", "bad id"}, {"estimate_minutes", "rework_seconds"}, {"rework_seconds", "estimate_minutes"}} {
+		if _, err := Measure(strings.NewReader(strings.Replace(a, pair[0], pair[1], 1))); err == nil {
+			t.Fatal(pair)
+		}
+	}
+}
+func TestDailyUnknownAndFailure(t *testing.T) {
+	var u DailyUsage
+	seen := map[string]bool{}
+	if !u.record(event{Result: "error"}, 0, 0, seen) || u.Failed != 1 || u.CompletedPerWorkHour != nil || u.Plan != nil || u.Quality != nil {
+		t.Fatal(u)
+	}
+	zero := 0.0
+	if !u.record(event{Result: "failure", Rework: &zero}, 90, 1, seen) || u.Failed != 2 || *u.CompletedPerWorkHour != 0 || u.Plan.VarianceSeconds != 30 || u.Quality.TimedRuns != 1 || u.Quality.ReworkSeconds != 0 {
+		t.Fatal(u)
+	}
+}

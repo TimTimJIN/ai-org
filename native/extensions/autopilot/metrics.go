@@ -25,12 +25,20 @@ type Metrics struct {
 
 // DailyUsage assigns each completed run to its end date in the recorded timezone.
 type DailyUsage struct {
+	Completed             int
+	CompletedPerWorkHour  *float64
+	Plan                  *Comparison
+	Quality               *QualitySample
 	Runs, Failed, Partial int
 	WorkSeconds           float64
 	CostMicros, Tokens    *int64
 }
+
 type event struct {
-	Suspended                  float64 `json:"suspended_seconds"`
+	Estimate                   *int     `json:"estimate_minutes"`
+	Rework                     *float64 `json:"rework_seconds"`
+	Defect                     string   `json:"defect_id"`
+	Suspended                  float64  `json:"suspended_seconds"`
 	At                         time.Time
 	Run                        string `json:"run_id"`
 	Event, Case, Result, Model string
@@ -65,6 +73,8 @@ func MeasureFrom(r io.Reader, from string) (Metrics, error) {
 	var m Metrics
 	m.ByDay = make(map[string]map[string]*DailyUsage)
 	var start, first, end time.Time
+	var estimate int
+	defects := map[string]bool{}
 	var active, id string
 	seen := map[string]bool{}
 	found := from == ""
@@ -86,11 +96,19 @@ func MeasureFrom(r io.Reader, from string) (Metrics, error) {
 		}
 		switch e.Event {
 		case "start":
+			if e.Rework != nil || e.Defect != "" || (e.Estimate != nil && *e.Estimate < 0) {
+				return Metrics{}, bad
+			}
+			estimate = 0
+			if e.Estimate != nil {
+				estimate = *e.Estimate
+			}
 			if e.Suspended != 0 || active != "" || seen[e.Run] {
 				return Metrics{}, bad
 			}
 			seen[e.Run] = true
 			if e.Run == from {
+				defects = map[string]bool{}
 				found = true
 				m = Metrics{ByDay: make(map[string]map[string]*DailyUsage), CostMicros: new(int64), Tokens: new(int64)}
 				first = e.At
@@ -100,6 +118,9 @@ func MeasureFrom(r io.Reader, from string) (Metrics, error) {
 			start = e.At
 			m.Open = 1
 		case "end":
+			if e.Estimate != nil || (e.Defect != "" && !modelName.MatchString(e.Defect)) {
+				return Metrics{}, bad
+			}
 			if active != e.Run || e.At.Before(start) {
 				return Metrics{}, bad
 			}
@@ -131,19 +152,11 @@ func MeasureFrom(r io.Reader, from string) (Metrics, error) {
 				u = &DailyUsage{Tokens: new(int64), CostMicros: new(int64)}
 				m.ByDay[day][e.Model] = u
 			}
-			u.Runs++
 			work := e.At.Sub(start).Seconds() - e.Suspended
-			if e.Suspended < 0 || work < 0 {
+			if !u.record(e, work, estimate, defects) {
 				return Metrics{}, bad
 			}
 			m.SuspendedSeconds += e.Suspended
-			u.WorkSeconds += work
-			switch e.Result {
-			case "partial":
-				u.Partial++
-			case "failed", "failure", "error":
-				u.Failed++
-			}
 			if !accumulate(&u.CostMicros, e.Cost) || !accumulate(&u.Tokens, e.Tokens) {
 				return Metrics{}, bad
 			}
