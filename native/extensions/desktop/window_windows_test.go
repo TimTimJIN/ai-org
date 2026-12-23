@@ -22,6 +22,18 @@ func TestDesktop(t *testing.T) {
 	if e := v.open(); e != nil {
 		t.Fatal(e)
 	}
+	wait := func() {
+		t.Helper()
+		deadline := time.Now().Add(5 * time.Second)
+		for v.pending != nil {
+			if time.Now().After(deadline) {
+				t.Fatal("refresh timeout")
+			}
+			send(v.window, 0x113, boardTimer, 0)
+			time.Sleep(time.Millisecond)
+		}
+	}
+	wait()
 	read := func() string {
 		var b [512]uint16
 		call("GetWindowTextW", v.notice, uintptr(unsafe.Pointer(&b[0])), 512)
@@ -45,12 +57,18 @@ func TestDesktop(t *testing.T) {
 		}
 	}
 	send(v.window, 0x111, 100, v.refresh)
+	wait()
 	if send(v.list, 0x18b, 0, 0) != 41 {
 		t.Fatal(read(), len(v.data))
 	}
 	send(v.list, 0x186, 15, 0)
 	send(v.list, 0x197, 5, 0)
-	v.reload()
+	v.next = time.Time{}
+	send(v.window, 0x113, boardTimer, 0)
+	if v.pending == nil {
+		t.Fatal("timer")
+	}
+	wait()
 	if send(v.list, 0x188, 0, 0) != 15 || send(v.list, 0x18e, 0, 0) != 5 {
 		t.Fatal("lost position")
 	}
@@ -97,6 +115,7 @@ func TestDesktop(t *testing.T) {
 			}
 		}
 	}
+	wait()
 	if dir != "" {
 		call("SetFocus", v.list)
 	}
@@ -113,6 +132,7 @@ func TestDesktop(t *testing.T) {
 	}
 	v.catalog.Cases = filepath.Join(root, "missing")
 	key(13)
+	wait()
 	if !strings.Contains(read(), "確認して再度更新") || send(v.list, 0x18b, 0, 0) != 41 {
 		t.Fatal(read())
 	}
@@ -123,9 +143,65 @@ func TestDesktop(t *testing.T) {
 		t.Fatal(e)
 	}
 	key(13)
+	wait()
 	if !strings.Contains(read(), "更新しました") || send(v.list, 0x188, 0, 0) != 14 || v.data[14].Key != selected {
 		t.Fatal("recovery", read())
 	}
+	// Pump the real Windows timer without injecting a refresh command.
+	focus := call("GetFocus")
+	stamp := time.Now()
+	v.next = stamp.Add(refreshInterval)
+	if e := os.WriteFile(filepath.Join(root, selected, "STATUS.md"), []byte("状態: 未着手"), 0600); e != nil {
+		t.Fatal(e)
+	}
+	for {
+		if time.Since(stamp) > 6*time.Second {
+			t.Fatal("no automatic update")
+		}
+		var msg message
+		if call("PeekMessageW", uintptr(unsafe.Pointer(&msg)), v.window, 0x113, 0x113, 1) != 0 {
+			v.dispatch(&msg)
+		}
+		pos := send(v.list, 0x188, 0, 0)
+		if pos >= uintptr(len(v.data)) || v.data[pos].Key != selected {
+			t.Fatal("selection")
+		}
+		if v.data[pos].Label == "開始待ち" {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if time.Since(stamp) < refreshInterval || call("GetFocus") != focus {
+		t.Fatal("early timer or focus moved")
+	}
+	t.Log("automatic refresh", time.Since(stamp))
+	slow := make(chan boardResult, 1)
+	v.pending = slow
+	for range 12 {
+		send(v.window, 0x113, boardTimer, 0)
+	}
+	if v.pending != slow || v.again {
+		t.Fatal("overlap")
+	}
+	for range 3 {
+		key(13)
+	}
+	if v.pending != slow || !v.again {
+		t.Fatal("manual retry")
+	}
+	send(v.list, 0x186, 12, 0)
+	send(v.list, 0x197, 9, 0)
+	topKey, selectedKey := v.data[9].Key, v.data[12].Key
+	slow <- boardResult{rows: append([]catalog.BoardRow{{Key: "new", Title: "追加"}}, v.data...)}
+	v.tick()
+	if v.pending == nil || v.again || send(v.list, 0x188, 0, 0) != 13 || send(v.list, 0x18e, 0, 0) != 10 {
+		t.Fatal("apply during wait")
+	}
+	wait()
+	if v.data[send(v.list, 0x188, 0, 0)].Key != selectedKey || v.data[send(v.list, 0x18e, 0, 0)].Key != topKey {
+		t.Fatal("anchor")
+	}
+	v.pending = make(chan boardResult, 1)
 	key(27)
 	if call("IsWindow", v.window) != 0 {
 		t.Fatal("escape")

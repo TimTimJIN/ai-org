@@ -6,8 +6,10 @@ import (
 	"errors"
 	"fmt"
 	"runtime"
+	"slices"
 	"strings"
 	"syscall"
+	"time"
 	"unsafe"
 )
 
@@ -49,6 +51,9 @@ type view struct {
 	catalog                                                   catalog.Catalog
 	instance, window, title, refresh, list, notice, font, dpi uintptr
 	data                                                      []catalog.BoardRow
+	pending                                                   <-chan boardResult
+	again                                                     bool
+	next                                                      time.Time
 }
 
 func (v *view) px(n uintptr) uintptr { return (n*v.dpi + 48) / 96 }
@@ -90,27 +95,40 @@ func (v *view) proc(hwnd, msg, w, l uintptr) uintptr {
 			kernel.NewProc("RtlMoveMemory").Call(l+24, uintptr(unsafe.Pointer(&size)), unsafe.Sizeof(size))
 		}
 		return 0
+	case 0x113: // WM_TIMER
+		if w == boardTimer {
+			v.tick()
+			return 0
+		}
 	case 5:
 		v.layout()
 	case 0x111:
-		if w == 100 {
-			v.reload()
-			return 0
-		}
-		if w == 2 {
-			call("DestroyWindow", hwnd)
-			return 0
-		}
+		return v.command(hwnd, w, l)
 	case 2:
+		call("KillTimer", hwnd, boardTimer)
 		call("PostQuitMessage", 0)
 		return 0
 	}
 	return call("DefWindowProcW", hwnd, msg, w, l)
 }
+func (v *view) command(hwnd, w, l uintptr) uintptr {
+	switch w {
+	case 100:
+		v.refreshBoard(true)
+	case 2:
+		call("DestroyWindow", hwnd)
+	default:
+		return call("DefWindowProcW", hwnd, 0x111, w, l)
+	}
+	return 0
+}
 func (v *view) makeFont() {
 	face := wide("Yu Gothic UI")
 	v.font, _, _ = gdi.NewProc("CreateFontW").Call(0-v.px(17), 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 0, 0, uintptr(unsafe.Pointer(face)))
 	runtime.KeepAlive(face)
+}
+func (v *view) ready() bool {
+	return v.title != 0 && v.refresh != 0 && v.list != 0 && v.notice != 0
 }
 func (v *view) open() error {
 	v.instance, _, _ = kernel.NewProc("GetModuleHandleW").Call(0)
@@ -133,11 +151,14 @@ func (v *view) open() error {
 	v.refresh = v.create("BUTTON", "更新 (&R)", 0x50010001, v.window, 100)
 	v.list = v.create("LISTBOX", "案件とタスク", 0x50b10000, v.window, 102)
 	v.notice = v.create("STATIC", "", 0x50000080, v.window, 103)
-	if v.title == 0 || v.refresh == 0 || v.list == 0 || v.notice == 0 {
+	if !v.ready() {
 		return errors.New("一覧を準備できません。アプリを再起動してください。")
 	}
 	v.layout()
-	v.reload()
+	if call("SetTimer", v.window, boardTimer, pollMillis, 0) == 0 {
+		return errors.New("自動更新を開始できません。アプリを再起動してください。")
+	}
+	v.refreshBoard(true)
 	return nil
 }
 func (v *view) close() {
@@ -161,31 +182,14 @@ func line(r catalog.BoardRow) string {
 	}
 	return prefix + "［" + r.Label + "］ " + strings.Join(strings.Fields(r.Title), " ")
 }
-func (v *view) reload() {
-	rows, warnings, err := v.catalog.Board()
+func (v *view) display(rows []catalog.BoardRow, warnings []string, err error) {
 	if err != nil {
 		setText(v.notice, "更新できません。保存先を確認して再度更新してください。")
 		return
 	}
-	selected, top := send(v.list, 0x188, 0, 0), send(v.list, 0x18e, 0, 0)
-	send(v.list, 0xb, 0, 0)
-	send(v.list, 0x184, 0, 0)
-	var width uintptr
-	for i, r := range rows {
-		text := line(r)
-		p := wide(text)
-		send(v.list, 0x180, 0, uintptr(unsafe.Pointer(p)))
-		runtime.KeepAlive(p)
-		width = max(width, v.px(uintptr(len([]rune(text))+2)*18))
-		if selected < uintptr(len(v.data)) && v.data[selected].Key == r.Key {
-			send(v.list, 0x186, uintptr(i), 0)
-		}
+	if !slices.Equal(rows, v.data) {
+		v.replaceRows(rows)
 	}
-	v.data = rows
-	send(v.list, 0x194, width, 0)
-	send(v.list, 0x197, top, 0)
-	send(v.list, 0xb, 1, 0)
-	call("InvalidateRect", v.list, 0, 1)
 	status := "更新しました。上下キーで移動　Enter で更新　Esc で閉じる"
 	if len(rows) == 0 {
 		status = "表示できる案件がありません。"
@@ -194,6 +198,36 @@ func (v *view) reload() {
 		status = fmt.Sprintf("%d 件を読み込めません。案件の記録を確認して更新してください。", len(warnings))
 	}
 	setText(v.notice, status)
+}
+func (v *view) matches(i uintptr, key string) bool {
+	return i < uintptr(len(v.data)) && v.data[i].Key == key
+}
+func (v *view) replaceRows(rows []catalog.BoardRow) {
+	selected, top := send(v.list, 0x188, 0, 0), send(v.list, 0x18e, 0, 0)
+	anchor := top
+	send(v.list, 0xb, 0, 0)
+	send(v.list, 0x184, 0, 0)
+	var width uintptr
+	for i, r := range rows {
+		if v.matches(top, r.Key) {
+			anchor = uintptr(i)
+		}
+		text := line(r)
+		p := wide(text)
+		send(v.list, 0x180, 0, uintptr(unsafe.Pointer(p)))
+		runtime.KeepAlive(p)
+		width = max(width, v.px(uintptr(len([]rune(text))+2)*18))
+		if v.matches(selected, r.Key) {
+			send(v.list, 0x186, uintptr(i), 0)
+		}
+	}
+	v.data = rows
+	send(v.list, 0x194, width, 0)
+	if len(rows) > 0 {
+		send(v.list, 0x197, min(anchor, uintptr(len(rows)-1)), 0)
+	}
+	send(v.list, 0xb, 1, 0)
+	call("InvalidateRect", v.list, 0, 1)
 }
 func Run(c catalog.Catalog) error {
 	runtime.LockOSThread()
@@ -222,7 +256,7 @@ func (v *view) dispatch(m *message) {
 	if m.ID == 0x100 {
 		switch m.W {
 		case 13:
-			v.reload()
+			v.refreshBoard(true)
 			return
 		case 27:
 			call("DestroyWindow", v.window)
