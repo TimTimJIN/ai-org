@@ -17,7 +17,7 @@ func TestMeasure(t *testing.T) {
 		t.Fatal(window, err)
 	}
 	open, err := MeasureFrom(strings.NewReader(a+b+c), "b")
-	if err != nil || open.Open != 1 || open.Runs != 0 || open.Utilization != nil {
+	if err != nil || open.Open != 1 || open.Runs != 0 || open.Utilization != nil || open.UtilizationIfGapsCappedAt30s != nil {
 		t.Fatal(open, err)
 	}
 	for _, input := range []string{a + b, b + c + d, a + b + c + d + a} {
@@ -48,7 +48,7 @@ func TestSuspended(t *testing.T) {
 `
 	b := `{"case":"x","at":"2026-01-01T00:01:00Z","event":"end","run_id":"a","result":"partial","suspended_seconds":15}`
 	m, err := MeasureFrom(strings.NewReader(a+b), "a")
-	if err != nil || m.WorkSeconds != 45 || m.SuspendedSeconds != 15 || m.IdleSeconds != 0 || m.ElapsedSeconds != 60 || *m.Utilization != 0.75 || m.ByDay["2026-01-01"]["unknown"].WorkSeconds != 45 {
+	if err != nil || *m.UtilizationIfGapsCappedAt30s != 0.75 || m.WorkSeconds != 45 || m.SuspendedSeconds != 15 || m.IdleSeconds != 0 || m.ElapsedSeconds != 60 || *m.Utilization != 0.75 || m.ByDay["2026-01-01"]["unknown"].WorkSeconds != 45 {
 		t.Fatal(m, err)
 	}
 	for _, input := range []string{a + strings.Replace(b, "15", "61", 1), a + strings.Replace(b, "15", "-1", 1), strings.Replace(a, "{", `{"suspended_seconds":1,`, 1) + b} {

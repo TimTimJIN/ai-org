@@ -5,6 +5,7 @@ package autopilot
 type GapStats struct {
 	Count, Within30s    int
 	Seconds, MaxSeconds float64
+	ExcessSeconds       float64 // Sum of time above 30 seconds per interval.
 }
 
 func (g *GapStats) add(v float64) {
@@ -13,5 +14,7 @@ func (g *GapStats) add(v float64) {
 	g.MaxSeconds = max(g.MaxSeconds, v)
 	if v <= 30 {
 		g.Within30s++
+	} else {
+		g.ExcessSeconds += v - 30
 	}
 }

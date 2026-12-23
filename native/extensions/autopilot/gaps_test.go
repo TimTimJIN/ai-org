@@ -20,7 +20,7 @@ func TestGapLinks(t *testing.T) {
 	if day.Continued != m.Continued || day.Separate != m.Separate {
 		t.Fatal(day)
 	}
-	if err != nil || m.Continued != (GapStats{1, 1, 30, 30}) || m.Separate != (GapStats{1, 0, 61, 61}) || m.IdleSeconds != 91 || m.WorkSeconds != 60 || m.Within30s != 1 {
+	if err != nil || m.Continued != (GapStats{1, 1, 30, 30, 0}) || m.Separate != (GapStats{1, 0, 61, 61, 31}) || m.UtilizationIfGapsCappedAt30s == nil || *m.UtilizationIfGapsCappedAt30s != 0.5 || m.IdleSeconds != 91 || m.WorkSeconds != 60 || m.Within30s != 1 {
 		t.Fatal(m, err)
 	}
 	m, err = MeasureFrom(strings.NewReader(lines), "b")
