@@ -36,11 +36,22 @@ func (v *view) pauseState() (string, string) {
 	case "停止要求中":
 		return "", "停止報告を待っています。強制停止はしません。"
 	case "停止中":
-		return "", "この案件は停止中です。"
+		return v.directionState(r.Key)
 	}
 	return r.Key, "即時通知・強制停止はしません。"
 }
+func (v *view) directionState(key string) (string, string) {
+	if v.details.request == "" {
+		return "", "停止状態を確認中です。必要に応じて更新してください。"
+	}
+	return key, "方針を確認するまで再開しません。"
+}
 func (v *view) showPause() {
+	if v.stoppedSelection() {
+		setText(v.pause.button, "再開方針 (&P)")
+	} else {
+		setText(v.pause.button, "停止を要求 (&P)")
+	}
 	key, hint := v.pauseState()
 	var enabled uintptr
 	if key != "" {
@@ -52,6 +63,10 @@ func (v *view) showPause() {
 func (v *view) startPause() {
 	key, _ := v.pauseState()
 	if key == "" {
+		return
+	}
+	if v.stoppedSelection() {
+		v.beginDirection()
 		return
 	}
 	ch := make(chan error, 1)
@@ -78,11 +93,7 @@ func (v *view) finishPause() {
 		setText(v.notice, v.result)
 		v.showPause()
 		// Discard a read started before the request. It cannot represent the result.
-		if v.pending != nil {
-			v.pause.invalidate = true
-			return
-		}
-		v.refreshBoard(false)
+		v.refreshAfterChange()
 	default:
 	}
 }

@@ -91,7 +91,7 @@ func TestDesktop(t *testing.T) {
 	v.details.pending = delayed
 	send(v.list, 0x186, 16, 0)
 	send(v.window, 0x111, 102|(1<<16), v.list)
-	delayed <- detailResult{v.data[15].Key, "stale"}
+	delayed <- detailResult{v.data[15].Key, "stale", ""}
 	v.finishDetail()
 	if v.details.text != "" {
 		t.Fatal("stale response")
@@ -116,6 +116,16 @@ func TestDesktop(t *testing.T) {
 	v.updateDetail(v.details.text, false)
 	send(v.detail, 0xb1, 0, 0)
 	dir := os.Getenv("AI_ORG_DESKTOP_CAPTURE")
+	demoResume := dir != "" && os.Getenv("AI_ORG_CAPTURE_RESUME") == "1"
+	if demoResume {
+		v.startPause()
+		wait()
+		v.startPause()
+		if v.comment.request == "" {
+			t.Fatal("unassigned direction")
+		}
+		setText(v.comment.field, "確認後に進めてください。")
+	}
 	for _, dpi := range []uintptr{96, 144} {
 		old := v.font
 		v.dpi = dpi
@@ -137,7 +147,11 @@ func TestDesktop(t *testing.T) {
 		call("SetWindowPos", v.window, 0, ^uintptr(5999), 0, v.px(560), v.px(360), flags)
 		v.layout()
 		v.replaceRows(v.data)
-		send(v.list, 0x197, 12, 0)
+		if demoResume {
+			send(v.list, 0x197, send(v.list, 0x188, 0, 0), 0)
+		} else {
+			send(v.list, 0x197, 12, 0)
+		}
 		call("RedrawWindow", v.window, 0, 0, 0x185)
 		if dir != "" && os.Getenv("AI_ORG_CAPTURE_DRAFT") == "1" && !v.writing() {
 			v.beginComment()
@@ -161,6 +175,27 @@ func TestDesktop(t *testing.T) {
 				}
 				time.Sleep(50 * time.Millisecond)
 			}
+		}
+	}
+	if demoResume {
+		resumeID := v.comment.key
+		v.saveComment()
+		end := time.Now().Add(5 * time.Second)
+		for v.comment.saving != nil {
+			if time.Now().After(end) {
+				t.Fatal("demo timeout")
+			}
+			v.step()
+			time.Sleep(time.Millisecond)
+		}
+		store, err := casestore.Open(root, resumeID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		observed, err := editing.New(store).Observe()
+		store.Close()
+		if err != nil || observed.State != "active" || observed.Direction != "確認後に進めてください。" {
+			t.Fatal("unassigned direction missing")
 		}
 	}
 	if v.writing() {
@@ -350,6 +385,10 @@ func TestDesktop(t *testing.T) {
 		if v.data[send(v.list, 0x188, 0, 0)].Label != "停止要求中" {
 			t.Fatal("pause label")
 		}
+		v.startPause()
+		if v.writing() {
+			t.Fatal("early resume")
+		}
 		if _, e = manager.AcknowledgePause(token, *st.RequestID); e != nil {
 			t.Fatal(e)
 		}
@@ -359,9 +398,10 @@ func TestDesktop(t *testing.T) {
 			t.Fatal("ack label")
 		}
 		v.startPause()
-		if v.pause.pending != nil {
-			t.Fatal("repeat")
+		if !v.writing() || v.comment.request != *st.RequestID {
+			t.Fatal("request not captured")
 		}
+		checkResume(t, &v, manager, token, *st.RequestID, wait)
 		send(v.list, 0x186, 0, 0)
 		v.selectDetail()
 		v.startPause()
@@ -373,5 +413,72 @@ func TestDesktop(t *testing.T) {
 	key(27)
 	if call("IsWindow", v.window) != 0 {
 		t.Fatal("escape")
+	}
+}
+func checkResume(t *testing.T, v *view, m *editing.Manager, token, first string, wait func()) {
+	t.Helper()
+	save := func() {
+		v.saveComment()
+		end := time.Now().Add(5 * time.Second)
+		for v.comment.saving != nil {
+			if time.Now().After(end) {
+				t.Fatal("resume timeout")
+			}
+			v.step()
+			time.Sleep(time.Millisecond)
+		}
+	}
+	setText(v.comment.field, "古い方針")
+	if _, e := m.Resume(first, "元の方針"); e != nil {
+		t.Fatal(e)
+	}
+	if _, e := m.RequestPause(); e != nil {
+		t.Fatal(e)
+	}
+	next, e := m.Observe()
+	if e != nil || next.RequestID == nil {
+		t.Fatal(e)
+	}
+	if _, e = m.AcknowledgePause(token, *next.RequestID); e != nil {
+		t.Fatal(e)
+	}
+	save()
+	st, e := m.Observe()
+	if e != nil || st.Phase != "acknowledged" || st.Direction != "元の方針" || v.commentText() != "古い方針" {
+		t.Fatal("stale request")
+	}
+	v.back(true)
+	v.back(true)
+	v.refreshBoard(false)
+	wait()
+	v.startPause()
+	if v.comment.request != *next.RequestID {
+		t.Fatal("new request")
+	}
+	save()
+	wait()
+	st, e = m.Observe()
+	if e != nil || st.State != "active" || !st.Needs || st.Direction != "元の方針" {
+		t.Fatal("inherit")
+	}
+	if _, e = m.RequestPause(); e != nil {
+		t.Fatal(e)
+	}
+	current, e := m.Observe()
+	if e != nil || current.RequestID == nil {
+		t.Fatal(e)
+	}
+	if _, e = m.AcknowledgePause(token, *current.RequestID); e != nil {
+		t.Fatal(e)
+	}
+	v.refreshBoard(false)
+	wait()
+	v.startPause()
+	setText(v.comment.field, "新しい方針")
+	save()
+	wait()
+	st, e = m.Observe()
+	if e != nil || st.State != "active" || !st.Needs || st.Direction != "新しい方針" {
+		t.Fatal("direction")
 	}
 }

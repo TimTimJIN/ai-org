@@ -10,7 +10,7 @@ import (
 
 type composer struct {
 	button, field uintptr
-	key           string
+	key, request  string
 	discard       bool
 	confirmedText string
 	saving        <-chan error
@@ -31,6 +31,7 @@ func (v *view) beginComment() {
 	}
 	v.comment.key = v.data[i].Key
 	v.showPause()
+	send(v.list, 0x197, i, 0)
 	call("EnableWindow", v.list, 0)
 	call("ShowWindow", v.detail, 0)
 	call("ShowWindow", v.comment.field, 5)
@@ -43,6 +44,7 @@ func (v *view) beginComment() {
 func (v *view) endComment(result string) {
 	c := &v.comment
 	c.key = ""
+	c.request = ""
 	c.discard = false
 	c.confirmedText = ""
 	setText(c.field, "")
@@ -73,7 +75,7 @@ func (v *view) back(explicit bool) {
 	c.discard = true
 	c.confirmedText = v.commentText()
 	setText(v.refresh, "破棄して戻る")
-	setText(v.notice, "未保存です。入力を残すには「保存」を押してください。自動送信しません。")
+	setText(v.notice, "未保存です。破棄しない場合は入力を続けてください。")
 	call("SetFocus", c.field)
 }
 func (v *view) closeRequest() {
@@ -96,13 +98,22 @@ func (v *view) saveComment() {
 		return
 	}
 	text := strings.TrimSpace(strings.ReplaceAll(v.commentText(), "\r\n", "\n"))
-	if text == "" || utf8.RuneCountInString(text) > 12000 {
+	if utf8.RuneCountInString(text) > 12000 {
+		setText(v.notice, "12,000文字以内で入力してください。")
+		return
+	}
+	if text == "" && c.request == "" {
 		setText(v.notice, "1〜12,000文字で入力してください。自動送信しません。")
 		return
 	}
 	ch := make(chan error, 1)
 	c.saving = ch
 	send(c.field, 0xcf, 1, 0)
+	if c.request != "" {
+		setText(v.notice, "再開方針を保存しています。")
+		go func(root, key, request string) { ch <- resumeCase(root, key, request, text) }(v.catalog.Cases, c.key, c.request)
+		return
+	}
 	setText(v.notice, "保存中です。自動送信しません。")
 	go func(store catalog.Catalog, id string) { _, e := store.Feedback(id, text); ch <- e }(v.catalog, c.key)
 }
@@ -112,6 +123,10 @@ func (v *view) finishSave() {
 	case err := <-c.saving:
 		c.saving = nil
 		send(c.field, 0xcf, 0, 0)
+		if c.request != "" {
+			v.resumeResult(err)
+			return
+		}
 		if err != nil {
 			c.discard = false
 			setText(v.refresh, "戻る (&R)")

@@ -9,11 +9,11 @@ import (
 
 const chooseCase = "一覧から案件を選ぶと、ここに詳細が表示されます。"
 
-type detailResult struct{ key, text string }
+type detailResult struct{ key, text, request string }
 type detailState struct {
-	key, text string
-	pending   <-chan detailResult
-	repeat    bool
+	key, text, request string
+	pending            <-chan detailResult
+	repeat             bool
 }
 
 func detailText(c catalog.Catalog, key string) string {
@@ -45,6 +45,7 @@ func (v *view) selectDetail() {
 	if d.key != key {
 		d.key = key
 		d.text = ""
+		d.request = ""
 		if key == "" {
 			setText(v.detail, chooseCase)
 		} else {
@@ -60,13 +61,23 @@ func (v *view) selectDetail() {
 	}
 	ch := make(chan detailResult, 1)
 	d.pending = ch
-	go func(c catalog.Catalog) { ch <- detailResult{key, detailText(c, key)} }(v.catalog)
+	go func(c catalog.Catalog, stopped bool) {
+		result := detailResult{key: key, text: detailText(c, key)}
+		if stopped {
+			result.request = resumable(c.Cases, key)
+		}
+		ch <- result
+	}(v.catalog, v.stoppedSelection())
 }
 func (v *view) finishDetail() {
 	d := &v.details
 	select {
 	case result := <-d.pending:
 		d.pending = nil
+		if result.key == d.key {
+			d.request = result.request
+			v.showPause()
+		}
 		if result.key == d.key && result.text != d.text {
 			v.updateDetail(result.text, d.text != "")
 			d.text = result.text
