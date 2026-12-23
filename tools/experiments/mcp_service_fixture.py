@@ -297,6 +297,36 @@ def main(source, reference):
                 ("request_research", ids[0], outcome) for _ in range(4) for outcome in ("attempt", "ok")]:
             raise ValueError("research audit")
         print("PASS bidirectional research receipts, queue metadata and 163 journal entries")
+        # Compare restart state with rc.11. A pre-set stop event prevents any
+        # legacy worker dispatch. The native probe does not run an adapter.
+        terminal_id = "d" * 32
+        for state in (old, new):
+            with state.connect() as db:
+                db.execute("INSERT INTO jobs VALUES(?,?,?,?,?,?,?,?,?)",
+                           (terminal_id, "one", ids[0], "probe", "", "running", "", 1, 1))
+            marker = dict(id=terminal_id, status="completed", detail="Approved artifact available")
+            (state.directory / ("terminal-" + terminal_id + ".json")).write_text(json.dumps(marker))
+        with old.connect() as db:
+            db.execute("INSERT INTO jobs VALUES(?,?,?,?,?,?,?,?,?)",
+                       (queued["job_id"], "one", ids[0], "probe", "", "running", "", 1, 1))
+        svc.stop_event.set()
+        svc.start_worker()
+        svc.close()
+        subprocess.run(["go", "test", "-count=1", "-run", "^TestLegacyWorker$", "./extensions/mcp"],
+                       cwd=source / "native", check=True, timeout=90,
+                       env={**os.environ, "AI_ORG_WORKER_FIXTURE": str(new.directory)})
+
+        def restarted(state):
+            with state.connect() as db:
+                return [tuple(row) for row in db.execute(
+                    "SELECT id,status,detail FROM jobs WHERE id IN (?,?) ORDER BY id",
+                    (terminal_id, queued["job_id"]))]
+
+        if restarted(new) != restarted(old) or {r[1] for r in restarted(new)} != {"completed", "interrupted"}:
+            raise ValueError("restart mismatch")
+        if journal(new)[163:] != [(164, "worker", "one", "job.start", queued["job_id"], "ok")]:
+            raise ValueError("worker history")
+        print("PASS worker claim, restart with and without terminal evidence and 164 journal entries")
         print("PASS 35 responses and 61 ordered journal entries")
 
 

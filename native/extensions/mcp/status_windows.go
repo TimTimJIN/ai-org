@@ -59,16 +59,25 @@ func (s Store) FixtureStatus(ctx context.Context) (OfflineStatus, error) {
 // Match the legacy server's nonblocking exclusive lock on byte zero.
 // Hold it until after commit. Windows releases the lock on handle close.
 func (s Store) ArchiveWhileStopped(ctx context.Context) (ArchiveResult, error) {
+	var result ArchiveResult
+	e := s.whileStopped(func() error {
+		var err error
+		result, err = s.ArchiveAudit(ctx)
+		return err
+	})
+	return result, e
+}
+func (s Store) whileStopped(fn func() error) error {
 	lock := filepath.Join(filepath.Dir(s.Path), "server.lock")
 	f, err := os.OpenFile(lock, os.O_RDWR|os.O_CREATE, 0600)
 	if err != nil {
-		return ArchiveResult{}, ErrStorage
+		return ErrStorage
 	}
 	defer f.Close()
 	var ov syscall.Overlapped
 	ok, _, _ := kernel.NewProc("LockFileEx").Call(f.Fd(), 3, 0, 1, 0, uintptr(unsafe.Pointer(&ov)))
 	if ok == 0 {
-		return ArchiveResult{}, ErrStorage
+		return ErrStorage
 	}
-	return s.ArchiveAudit(ctx)
+	return fn()
 }
