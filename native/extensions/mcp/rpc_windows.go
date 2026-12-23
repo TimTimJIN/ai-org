@@ -12,10 +12,11 @@ import (
 // OfflineSession handles one JSON-RPC message at a time, without a transport.
 // Construct a separate session per verified caller.
 type OfflineSession struct {
-	gate   chan struct{}
-	queue  ResearchQueue
-	caller Principal
-	phase  int
+	gate      chan struct{}
+	queue     ResearchQueue
+	caller    Principal
+	phase     int
+	stateless bool
 }
 
 func (q ResearchQueue) OfflineSession(p Principal) *OfflineSession {
@@ -148,7 +149,7 @@ func (s *OfflineSession) request(ctx context.Context, id json.RawMessage, method
 	case "initialize":
 		return s.initialize(id, params)
 	}
-	if s.phase != 2 {
+	if !s.stateless && s.phase != 2 {
 		return rpcReply(id, nil, -32002)
 	}
 	switch method {

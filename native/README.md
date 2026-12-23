@@ -135,6 +135,10 @@ Windowsで native 直下から `go run ./cmd/mcp-offline tool-contracts` を実�
 
 プロセスをまたぐ再送と復旧は `go test -count=10 -run '^TestMCPProcessRecovery$' ./extensions/mcp` で検証する。各回で一時DBを用意し、下書き登録・案件確定の各操作について、ファイル作成後の未コミット時とコミット後の応答送信前に専用子プロセスを強制終了する。前者は内部の書き込み処理を直接呼び、後者はパイプ経由で呼び出す。確定途中の `published_unbound` は同じ下書きIDでの再送後に解消することを確認する。各操作をさらに4プロセスから並行再送する。監査はコミット済みの要求各5回の開始・成功で計20件。電源断や異なる内容での復旧はこの試験の対象外。
 
+HTTP は `go test -count=10 -run '^TestHTTP' ./extensions/mcp` で隔離確認する。TestHTTPProxy はループバックの一時 TLS リバースプロキシからローカル HTTP サーバーへ Host と Origin を保って転送する。リクエストごとに試験用の検証器で呼び出し元を判定する。初期化と再送を確認し、終了時に両サーバーを閉じる。外部トンネルや公開 DNS は使わない。
+
+`OfflineHTTP` の対象はステートレスな POST /mcp と JSON 応答。本文は64 KiBまで、同一枠の読み込みは同時4件まで、1分あたりの受付は検証済みクライアントごとに120件、未検証全体で60件。HTTP のテスト用ハンドラーを単体で公開しない。実際の OAuth、公開経路、拒否イベントの集計はこの試験の範囲外。
+
 Pythonを使わずに一連の動作を確認するには、Windowsで native 直下から `go run ./cmd/mcp-offline self-test` を実行する。ビルド済みなら `mcp-offline.exe self-test` だけでよい。OSの一時フォルダーに新しい合成DBを作り、下書き受付・確定・調査受付・模擬報告の登録・履歴9件の退避と検証を行う。外部モデルや本番サービスには接続しない。
 
 空の合成DBを作る場合は `new-fixture` を使う。どちらも既存の保存先を引数に取らない。出力された `fixture` のパスは `mcp-offline.exe --fixture DIR status` などで再利用できる。手動実行した合成フォルダーは試験後も残る。旧版との比較にはリポジトリ直下で `python -B tools/experiments/mcp_init_fixture.py . <信頼済み旧版のルート>` を使う。
