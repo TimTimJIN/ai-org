@@ -44,6 +44,9 @@ func (s Store) projectAllowed(principal Principal, project string) bool {
 }
 func (s Store) actionAllowed(principal Principal, project, action string) bool {
 	required := "cases:read"
+	if action == "register_case" {
+		required = "cases:write"
+	}
 	if action == "list_artifacts" || action == "get_artifact" {
 		required = "artifacts:read"
 	}

@@ -176,6 +176,26 @@ def main(source, reference):
         if journal(new)[61:] != expected:
             raise ValueError("publication audit mismatch")
         print("PASS legacy/native publish, replace, repeat, readback and 63 journal entries")
+        writer = SimpleNamespace(subject="one", client_id="client", scopes=["cases:write"])
+        args = dict(title=' 受付😀 "&" ', objective="試験\n<test>\t\\", acceptance="一致", request_key="retry-a")
+        first = local.call(writer, "one", "register_case", args)
+        (new.directory / "register.json").write_text(
+            json.dumps(dict(input=args, expected=first)), encoding="utf-8")
+        subprocess.run(["go", "test", "-count=1", "-run", "^TestLegacyRegister$", "./extensions/mcp"],
+                       cwd=source / "native", check=True, timeout=90,
+                       env={**os.environ, "AI_ORG_REGISTER_FIXTURE": str(new.directory)})
+        native = json.loads((new.directory / "receipt.json").read_bytes())
+        args["request_key"] = "retry-b"
+        if local.call(writer, "one", "register_case", args) != native:
+            raise ValueError("legacy replay")
+        draft = new.directory / "inbox" / (native["draft_id"] + ".json")
+        if json.loads(draft.read_bytes()) != {k: args[k].strip() for k in ("title", "objective", "acceptance")}:
+            raise ValueError("draft fields")
+        expected = [(seq, "client", "one", "register_case", "", "attempt" if seq % 2 == 0 else "ok")
+                    for seq in range(64, 72)]
+        if journal(new)[63:] != expected:
+            raise ValueError("registration audit mismatch")
+        print("PASS bidirectional registration replay, normalized draft and 71 journal entries")
         print("PASS 35 responses and 61 ordered journal entries")
 
 

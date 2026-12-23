@@ -19,7 +19,7 @@ func (s Store) recordLookup(ctx context.Context, p Principal, project, action, i
 		if !jobID.MatchString(id) {
 			id = ""
 		}
-	case "list_cases":
+	case "list_cases", "register_case":
 		id = ""
 	case "get_progress", "list_artifacts":
 		if !validCase.MatchString(id) {
