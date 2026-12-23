@@ -35,6 +35,8 @@ func cell(s string) string {
 	return s
 }
 
+var reportField = regexp.MustCompile("^(状態|更新)[：:](.+)$")
+
 func row(s *casestore.Store, title string, include bool) string {
 	state, updated := "（載せない設定）", "—"
 	if include {
@@ -46,11 +48,11 @@ func row(s *casestore.Store, title string, include bool) string {
 			if i >= 15 {
 				break
 			}
-			k, v, ok := strings.Cut(strings.Replace(strings.TrimSpace(line), "：", ":", 1), ":")
-			if !ok || seen[k] {
+			match := reportField.FindStringSubmatch(strings.TrimSpace(line))
+			if match == nil || seen[match[1]] {
 				continue
 			}
-			v = strings.TrimSpace(v)
+			k, v := match[1], strings.TrimSpace(match[2])
 			if v == "" {
 				continue
 			}
@@ -74,7 +76,7 @@ func row(s *casestore.Store, title string, include bool) string {
 			holder = *v.Owner
 		}
 		if strings.HasPrefix(v.Turn, "担当予定：") {
-			roles = strings.TrimPrefix(strings.SplitN(v.Turn, "。", 2)[0], "担当予定：")
+			roles = strings.Replace(strings.TrimPrefix(strings.SplitN(v.Turn, "。", 2)[0], "担当予定："), " → ", "／", 1)
 		}
 	}
 	count := 0
@@ -108,7 +110,7 @@ func reportCommand(args []string, out io.Writer) error {
 		return e
 	}
 	var b strings.Builder
-	fmt.Fprintf(&b, "# 案件の一覧（%s 時点の写し）\n%s\n\n正本はデータフォルダーの案件記録。この一覧を編集しても案件には反映されません。\n\n", time.Now().Format("2006-01-02 15:04"), marker)
+	fmt.Fprintf(&b, "# 案件の一覧（%s 時点の写し）\n%s\n\n正本はデータフォルダーの案件記録。この一覧は写しで、ここを編集しても案件には反映されない。\n\n", time.Now().Format("2006-01-02 15:04"), marker)
 	b.WriteString("| 案件 | 状態（STATUS） | 進行 | 編集権 | 担当予定 | STATUS の更新 | レビュー記録 |\n| --- | --- | --- | --- | --- | --- | --- |\n")
 	warnings := len(all["warnings"].([]string))
 	for _, task := range all["cases"].([]catalog.Record) {
@@ -121,7 +123,7 @@ func reportCommand(args []string, out io.Writer) error {
 		s.Close()
 	}
 	if warnings > 0 {
-		fmt.Fprintf(&b, "\n読み取れなかった案件が %d 件あります。\n", warnings)
+		fmt.Fprintf(&b, "\n読み取れなかった案件が %d 件あります（詳細はデータフォルダーで確認）。\n", warnings)
 	}
 	if *path == "" {
 		_, e = io.WriteString(out, b.String())

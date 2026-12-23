@@ -86,3 +86,15 @@ func TestReport(t *testing.T) {
 		}
 	}
 }
+
+func TestReportAttachmentReference(t *testing.T) {
+	id, _ := setup(t)
+	root := filepath.Join(os.Getenv("AI_ORG_DATA"), "cases", id)
+	const ref = "添付：確認／[資料](outputs/資料.md)"
+	check(t, os.WriteFile(filepath.Join(root, "STATUS.md"), []byte("状態: 添付：確認|[資料](outputs/資料.md)\r\n更新：日付：朝\r\n状態: 古い"), 0600))
+	var b bytes.Buffer
+	check(t, run([]string{"report", "--include-status"}, &b))
+	if !strings.Contains(b.String(), ref) || !strings.Contains(b.String(), "日付：朝") || strings.Contains(b.String(), "古い") {
+		t.Fatal(b.String())
+	}
+}
