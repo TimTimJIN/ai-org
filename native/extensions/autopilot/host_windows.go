@@ -283,39 +283,7 @@ func (h QueueHost) dispatch(ctx context.Context, job Invocation, at time.Time, p
 	if e != nil || !owned() || EndPending(h.Root, h.Cases, h.Case, job.Run, os.Getpid(), row) != nil || !ok {
 		return Position{}, ErrBlocked
 	}
-	return SaveCompletion(h.Root, c, os.Getpid(), func() bool {
-		return ready(job.Project) && h.paired(job, at.Format("2006-01-02"), start, row)
-	})
-}
-
-// Recheck both journals after the last admission callback. A divergent
-// journal leaves the reservation pending for explicit reconciliation.
-func (h QueueHost) paired(job Invocation, day string, start, end []byte) bool {
-	st, err := h.Cases.Lstat(job.Case)
-	if err != nil || !st.IsDir() {
-		return false
-	}
-	folder, err := h.Cases.OpenRoot(job.Case)
-	if err != nil {
-		return false
-	}
-	defer folder.Close()
-	name := "runs/" + day + ".jsonl"
-	if !safeJournal(folder, caseJournal) || !safeJournal(h.Root, name) {
-		return false
-	}
-	tail := append(bytes.Clone(end), '\n')
-	mirror, err := read(folder, caseJournal, "")
-	if err != nil || !bytes.HasSuffix(mirror, tail) || !acceptRecord(bytes.TrimSuffix(mirror, tail), job.Case, job.Run, start) {
-		return false
-	}
-	daily, err := read(h.Root, name, "")
-	if err != nil || !bytes.HasSuffix(daily, tail) {
-		return false
-	}
-	prior := matchingStart(bytes.TrimSuffix(daily, tail), endRecord{Case: job.Case, Run: job.Run, Day: day, Step: job.Step, Mode: "unattended"})
-	current, err := h.Cases.Lstat(job.Case)
-	return err == nil && os.SameFile(st, current) && bytes.Equal(prior, start)
+	return savePaired(h.Root, h.Cases, c, os.Getpid(), func() bool { return ready(job.Project) }, journalPair{start, row})
 }
 
 func (h QueueHost) hold(job Invocation) error {

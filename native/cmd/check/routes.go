@@ -66,7 +66,20 @@ func isolatedRoutes() {
 	}
 	put("autopilot/results/worker.json", `{"kind":"done","outcome":"done","run_id":"relay"}`)
 	call("ai-org", "", `"next":1,"pending":""`, "autopilot", "queue-confirm", id, "worker", "relay", "one", digest, "0", "0")
-	call("ai-org", "", `"next":1,"pending":""`, "autopilot", "queue-save", id, "worker", "relay", "one", digest, "0", "0")
+	saveArgs := []string{"autopilot", "queue-save", id, "worker", "relay", "one", digest, "0", "0"}
+	mirror := "cases/" + id + "/autopilot.jsonl"
+	state := path("autopilot/queue-" + id + ".state.json")
+	pending := read(state)
+	put(mirror, string(start))
+	reject := exec.Command(bin("ai-org"), saveArgs...)
+	reject.Dir = dir
+	reject.Env = []string{"PATH=" + tools, "SYSTEMROOT=" + os.Getenv("SYSTEMROOT"), "AI_ORG_DATA=" + dir, "TEMP=" + dir, "TMP=" + dir, "USERPROFILE=" + dir}
+	if err := reject.Run(); err == nil || reject.ProcessState == nil || reject.ProcessState.ExitCode() != 1 || !bytes.Equal(read(state), pending) {
+		panic("cursor advanced without mirrored end")
+	}
+	fmt.Println("Missing case journal end blocked")
+	put(mirror, string(read(path(journal))))
+	call("ai-org", "", `"next":1,"pending":""`, saveArgs...)
 	if !bytes.Contains(read(path("autopilot/queue-"+id+".state.json")), []byte(`"next":1,"pending":""`)) {
 		panic("position not saved")
 	}

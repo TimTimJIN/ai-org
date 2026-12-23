@@ -146,7 +146,12 @@ func completeQueueCommand(root *os.Root, cases string, args []string, out io.Wri
 	available := func() bool { return caseAvailable(cases, c.Case) }
 	var position autopilot.Position
 	if args[0] == "queue-save" {
-		position, err = autopilot.SaveCompletion(root, c, os.Getppid(), available)
+		folders, e := os.OpenRoot(cases)
+		if e != nil {
+			return autopilot.ErrBlocked
+		}
+		defer folders.Close()
+		position, err = autopilot.SaveCompletion(root, folders, c, os.Getppid(), available)
 	} else {
 		position, err = autopilot.CompletedCursor(root, c)
 		if err == nil && !available() {

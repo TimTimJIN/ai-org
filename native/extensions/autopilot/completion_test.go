@@ -86,7 +86,7 @@ func TestCompletedCursor(t *testing.T) {
 	ok := func() bool { return true }
 	unchanged := func(owner int, check func() bool) {
 		t.Helper()
-		if _, err := SaveCompletion(r, c, owner, check); err == nil {
+		if _, err := SaveCompletion(r, r, c, owner, check); err == nil {
 			t.Fatal("unexpected write")
 		}
 		if raw, e := r.ReadFile(base + ".state.json"); e != nil || string(raw) != state {
@@ -98,6 +98,33 @@ func TestCompletedCursor(t *testing.T) {
 		unchanged(123, ok)
 	}
 	put(ledger, start+end)
+	if e := r.Mkdir(id, 0700); e != nil {
+		t.Fatal(e)
+	}
+	mirror := id + "/" + caseJournal
+	unchanged(123, ok)
+	for _, bad := range []string{start, end, end + start, start + end + end, start + start + end, start + end[:len(end)-1], start + common + "\"event\":\"end\",\"kind\":\"other\"}\n"} {
+		put(mirror, bad)
+		unchanged(123, ok)
+	}
+	put(mirror, start+end)
+	unchanged(123, func() bool {
+		if present(r, base+".state.json.committing") {
+			put(mirror, start)
+		}
+		return true
+	})
+	put(mirror, start+end)
+	unchanged(123, func() bool {
+		if present(r, base+".state.json.committing") {
+			newer := start + common + "\"event\":\"end\",\"kind\":\"done\",\"exit_code\":0,\"hold\":false,\"relay_run_id\":\"relay\",\"minutes\":2}\n"
+			put(ledger, newer)
+			put(mirror, newer)
+		}
+		return true
+	})
+	put(ledger, start+end)
+	put(mirror, start+end)
 	unchanged(0, ok)
 	unchanged(124, ok)
 	unchanged(123, nil)
@@ -146,16 +173,16 @@ func TestCompletedCursor(t *testing.T) {
 		t.Fatal(err)
 	}
 	var nested error
-	p, e = SaveCompletion(r, c, 123, func() bool {
+	p, e = SaveCompletion(r, r, c, 123, func() bool {
 		if present(r, tmp) {
-			_, nested = SaveCompletion(r, c, 123, ok)
+			_, nested = SaveCompletion(r, r, c, 123, ok)
 		}
 		return true
 	})
 	if e != nil || p.Next != 1 || nested == nil || present(r, tmp) {
 		t.Fatal("commit", e, nested)
 	}
-	if _, err := SaveCompletion(r, c, 123, ok); err == nil {
+	if _, err := SaveCompletion(r, r, c, 123, ok); err == nil {
 		t.Fatal("replayed")
 	}
 	if raw, e := r.ReadFile(base + ".state.json"); e != nil || string(raw) != `{"digest":"`+c.Digest+`","next":1,"pending":""}`+"\n" {
