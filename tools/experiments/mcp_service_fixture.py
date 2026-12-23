@@ -352,6 +352,24 @@ def main(source, reference):
         if len(journal(new)) != 167:
             raise ValueError("unexpected finish audit")
         print("PASS legacy recovery from native terminal evidence, status preservation and 167 journal entries")
+        inquiry["request_key"] = "approved-report"
+        report_job = local.call(researcher, "one", "request_research", inquiry)
+        subprocess.run(["go", "test", "-count=1", "-run", "^TestLegacyReport$", "./extensions/mcp"],
+                       cwd=source / "native", check=True, timeout=90,
+                       env={**os.environ, "AI_ORG_REPORT_FIXTURE": str(new.directory)})
+        filename = "research-" + report_job["job_id"] + ".md"
+        with new.connect() as db:
+            published = db.execute("SELECT id FROM artifacts WHERE project='one' AND case_id=? AND name=?",
+                                   (ids[0], filename)).fetchone()[0]
+        reply = local.fetch_artifact("one", dict(artifact_id=published, offset=0))
+        if base64.b64decode(reply["data"], validate=True).decode() != "# 合成報告😀\nverified":
+            raise ValueError("worker artifact")
+        if [row[1:] for row in journal(new)[169:]] != [
+                ("worker", "one", "job.start", report_job["job_id"], "ok"),
+                ("worker", "one", "artifact.publish", published, "ok"),
+                ("worker", "one", "job.finish", report_job["job_id"], "completed")]:
+            raise ValueError("publication history")
+        print("PASS worker publication, legacy readback and 172 journal entries")
         print("PASS 35 responses and 61 ordered journal entries")
 
 

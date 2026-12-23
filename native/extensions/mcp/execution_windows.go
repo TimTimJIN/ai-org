@@ -22,9 +22,12 @@ type execution struct {
 }
 
 func (w ResearchWorker) RunFixture(ctx context.Context, adapter FixtureAdapter) (WorkerStep, error) {
+	return w.runFixture(ctx, adapter, nil)
+}
+func (w ResearchWorker) runFixture(ctx context.Context, adapter FixtureAdapter, report FixtureReport) (WorkerStep, error) {
 	s := w.Queue.Service.DB
 	dir := filepath.Dir(s.Path)
-	if adapter == nil || !fixtureRoot(dir) || !fixtureRoot(filepath.Dir(w.Queue.Service.Cases)) {
+	if (adapter == nil && report == nil) || !fixtureRoot(dir) || !fixtureRoot(filepath.Dir(w.Queue.Service.Cases)) {
 		return WorkerStep{}, ErrStorage
 	}
 	var step WorkerStep
@@ -36,7 +39,7 @@ func (w ResearchWorker) RunFixture(ctx context.Context, adapter FixtureAdapter) 
 			return err
 		}
 		run := execution{worker: w, job: j}
-		status, detail := run.execute(ctx, adapter)
+		status, detail := run.execute(ctx, adapter, report)
 		step.Status = status
 		// Stop requests cancel work, not the bounded terminal bookkeeping.
 		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
@@ -71,7 +74,7 @@ func fixtureRoot(dir string) bool {
 	return e == nil && string(b) == "temporary-only"
 }
 
-func (r *execution) execute(ctx context.Context, adapter FixtureAdapter) (status, detail string) {
+func (r *execution) execute(ctx context.Context, adapter FixtureAdapter, report FixtureReport) (status, detail string) {
 	f, e := casestore.Open(r.worker.Queue.Service.Cases, r.job.Case)
 	if e != nil {
 		return "failed", "Case unavailable"
@@ -91,18 +94,7 @@ func (r *execution) execute(ctx context.Context, adapter FixtureAdapter) (status
 			statusErr = r.writeStatus(f, status, detail)
 		}
 		stopped, err := r.release()
-		if err != nil {
-			status, detail = "interrupted", "Local status/claim cleanup needs inspection; no automatic recovery"
-		} else if stopped || ctx.Err() != nil {
-			status, detail = "stopped", "Stopped without automatic retry"
-		} else if statusErr != nil {
-			if status == "completed" {
-				status = "completed_cleanup_required"
-			} else {
-				status = "interrupted"
-			}
-			detail = "Local status/claim cleanup needs inspection; no automatic recovery"
-		}
+		status, detail = cleanupOutcome(status, detail, report != nil, stopped || ctx.Err() != nil, err, statusErr)
 	}()
 	if !r.ready() {
 		return "cancelled", "Authority or stop generation changed before start"
@@ -118,12 +110,24 @@ func (r *execution) execute(ctx context.Context, adapter FixtureAdapter) (status
 		}
 		return nil
 	}
-	err := adapter(ctx, task, check)
+	var body []byte
+	var err error
+	if report != nil {
+		body, err = report(ctx, task, check)
+	} else {
+		err = adapter(ctx, task, check)
+	}
 	if check() != nil {
 		return "stopped", "Stopped without automatic retry"
 	}
 	if err != nil {
 		return "failed", "Research did not complete"
+	}
+	if report != nil {
+		if err = r.publishReport(ctx, f, task, body); err != nil {
+			return "failed", "Research publication did not complete"
+		}
+		return "completed", "Approved artifact available"
 	}
 	return "completed", "Synthetic adapter completed"
 }
@@ -150,14 +154,10 @@ func (r *execution) task(ctx context.Context) (string, error) {
 	if ctx.Err() != nil || !r.worker.clientAllowed(j) {
 		return "", ErrDenied
 	}
-	const current = `SELECT j.task FROM jobs j JOIN cases c ON j.project=c.project AND j.case_id=c.case_id
- JOIN job_authority a ON j.id=a.id
- WHERE j.id=? AND j.project=? AND j.case_id=? AND j.profile=? AND j.status='running'
- AND a.client=? AND a.control_id=?`
 	var b []byte
 	e := withDB(r.worker.Queue.Service.DB.Path, readOnly, func(db connection) error {
 		var err error
-		b, err = db.one(current, j.ID, j.Project, j.Case, j.Profile, *j.Client, *j.Control)
+		b, err = j.runningTask(db)
 		return err
 	})
 	if e != nil || !(ResearchInput{j.Case, j.Profile, "fixture", string(b)}).valid() {
@@ -197,4 +197,32 @@ func (r *execution) release() (bool, error) {
 		}
 	}
 	return stopped, ErrOperation
+}
+
+func (j workerJob) runningTask(db connection) ([]byte, error) {
+	const current = `SELECT j.task FROM jobs j JOIN cases c ON j.project=c.project AND j.case_id=c.case_id
+ JOIN job_authority a ON j.id=a.id
+ WHERE j.id=? AND j.project=? AND j.case_id=? AND j.profile=? AND j.status='running'
+ AND a.client=? AND a.control_id=?`
+	return db.one(current, j.ID, j.Project, j.Case, j.Profile, *j.Client, *j.Control)
+}
+
+func cleanupOutcome(status, detail string, report, stopped bool, releaseErr, statusErr error) (string, string) {
+	const inspect = "Local status/claim cleanup needs inspection; no automatic recovery"
+	if report && status == "completed" && (releaseErr != nil || stopped || statusErr != nil) {
+		return "completed_cleanup_required", "Approved artifact available; inspect local status and claim"
+	}
+	if releaseErr != nil {
+		return "interrupted", inspect
+	}
+	if stopped {
+		return "stopped", "Stopped without automatic retry"
+	}
+	if statusErr == nil {
+		return status, detail
+	}
+	if status == "completed" {
+		return "completed_cleanup_required", inspect
+	}
+	return "interrupted", inspect
 }

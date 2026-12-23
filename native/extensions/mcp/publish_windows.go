@@ -55,7 +55,7 @@ func (s CaseService) PublishLocal(ctx context.Context, project, id, name string)
 	var key string
 	err = s.DB.changeJournal(ctx, func(db connection, root *os.Root) error {
 		var e error
-		key, e = publish(ctx, db, root, project, meta)
+		key, e = publish(ctx, db, root, project, meta, "local-operator")
 		return e
 	})
 	if err != nil {
@@ -83,7 +83,7 @@ func currentPublication(db connection, project string, meta published) (string, 
 	return string(key), nil
 }
 
-func publish(ctx context.Context, db connection, root *os.Root, project string, meta published) (string, error) {
+func publish(ctx context.Context, db connection, root *os.Root, project string, meta published, actor string) (string, error) {
 	if _, e := db.one(boundCaseSQL, project, meta.Case); e != nil {
 		return "", e
 	}
@@ -103,7 +103,7 @@ func publish(ctx context.Context, db connection, root *os.Root, project string, 
 		return "", e
 	}
 	now := time.Now()
-	event := auditEvent{Actor: "local-operator", Project: project, Action: "artifact.publish", Target: key, Outcome: "ok", At: float64(now.Unix()) + float64(now.Nanosecond())/1e9}
+	event := auditEvent{Actor: actor, Project: project, Action: "artifact.publish", Target: key, Outcome: "ok", At: float64(now.Unix()) + float64(now.Nanosecond())/1e9}
 	if e := appendEvent(ctx, db, root, event); e != nil {
 		return "", e
 	}
