@@ -78,6 +78,10 @@ func current(store *casestore.Store) bool {
 }
 
 func run(args []string, out io.Writer) error {
+	return dispatch(args, out, desktop.Run)
+}
+
+func dispatch(args []string, out io.Writer, openDesktop func(catalog.Catalog) error) error {
 	if len(args) == 0 {
 		return errors.New("start / status / guard / pause-ack / finish を指定してください。")
 	}
@@ -91,7 +95,7 @@ func run(args []string, out io.Writer) error {
 		if err != nil {
 			return err
 		}
-		return desktop.Run(catalog.Catalog{Cases: root})
+		return openDesktop(catalog.Catalog{Cases: root})
 	case "autopilot":
 		return autopilotCommand(args[1:], out)
 	case "relay":
