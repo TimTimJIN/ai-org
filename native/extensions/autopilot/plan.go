@@ -60,7 +60,7 @@ func parseLimits(b []byte) (limits, error) {
 	l := limits{[]window{{"23:00", "07:00", "unattended"}}, 6, 360, 3, 60, 30, 3}
 	if len(b) > 0 {
 		var obj map[string]json.RawMessage
-		if json.Unmarshal(b, &obj) != nil || obj == nil {
+		if !configObject(b) || json.Unmarshal(b, &obj) != nil || obj == nil {
 			return l, invalid
 		}
 		for _, raw := range obj {
@@ -69,7 +69,16 @@ func parseLimits(b []byte) (limits, error) {
 			}
 		}
 		// Unmarshal must not reuse a default window for a partially specified item.
-		if _, ok := obj["windows"]; ok {
+		if raw, ok := obj["windows"]; ok {
+			var windows []json.RawMessage
+			if json.Unmarshal(raw, &windows) != nil || len(windows) > 12 {
+				return l, invalid
+			}
+			for _, w := range windows {
+				if !configObject(w) {
+					return l, invalid
+				}
+			}
 			l.Windows = nil
 		}
 		if decode(b, &l) != nil {
@@ -103,7 +112,7 @@ func (l limits) mode(at time.Time) string {
 
 func schedule(b []byte) ([]entry, error) {
 	var data struct{ Entries []json.RawMessage }
-	if decode(b, &data) != nil || data.Entries == nil {
+	if !configObject(b) || decode(b, &data) != nil || data.Entries == nil {
 		return nil, invalid
 	}
 	var all []entry
@@ -111,7 +120,7 @@ func schedule(b []byte) ([]entry, error) {
 	for _, row := range data.Entries {
 		e := entry{Enabled: true, Mode: "auto", Rounds: 1}
 		var obj map[string]json.RawMessage
-		if json.Unmarshal(row, &obj) != nil {
+		if !configObject(row) || json.Unmarshal(row, &obj) != nil {
 			return nil, invalid
 		}
 		for k, v := range obj {
@@ -137,7 +146,7 @@ func usage(b []byte, day string, l limits) (runs, minutes int, per map[string]in
 			continue
 		}
 		var row record
-		if json.Unmarshal(line, &row) != nil || row.Day != day || !caseID.MatchString(row.Case) {
+		if !uniqueObject(line) || json.Unmarshal(line, &row) != nil || row.Day != day || !caseID.MatchString(row.Case) {
 			return 0, 0, nil, invalid
 		}
 		if row.Event == "release_hold" {

@@ -62,6 +62,14 @@ func CompletedCursor(root *os.Root, c Completion) (Position, error) {
 // Reject ambiguous top-level fields before decoding the flat completion
 // records. Go otherwise accepts the last occurrence, including case aliases.
 func uniqueObject(raw []byte) bool {
+	return checkedObject(raw, false)
+}
+
+// Configurations shared with a case-sensitive reader must use canonical
+// lowercase keys. The nested values are checked separately by the caller.
+func configObject(raw []byte) bool { return checkedObject(raw, true) }
+
+func checkedObject(raw []byte, lowercase bool) bool {
 	d := json.NewDecoder(bytes.NewReader(raw))
 	if tok, err := d.Token(); err != nil || tok != json.Delim('{') || !utf8.Valid(raw) {
 		return false
@@ -74,7 +82,7 @@ func uniqueObject(raw []byte) bool {
 			return false
 		}
 		for _, ch := range key {
-			if ch > 127 {
+			if ch > 127 || lowercase && ch >= 'A' && ch <= 'Z' {
 				return false
 			}
 		}
