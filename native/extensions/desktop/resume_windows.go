@@ -43,6 +43,7 @@ func (v *view) beginDirection() {
 	if !v.writing() {
 		return
 	}
+	v.writeName("再開方針")
 	v.comment.request = v.details.request
 	setText(v.comment.button, "保存して再開 (&S)")
 	setText(v.notice, "再開方針を入力してください。空欄なら前の方針を引き継ぎます。")

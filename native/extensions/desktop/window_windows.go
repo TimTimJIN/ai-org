@@ -53,6 +53,8 @@ type view struct {
 	pause                                                     pauseAction
 	comment                                                   composer
 	result                                                    string
+	access                                                    accessibility
+	detailLabel, writeLabel, ownerLabel                       uintptr
 	detail                                                    uintptr
 	details                                                   detailState
 	instance, window, title, refresh, list, notice, font, dpi uintptr
@@ -91,11 +93,14 @@ func (v *view) layout() {
 	call("MoveWindow", v.title, m, m, w-v.px(340), v.px(32), 1)
 	half := (w - 3*m) / 2
 	call("MoveWindow", v.comment.button, w-v.px(314), v.px(10), v.px(158), v.px(36), 1)
-	call("MoveWindow", v.comment.field, half+2*m, v.px(56), w-half-3*m, h-v.px(160), 1)
+	call("MoveWindow", v.comment.field, half+2*m, v.px(82), w-half-3*m, h-v.px(186), 1)
 	call("MoveWindow", v.refresh, w-v.px(148), v.px(10), v.px(132), v.px(36), 1)
 
 	call("MoveWindow", v.list, m, v.px(56), half, h-v.px(160), 1)
-	call("MoveWindow", v.detail, half+2*m, v.px(56), w-half-3*m, h-v.px(160), 1)
+	call("MoveWindow", v.detail, half+2*m, v.px(82), w-half-3*m, h-v.px(186), 1)
+	for _, label := range []uintptr{v.writeLabel, v.detailLabel} {
+		call("MoveWindow", label, half+2*m, v.px(54), w-half-3*m, v.px(26), 1)
+	}
 	v.recoveryLayout(w, h, m, half)
 	call("MoveWindow", v.pause.button, m, h-v.px(98), v.px(142), v.px(36), 1)
 	call("MoveWindow", v.pause.hint, m+v.px(154), h-v.px(92), w-2*m-v.px(278), v.px(40), 1)
@@ -154,7 +159,7 @@ func (v *view) makeFont() {
 	runtime.KeepAlive(face)
 }
 func (v *view) ready() bool {
-	for _, h := range []uintptr{v.title, v.refresh, v.list, v.notice, v.detail, v.comment.button, v.comment.field, v.pause.button, v.pause.hint, v.recovery.open, v.recovery.identity, v.recovery.confirm} {
+	for _, h := range []uintptr{v.title, v.refresh, v.list, v.notice, v.detail, v.comment.button, v.comment.field, v.pause.button, v.pause.hint, v.recovery.open, v.recovery.identity, v.recovery.confirm, v.detailLabel, v.writeLabel, v.ownerLabel} {
 		if h == 0 {
 			return false
 		}
@@ -181,8 +186,10 @@ func (v *view) open() error {
 	v.title = v.create("STATIC", "案件一覧　／　優先度順", 0x50004080, v.window, 101)
 	v.refresh = v.create("BUTTON", "更新 (&R)", 0x50010001, v.window, 100)
 	v.list = v.create("LISTBOX", "案件とタスク", 0x50b10001, v.window, 102)
+	v.detailLabel = v.create("STATIC", "案件の詳細", 0x50000000, v.window, 112)
 	v.detail = v.create("EDIT", chooseCase, 0x50a10844, v.window, 104)
 	v.comment.button = v.create("BUTTON", "コメントを書く (&C)", 0x50010000, v.window, 105)
+	v.writeLabel = v.create("STATIC", "コメント", 0x40000000, v.window, 113)
 	v.comment.field = v.create("EDIT", "", 0x40a11044, v.window, 106)
 	v.pause.button = v.create("BUTTON", "停止を要求 (&P)", 0x50010000, v.window, 107)
 	v.pause.hint = v.create("STATIC", "", 0x50000080, v.window, 108)
@@ -191,6 +198,9 @@ func (v *view) open() error {
 	if !v.ready() {
 		return errors.New("一覧を準備できません。アプリを再起動してください。")
 	}
+	v.access.start()
+	v.access.name(v.detail, "案件の詳細")
+	v.access.name(v.recovery.identity, "解除対象の編集権")
 	v.layout()
 	v.showPause()
 	if call("SetTimer", v.window, boardTimer, pollMillis, 0) == 0 {
@@ -200,6 +210,7 @@ func (v *view) open() error {
 	return nil
 }
 func (v *view) close() {
+	defer v.access.close()
 	if v.window != 0 && call("IsWindow", v.window) != 0 {
 		call("DestroyWindow", v.window)
 	}

@@ -15,13 +15,15 @@ type recoveryForm struct {
 func (v *view) recoveryControls() {
 	r := &v.recovery
 	r.open = v.create("BUTTON", "復旧の確認", 0x40010000, v.window, 109)
+	v.ownerLabel = v.create("STATIC", "解除対象の編集権", 0x40000000, v.window, 114)
 	r.identity = v.create("EDIT", "", 0x40a10844, v.window, 110)
 	r.confirm = v.create("BUTTON", "旧担当の停止を確認しました", 0x40010003, v.window, 111)
 }
 func (v *view) recoveryLayout(w, h, m, half uintptr) {
 	r := &v.recovery
 	call("MoveWindow", r.open, w-v.px(132), h-v.px(98), v.px(116), v.px(36), 1)
-	call("MoveWindow", r.identity, m, v.px(56), half, h-v.px(160), 1)
+	call("MoveWindow", v.ownerLabel, m, v.px(54), half, v.px(26), 1)
+	call("MoveWindow", r.identity, m, v.px(82), half, h-v.px(186), 1)
 	call("MoveWindow", r.confirm, m, h-v.px(98), w-2*m, v.px(36), 1)
 }
 func (v *view) showRecovery() {
@@ -49,6 +51,8 @@ func (v *view) startRecovery() {
 	call("ShowWindow", v.list, 0)
 	call("ShowWindow", v.pause.button, 0)
 	call("ShowWindow", v.pause.hint, 0)
+	v.writeName("停止を確認した根拠")
+	call("ShowWindow", v.ownerLabel, 5)
 	call("ShowWindow", r.identity, 5)
 	call("ShowWindow", r.confirm, 5)
 }
@@ -57,6 +61,7 @@ func (v *view) hideRecovery() {
 		return
 	}
 	v.recovery.claim = ""
+	call("ShowWindow", v.ownerLabel, 0)
 	call("ShowWindow", v.recovery.identity, 0)
 	call("ShowWindow", v.recovery.confirm, 0)
 	call("ShowWindow", v.list, 5)

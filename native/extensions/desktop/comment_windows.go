@@ -33,6 +33,9 @@ func (v *view) beginComment() {
 	v.showPause()
 	send(v.list, 0x197, i, 0)
 	call("EnableWindow", v.list, 0)
+	call("ShowWindow", v.detailLabel, 0)
+	v.writeName("コメント")
+	call("ShowWindow", v.writeLabel, 5)
 	call("ShowWindow", v.detail, 0)
 	call("ShowWindow", v.comment.field, 5)
 	setText(v.title, "入力先　"+v.data[i].Title)
@@ -50,6 +53,8 @@ func (v *view) endComment(result string) {
 	c.confirmedText = ""
 	setText(c.field, "")
 	call("ShowWindow", c.field, 0)
+	call("ShowWindow", v.writeLabel, 0)
+	call("ShowWindow", v.detailLabel, 5)
 	call("ShowWindow", v.detail, 5)
 	call("EnableWindow", v.list, 1)
 	setText(v.title, "案件一覧　／　優先度順")
