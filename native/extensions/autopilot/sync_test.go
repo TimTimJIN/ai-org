@@ -70,3 +70,54 @@ func TestPlanSync(t *testing.T) {
 	o.Case = "wrong"
 	check("inspect", o)
 }
+
+func TestSyncCaseField(t *testing.T) {
+	id := "case-" + strings.Repeat("1", 32)
+	for _, s := range []string{id + "\n", "管理<br />" + id + "<br />親案件 x"} {
+		if !mentionsCase(s, id) {
+			t.Fatal(s)
+		}
+	}
+	for _, s := range []string{id + "x", "x" + id, id + "\n" + id, "## ai-org-sync-task-r1\n\n" + id, "親案件 " + id, id + "\ncase-" + strings.Repeat("a", 32)} {
+		if mentionsCase(s, id) {
+			t.Fatal(s)
+		}
+	}
+}
+
+func TestChildHistory(t *testing.T) {
+	u := Update{"item", "case-" + strings.Repeat("a", 32), strings.Repeat("b", 32), "first", 1}
+	v := u
+	v.Note = "second"
+	v.Revision = 2
+	o := Observation{u.ID, u.Case, u.Page, "進行中", u.Case + "\n## ai-org-sync-item-r1\n\nfirst\n## ai-org-sync-item-r2\n\nsecond\n"}
+	check := func(action string, c ...ChildStatus) {
+		t.Helper()
+		plans, e := AuditHistory([]Update{v, u}, []Observation{o}, c)
+		if action == "invalid" {
+			if e == nil {
+				t.Fatal(plans)
+			}
+			return
+		}
+		if e != nil || len(plans) != 1 || plans[0].Action != action {
+			t.Fatal(plans, e)
+		}
+	}
+	check("read_child")
+	c := ChildStatus{"item", u.Case, "ai-org-sync-item-r2", strings.Repeat("a", 64), strings.Repeat("A", 64)}
+	check("ack", c)
+	check("invalid", c, c)
+	c.Marker = "ai-org-sync-item-r1"
+	check("refresh_child", c)
+	c.CurrentHash = strings.Repeat("c", 64)
+	check("inspect", c)
+	c.CurrentHash = c.Hash
+	c.Marker = "ai-org-sync-item-r3"
+	check("inspect", c)
+	c.Marker = "ai-org-sync-item-r2"
+	c.Case = "wrong"
+	check("inspect", c)
+	c.ID = "other"
+	check("invalid", c)
+}

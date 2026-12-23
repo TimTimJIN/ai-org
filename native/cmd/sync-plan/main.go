@@ -11,6 +11,7 @@ import (
 func main() {
 	var x struct {
 		History      bool
+		Children     *[]autopilot.ChildStatus
 		Updates      []autopilot.Update
 		Observations []autopilot.Observation
 	}
@@ -23,7 +24,16 @@ func main() {
 	if x.History {
 		plan = autopilot.PlanHistory
 	}
-	plans, err := plan(x.Updates, x.Observations)
+	var plans []autopilot.SyncPlan
+	var err error
+	if x.Children != nil {
+		if !x.History {
+			os.Exit(2)
+		}
+		plans, err = autopilot.AuditHistory(x.Updates, x.Observations, *x.Children)
+	} else {
+		plans, err = plan(x.Updates, x.Observations)
+	}
 	if err != nil || json.NewEncoder(os.Stdout).Encode(plans) != nil {
 		os.Exit(1)
 	}

@@ -19,6 +19,24 @@ type SyncPlan struct{ ID, Page, Action, Marker string }
 
 var pageID = regexp.MustCompile("^[a-f0-9]{32}$")
 
+// A reference must be a whole field in the management section, never
+// a substring of another identifier or a later progress note.
+func mentionsCase(body, id string) bool {
+	before, _, _ := strings.Cut(body, "## ai-org-sync-")
+	before = strings.ReplaceAll(before, "<br />", "\n")
+	count := 0
+	for _, line := range strings.Split(before, "\n") {
+		value := strings.TrimSpace(line)
+		if caseID.MatchString(value) && value != id {
+			return false
+		}
+		if value == id {
+			count++
+		}
+	}
+	return count == 1
+}
+
 func PlanSync(updates []Update, observations []Observation) ([]SyncPlan, error) {
 	pages := map[string]Observation{}
 	ids, cases := map[string]bool{}, map[string]bool{}
@@ -47,7 +65,7 @@ func PlanSync(updates []Update, observations []Observation) ([]SyncPlan, error) 
 		o, ok := pages[u.Page]
 		if !ok {
 			p.Action = "refetch"
-		} else if o.ID == u.ID && o.Case == u.Case && strings.Contains(o.Body, u.Case) {
+		} else if o.ID == u.ID && o.Case == u.Case && mentionsCase(o.Body, u.Case) {
 			var err error
 			p, err = u.match(o, p)
 			if err != nil {
@@ -171,4 +189,49 @@ func (u Update) match(o Observation, p SyncPlan) (SyncPlan, error) {
 		p.Action = "start"
 	}
 	return p, nil
+}
+
+// ChildStatus compares the last verified child STATUS with a fresh read.
+// A Notion acknowledgement alone cannot establish three-way agreement.
+type ChildStatus struct{ ID, Case, Marker, Hash, CurrentHash string }
+
+var statusDigest = regexp.MustCompile("^[a-fA-F0-9]{64}$")
+
+func AuditHistory(updates []Update, observations []Observation, children []ChildStatus) ([]SyncPlan, error) {
+	plans, err := PlanHistory(updates, observations)
+	if err != nil {
+		return nil, err
+	}
+	byID := map[string]ChildStatus{}
+	known := map[string]Update{}
+	for _, u := range updates {
+		known[fmt.Sprintf("ai-org-sync-%s-r%d", u.ID, u.Revision)] = u
+	}
+	for _, c := range children {
+		if _, ok := byID[c.ID]; ok || !stepID.MatchString(c.ID) {
+			return nil, invalid
+		}
+		byID[c.ID] = c
+	}
+	for i, p := range plans {
+		child, ok := byID[p.ID]
+		delete(byID, p.ID)
+		if p.Action != "ack" {
+			continue
+		}
+		if !ok {
+			plans[i].Action = "read_child"
+			continue
+		}
+		prior, found := known[child.Marker]
+		if !found || prior.ID != p.ID || prior.Case != child.Case || !statusDigest.MatchString(child.Hash) || !statusDigest.MatchString(child.CurrentHash) || !strings.EqualFold(child.Hash, child.CurrentHash) {
+			plans[i].Action = "inspect"
+		} else if p.Marker != child.Marker {
+			plans[i].Action = "refresh_child"
+		}
+	}
+	if len(byID) > 0 {
+		return nil, invalid
+	}
+	return plans, nil
 }
