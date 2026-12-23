@@ -43,8 +43,22 @@ func checkReportRoutes(dir, tools, id string, put func(string, string), repo fun
 	if html := string(run(tool, true, append([]string{"-html"}, args...)...)); !strings.Contains(strings.ToLower(html), "<html") || !strings.Contains(html, "監視停止中") || strings.Contains(html, "監視正常") {
 		panic("missing blocked dashboard")
 	}
+	both := append([]string{"-both"}, args...)
+	var pair struct{ ReportJSON, HTML string }
+	var snapshot struct {
+		Revision int
+		Next     struct{ Action string }
+		Release  struct{ Push string }
+	}
+	if json.Unmarshal(run(tool, true, both...), &pair) != nil ||
+		!strings.HasSuffix(pair.ReportJSON, "\n") ||
+		json.Unmarshal([]byte(pair.ReportJSON), &snapshot) != nil ||
+		snapshot.Revision != 1 || snapshot.Next.Action != "blocked" || snapshot.Release.Push != "aligned" ||
+		!strings.Contains(pair.HTML, "監視停止中") || strings.Contains(pair.HTML, "監視正常") {
+		panic("inconsistent combined report")
+	}
 	reject := func(want string) {
-		if string(run(tool, false, args...)) != want {
+		if string(run(tool, false, args...)) != want || string(run(tool, false, both...)) != want {
 			panic("wrong report rejection: " + want)
 		}
 	}
@@ -53,5 +67,5 @@ func checkReportRoutes(dir, tools, id string, put func(string, string), repo fun
 	put(file, string(read(filepath.Join(dir, "sample project", ".ai-org.json"))))
 	put(base+"phase1-board/board-000000002.json", "damaged")
 	reject("invalid or superseded board")
-	fmt.Println("Isolated Git report checks passed 6")
+	fmt.Println("Isolated Git report checks passed 9")
 }
