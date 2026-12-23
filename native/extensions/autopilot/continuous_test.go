@@ -165,3 +165,39 @@ func TestObserve(t *testing.T) {
 		t.Fatal("watch")
 	}
 }
+
+func TestDrainStopAtEmptySelection(t *testing.T) {
+	for _, reason := range []string{"STOP", "LOCK", "hold", "cancel"} {
+		t.Run(reason, func(t *testing.T) {
+			root, err := os.OpenRoot(t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer root.Close()
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			id := "case-0123456789abcdef0123456789abcdef"
+			calls := 0
+			c := Continuous{Root: root, Case: id, Next: func(context.Context) (string, error) {
+				calls++
+				if reason == "cancel" {
+					cancel()
+					return "", nil
+				}
+				file := reason
+				if reason == "hold" {
+					if err := root.Mkdir("holds", 0700); err != nil {
+						t.Fatal(err)
+					}
+					file = "holds/" + id + ".json"
+				}
+				return "", root.WriteFile(file, nil, 0600)
+			}, Run: func(context.Context, string) error { t.Fatal("execution after stop"); return nil }}
+			for range 2 {
+				if !errors.Is(c.Drain(ctx), ErrBlocked) || calls != 1 || present(root, "continuous-"+id+".lock") {
+					t.Fatal(reason, calls)
+				}
+			}
+		})
+	}
+}

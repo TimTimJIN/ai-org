@@ -4,24 +4,29 @@ param(
     [Parameter(Mandatory)][ValidatePattern('^case-[a-f0-9]{32}$')][string]$CaseId,
     [Parameter(Mandatory)][ValidateSet('Check','Monitor','Run','Install')][string]$Mode,
     [Parameter(Mandatory)][string]$Data,
-    [Parameter(Mandatory)][string]$Python
+    [string]$Python
 )
 $ErrorActionPreference = 'Stop'
 $homeDir = (Resolve-Path -LiteralPath "$PSScriptRoot\..\..").Path
 $native = Join-Path $homeDir 'native\ai-org.exe'
 $env:AI_ORG_DATA = (Resolve-Path -LiteralPath $Data).Path
 $root = Join-Path $env:AI_ORG_DATA 'autopilot'
+if ($Mode -eq 'Run' -and (Test-Path -LiteralPath "$root\STOP")) { return }
+if ($Mode -in 'Run','Install' -and ([string]::IsNullOrWhiteSpace($Python) -or -not (Test-Path -LiteralPath $Python -PathType Leaf))) {
+    throw 'Python executable required for relay'
+}
 if ($Mode -eq 'Install') {
     if (-not $homeDir.StartsWith("$env:LOCALAPPDATA\ai-org\",[StringComparison]::OrdinalIgnoreCase) -or
         (Get-Content -LiteralPath "$Data\ai-org-home.txt" -Raw).Trim() -ne $homeDir) { throw 'Install from the active version only' }
-    if (-not (Test-Path -LiteralPath $native -PathType Leaf) -or -not (Test-Path -LiteralPath $Python -PathType Leaf)) { throw 'Missing executable' }
+    if (-not (Test-Path -LiteralPath $native -PathType Leaf)) { throw 'Missing executable' }
     if ($env:AI_ORG_AUTOPILOT_RUN) { throw 'Cannot install during a run' }
     $principal = New-ScheduledTaskPrincipal -UserId ([Security.Principal.WindowsIdentity]::GetCurrent().Name) -LogonType Interactive -RunLevel Limited
     foreach ($action in 'Monitor','Run') {
         $period = if ($action -eq 'Run') {15} else {5}
         $trigger = New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(1) -RepetitionInterval (New-TimeSpan -Minutes $period)
         $options = New-ScheduledTaskSettingsSet -StartWhenAvailable -WakeToRun:($action -eq 'Run') -MultipleInstances IgnoreNew -AllowStartIfOnBatteries:($action -eq 'Monitor') -DontStopIfGoingOnBatteries
-        $arguments = '-NoProfile -NonInteractive -WindowStyle Hidden -File "{0}" -Mode {1} -CaseId {2} -Data "{3}" -Python "{4}"' -f $PSCommandPath,$action,$CaseId,$Data,$Python
+        $arguments = '-NoProfile -NonInteractive -WindowStyle Hidden -File "{0}" -Mode {1} -CaseId {2} -Data "{3}"' -f $PSCommandPath,$action,$CaseId,$Data
+        if ($action -eq 'Run') { $arguments += ' -Python "{0}"' -f $Python }
         $task = New-ScheduledTaskAction -Execute "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -Argument $arguments
         Register-ScheduledTask -TaskName "ai-org queue $CaseId $action" -Action $task -Trigger $trigger -Settings $options -Principal $principal
     }

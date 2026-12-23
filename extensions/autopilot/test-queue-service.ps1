@@ -3,6 +3,8 @@ param([Parameter(Mandatory)][string]$Executable)
 $ErrorActionPreference = 'Stop'
 $tmp = Join-Path $env:TEMP ("ai-org-monitor-" + [guid]::NewGuid())
 $c = 'case-' + ('a' * 32)
+$env:LOCALAPPDATA=$tmp
+$tmp="$tmp\ai-org\version test"
 New-Item -ItemType Directory "$tmp\native" -Force | Out-Null
 Copy-Item -LiteralPath $Executable -Destination "$tmp\native\ai-org.exe"
 $q="$tmp\extensions\autopilot"
@@ -11,9 +13,26 @@ $root="$data\autopilot"
 New-Item -ItemType Directory -Force $q,$root,"$data\cases"|Out-Null
 Copy-Item "$PSScriptRoot\queue-service.ps1" $q -Force
 $service="$q\queue-service.ps1"
-$params=@{Data=$data;CaseId=$c;Python=(Get-Command python).Source}
+$env:Path="$tmp\native"
+if (Get-Command python.exe -ErrorAction SilentlyContinue) {throw "unexpected Python"}
+$params=@{Data=$data;CaseId=$c}
+foreach ($mode in 'Run','Install') {
+ try { & $service @params -Mode $mode; throw "missing relay requirement" }
+ catch { if ($_.Exception.Message -ne 'Python executable required for relay') {throw} }
+}
 $h=& $service @params -Mode Check|ConvertFrom-Json
 if($h.status -ne 'no_queue'){throw $h.status}
+if ((& $service @params -Mode Check -Python "$tmp\missing.exe"|ConvertFrom-Json).status -ne 'no_queue'){throw "legacy parameters"}
+# Verify generated task arguments without registering or launching a task.
+function New-ScheduledTaskPrincipal { 'principal' }
+function New-ScheduledTaskTrigger { 'trigger' }
+function New-ScheduledTaskSettingsSet { 'settings' }
+function New-ScheduledTaskAction([string]$Execute,[string]$Argument) { $Argument }
+function Register-ScheduledTask([string]$TaskName,[string]$Action) { $Action }
+[IO.File]::WriteAllText("$data\ai-org-home.txt",$tmp,[Text.Encoding]::UTF8)
+$tasks=@(& $service @params -Mode Install -Python "$tmp\native\ai-org.exe")
+if ($tasks.Count -ne 2 -or $tasks[0] -notmatch '-Mode Monitor ' -or $tasks[0] -match '-Python' -or
+    $tasks[1] -notmatch '-Mode Run ' -or -not $tasks[1].EndsWith(' -Python "'+$tmp+'\native\ai-org.exe"')) {throw "task arguments"}
 $mockAnswer=-1
 function New-Object([string]$ComObject){
  if ($ComObject -ne 'WScript.Shell'){throw "unexpected object"}

@@ -23,15 +23,18 @@ func (c Continuous) Drain(ctx context.Context) (err error) {
 	if !caseID.MatchString(c.Case) || c.Root == nil || c.Next == nil || c.Run == nil {
 		return invalid
 	}
+	blocked := func() bool {
+		return ctx.Err() != nil || present(c.Root, "STOP") || held(c.Root, c.Case) || present(c.Root, "LOCK")
+	}
+	if blocked() {
+		return ErrBlocked
+	}
 	lock := "continuous-" + c.Case + ".lock"
 	f, e := c.Root.OpenFile(lock, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
 	if e != nil {
 		return ErrBlocked
 	}
 	defer func() { err = errors.Join(err, f.Close(), c.Root.Remove(lock)) }()
-	blocked := func() bool {
-		return ctx.Err() != nil || present(c.Root, "STOP") || held(c.Root, c.Case) || present(c.Root, "LOCK")
-	}
 	seen := map[string]bool{}
 	for {
 		if blocked() {
@@ -41,10 +44,13 @@ func (c Continuous) Drain(ctx context.Context) (err error) {
 		if e != nil {
 			return e
 		}
+		if blocked() {
+			return ErrBlocked
+		}
 		if step == "" {
 			return nil
 		}
-		if blocked() || !stepID.MatchString(step) || seen[step] {
+		if !stepID.MatchString(step) || seen[step] {
 			return ErrBlocked
 		}
 		seen[step] = true

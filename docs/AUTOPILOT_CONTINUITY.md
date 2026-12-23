@@ -18,7 +18,7 @@
 
 - 初回だけ `queue-<案件ID>.state.json` に `{"digest":"一覧ファイルのSHA256の小文字16進表記","next":0,"pending":""}` を置く。欠損、一覧変更、未確定の pending は自動再送しない。中断時は実行記録・Git・編集権・中継の生存を人が照合してから再開位置を決める。LOCK や編集権を手で削除しない。
 - `native/ai-org.exe autopilot queue-plan <案件ID>` と `python extensions/autopilot/autopilot.py tick --queue <案件ID> --dry-run` で確認。STOP 中は停止理由が優先。毎回、排他取得後にも Git、予定、残枠、保留、編集権等を照合。中継が終了コード0で kind と outcome が共に done のときだけ進む。上限なら翌日以降に再判定。
-- Windows PowerShell で `extensions/autopilot/queue-service.ps1 -Mode Check -CaseId <案件ID> -Data <データの絶対パス> -Python <python.exeの絶対パス>` は診断のみ。使用版切替とタスク登録の承認後だけ Install を使う。既存タスクを置換しない。登録で STOP は解除されない。
+- Windows PowerShell で `extensions/autopilot/queue-service.ps1 -Mode Check -CaseId <案件ID> -Data <データの絶対パス>` は診断のみ。Check と Monitor は Python 不要。従来の引数も受け付ける。通常中継を使う Run とその登録を行う Install には `-Python <python.exeの絶対パス>` が必要。使用版切替とタスク登録の承認後だけ Install を使う。既存タスクを置換しない。登録で STOP は解除されない。
 - ログオン中の一般権限で Run は15分ごとに電源接続時のみ開始し、復帰を要求する。電池に切り替わっても進行中の処理は強制終了しない。Monitor は5分ごとで電池駆動中も動く。両方とも取り逃した起動を後から試す。手動停止は従来の stop。停止後に復帰要求も止める場合は Windows の「ai-org queue <案件ID> Run」を無効にする。撤去時は Monitor も無効化する。
 
 ## 監視の限界
