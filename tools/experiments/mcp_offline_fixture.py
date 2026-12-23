@@ -62,8 +62,38 @@ def main(source):
         state.audit("legacy", "one", "fixture", "continued", "ok")
         if call("verify-audit") != state.verify_audit():
             raise ValueError("reopen mismatch")
+        inbox = directory / "inbox"
+        inbox.mkdir(exist_ok=True)
+        cases = directory / "cases"
+        cases.mkdir(exist_ok=True)
+        draft = dict(title="PRIVATE_INPUT", objective="test", acceptance="")
+        with state.connect() as db:
+            for i in range(5):
+                key = f"{i:032x}"
+                db.execute("INSERT INTO requests VALUES(?,?,?,?)", ("one", key, "fp", json.dumps(dict(draft_id=key))))
+                (inbox / (key + ".json")).write_text(json.dumps(draft))
+                if i == 0:
+                    continue
+                case = "case-" + key
+                folder = cases / case
+                folder.mkdir()
+                task = dict(draft, id=case, schema_version=1, created_at="test")
+                if i == 3:
+                    task["title"] = "changed"
+                (folder / "TASK.json").write_text(json.dumps(task))
+                if i in (1, 4):
+                    db.execute("INSERT INTO cases VALUES(?,?)", (case, "one" if i == 1 else "two"))
+        issues = [dict(project="one", draft_id=f"{i:032x}", state="published_unbound" if i == 2 else "review")
+                  for i in (2, 3, 4)]
+        original = state.verify_audit()
+        for _ in range(2):
+            if call("check-bindings") != dict(bound=1, pending=1, issues=issues):
+                raise ValueError("binding classification")
+        if original != call("verify-audit"):
+            raise ValueError("audit mismatch")
+        print("PASS pending, bound, published unbound, content and owner conflicts")
         next((directory / "audit-archive").glob("*.jsonl")).write_bytes(b"broken")
-        for cmd in ("status", "verify-audit", "archive-audit"):
+        for cmd in ("status", "verify-audit", "check-bindings", "archive-audit"):
             call(cmd, 1)
         print("PASS empty, latest 30/34, status, verify, lock, archive, reopen, corruption, exits")
 

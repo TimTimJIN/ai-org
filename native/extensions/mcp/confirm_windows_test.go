@@ -55,6 +55,10 @@ func TestConfirmCrash(t *testing.T) {
 	if r, e := svc.DB.GetRegistration(ctx, reader, "one", want.ID); e != nil || r.Status != "pending_local_confirmation" {
 		t.Fatal("rollback", e)
 	}
+	report, e := svc.DB.CheckBindings(ctx)
+	if e != nil || len(report.Issues) != 1 || report.Issues[0] != (BindingIssue{"one", want.ID, "published_unbound"}) {
+		t.Fatal("lost publication", report, e)
+	}
 	done := make(chan bool, 8)
 	for range 8 {
 		go func() {

@@ -81,6 +81,8 @@ func dispatch(ctx context.Context, s mcp.Store, command string) (any, error) {
 	switch command {
 	case "verify-audit":
 		return s.VerifyAudit(ctx)
+	case "check-bindings":
+		return s.CheckBindings(ctx)
 	case "status":
 		return s.FixtureStatus(ctx)
 	case "archive-audit":
@@ -90,8 +92,8 @@ func dispatch(ctx context.Context, s mcp.Store, command string) (any, error) {
 	}
 }
 func run(ctx context.Context, args []string, out, diagnostics io.Writer) int {
-	if len(args) != 3 || args[0] != "--fixture" || (args[2] != "verify-audit" && args[2] != "archive-audit" && args[2] != "status") {
-		fmt.Fprintln(diagnostics, "usage: mcp-offline --fixture DIR {verify-audit,status,archive-audit}")
+	if len(args) != 3 || args[0] != "--fixture" || (args[2] != "verify-audit" && args[2] != "archive-audit" && args[2] != "status" && args[2] != "check-bindings") {
+		fmt.Fprintln(diagnostics, "usage: mcp-offline --fixture DIR {verify-audit,status,check-bindings,archive-audit}")
 		return 2
 	}
 	if !synthetic(args[1]) {
