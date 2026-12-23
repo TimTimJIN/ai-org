@@ -33,24 +33,25 @@ func isolatedRoutes() {
 	put("cases/"+id+"/TASK.json", `{"id":"`+id+`","title":"sample","created_at":"t","objective":"o","acceptance":"a","schema_version":1}`)
 	put("autopilot/schedule.json", `{"entries":[]}`)
 	args := []string{"build", "-o", dir}
-	for _, name := range []string{"ai-org", "phase-next", "runstats", "watch-report", "sync-plan", "codex-watch"} {
+	for _, name := range []string{"ai-org", "phase-next", "runstats", "watch-report", "sync-plan", "codex-watch", "complexity"} {
 		args = append(args, "./cmd/"+name)
 	}
 	run("", "", 0, "go", args...)
 	calls := 0
-	call := func(name, input, want string, args ...string) {
+	execute := func(program, input, want string, args ...string) {
 		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 		defer cancel()
-		cmd := exec.CommandContext(ctx, path(name+".exe"), args...)
+		cmd := exec.CommandContext(ctx, program, args...)
 		cmd.Dir = dir
-		cmd.Env = []string{"PATH=" + dir, "SYSTEMROOT=" + os.Getenv("SYSTEMROOT"), "TEMP=" + dir, "TMP=" + dir, "USERPROFILE=" + dir, "LOCALAPPDATA=" + dir, "AI_ORG_DATA=" + dir, "AI_ORG_TOKEN_DIR=" + path("tokens")}
+		cmd.Env = []string{"PATHEXT=.EXE", "WINDIR=" + os.Getenv("SYSTEMROOT"), "PATH=" + dir, "SYSTEMROOT=" + os.Getenv("SYSTEMROOT"), "TEMP=" + dir, "TMP=" + dir, "USERPROFILE=" + dir, "LOCALAPPDATA=" + dir, "AI_ORG_DATA=" + dir, "AI_ORG_TOKEN_DIR=" + path("tokens")}
 		cmd.Stdin = strings.NewReader(input)
 		b, err := cmd.Output()
 		if err != nil || !bytes.Contains(b, []byte(want)) {
-			panic(fmt.Sprintf("isolated route %d (%s) failed: %v", calls+1, name, err))
+			panic(fmt.Sprintf("isolated route %d (%s) failed: %v", calls+1, filepath.Base(program), err))
 		}
 		calls++
 	}
+	call := func(name, input, want string, args ...string) { execute(path(name+".exe"), input, want, args...) }
 	token := path("session.token")
 	call("ai-org", "", `"case_unavailable":false`, "autopilot", "status", id)
 	prepareSyntheticCase(path("cases"), id)
@@ -88,5 +89,16 @@ func isolatedRoutes() {
 	call("watch-report", time.Now().UTC().Format(time.RFC3339Nano)+" healthy", `"Samples":1`)
 	payload, _ := json.Marshal(map[string]any{"Updates": []map[string]any{{"ID": "a", "Case": id, "Page": strings.Repeat("a", 32), "Revision": 1, "Note": "synthetic"}}})
 	call("sync-plan", string(payload), `"Action":"refetch"`)
+	put("sample.go", "package sample\nimport _ \"io\"\n")
+	call("complexity", "", `"Imports":["io"]`)
 	fmt.Println("Isolated native checks passed", calls)
+	// A separate PowerShell host tests the Windows task adapter with mock tasks
+	// and notifications. No Python executable is present on its isolated PATH.
+	script, err := filepath.Abs("../extensions/autopilot/test-queue-service.ps1")
+	if err != nil {
+		panic(err)
+	}
+	host := filepath.Join(os.Getenv("SYSTEMROOT"), "System32", "WindowsPowerShell", "v1.0", "powershell.exe")
+	execute(host, "", "PASS check / timeout / acknowledge / consecutive gaps / STOP", "-NoProfile", "-NonInteractive", "-File", script, "-Executable", path("ai-org.exe"))
+	fmt.Println("Isolated PowerShell adapter passed")
 }

@@ -59,3 +59,34 @@ func TestSameChange(t *testing.T) {
 		t.Fatal(base, nested, simple)
 	}
 }
+
+func TestDependencyReplacement(t *testing.T) {
+	d := t.TempDir()
+	read := func(deps string) map[string]score {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(d, "x.go"), []byte("package p\nimport ("+deps+")"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		m, err := scan(d)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return m
+	}
+	base := read("\"io\"; \"os\"")
+	same := read("sys `os`; \"io\"")
+	changed := read("\"os\"; \"net\"")
+	reduced := read("\"os\"")
+	if regress(same, base) || !regress(changed, base) || regress(reduced, base) {
+		t.Fatal(base, same, changed, reduced)
+	}
+	old := base["."]
+	old.Imports = nil
+	if regress(changed, map[string]score{".": old}) {
+		t.Fatal("legacy baseline")
+	}
+	old.Imports = []string{}
+	if !regress(changed, map[string]score{".": old}) {
+		t.Fatal("known empty dependency set")
+	}
+}

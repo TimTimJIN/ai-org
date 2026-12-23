@@ -9,7 +9,7 @@ import (
 func TestCompact(t *testing.T) {
 	now := time.Now()
 	makeReport := func(rev int) report {
-		r := report{Revision: rev, AsOf: now.Add(time.Duration(rev) * time.Second), Evidence: map[string]audit{}, Handoff: handoff{Revision: rev, State: "ready"}}
+		r := report{Scope: reportScope("parent", "owner", "from"), Revision: rev, AsOf: now.Add(time.Duration(rev) * time.Second), Evidence: map[string]audit{}, Handoff: handoff{Revision: rev, State: "ready"}}
 		for i := 0; i < 20; i++ {
 			id := fmt.Sprint(i)
 			r.Evidence[id] = audit{Stage: "test"}
@@ -18,6 +18,20 @@ func TestCompact(t *testing.T) {
 		return r
 	}
 	a, b := makeReport(1), makeReport(2)
+	for _, scope := range []string{reportScope("other", "owner", "from"), reportScope("parent", "other", "from"), reportScope("parent", "owner", "")} {
+		other := a
+		other.Scope = scope
+		if _, e := compact(other, b); e == nil {
+			t.Fatal("mismatched scope")
+		}
+	}
+	legacy := a
+	legacy.Scope = ""
+	full, e := compact(legacy, b)
+	if r, ok := full.(report); e != nil || !ok || r.Revision != b.Revision {
+		t.Fatal("legacy baseline")
+	}
+
 	if _, e := compact(b, a); e == nil {
 		t.Fatal("old target")
 	}
@@ -28,7 +42,7 @@ func TestCompact(t *testing.T) {
 	delete(b.Evidence, "3")
 	x, e := compact(a, b)
 	d, ok := x.(changes)
-	if e != nil || !ok || d.State != "blocked" || d.Monitor != b.Monitor || len(d.Order) != 0 || len(d.Evidence) != 1 || len(d.Removed) != 1 || d.Removed[0] != "3" {
+	if e != nil || !ok || d.Scope != b.Scope || d.State != "blocked" || d.Monitor != b.Monitor || len(d.Order) != 0 || len(d.Evidence) != 1 || len(d.Removed) != 1 || d.Removed[0] != "3" {
 		t.Fatal(x, e)
 	}
 	b = makeReport(2)

@@ -20,6 +20,7 @@ type delta struct {
 	Ahead, Behind int
 }
 type report struct {
+	Scope    string
 	Handoff  handoff
 	Evidence map[string]audit
 	AsOf     time.Time
@@ -120,7 +121,10 @@ func run(args []string) error {
 	if e != nil {
 		return e
 	}
-	dir := args[0]
+	dir, e := filepath.Abs(args[0])
+	if e != nil {
+		return e
+	}
 	b, e := autopilot.LoadBoard(filepath.Join(dir, "phase1-board"), rev)
 	if e != nil {
 		return e
@@ -145,6 +149,7 @@ func run(args []string) error {
 			return fmt.Errorf("missing run")
 		}
 	}
+	r.Scope = reportScope(filepath.Base(filepath.Dir(dir)), b.Owner, from)
 	if r.Runs, e = autopilot.MeasureFrom(f, from); e != nil {
 		return e
 	}

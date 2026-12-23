@@ -11,6 +11,7 @@ import (
 // A delta is for compact local context only. Always re-read the case controls
 // and current board before acting. The baseline must be retained by the reader.
 type changes struct {
+	Scope                  string
 	BaseSHA256             string
 	BaseRevision, Revision int
 	FullBytes              int
@@ -26,9 +27,23 @@ type changes struct {
 	Utilization            *float64
 }
 
+// Do not copy local case and owner identifiers into the compact context.
+// This is an equality check only, not proof of authority.
+func reportScope(parent, owner, from string) string {
+	key, _ := json.Marshal([3]string{parent, owner, from})
+	return fmt.Sprintf("%x", sha256.Sum256(key))
+}
+
 func compact(previous, current report) (any, error) {
 	if previous.Revision < 1 || previous.Revision >= current.Revision || previous.Handoff.Revision != previous.Revision || previous.Handoff.Head != previous.Release.Head || len(previous.Evidence) == 0 || previous.AsOf.IsZero() || !previous.AsOf.Before(current.AsOf) {
 		return nil, fmt.Errorf("invalid baseline")
+	}
+	// Legacy reports lack scope. A full snapshot resets the local baseline.
+	if previous.Scope == "" {
+		return current, nil
+	}
+	if previous.Scope != current.Scope {
+		return nil, fmt.Errorf("different case, owner or measurement window")
 	}
 	base, e := json.Marshal(previous)
 	if e != nil {
@@ -38,7 +53,7 @@ func compact(previous, current report) (any, error) {
 	if e != nil {
 		return nil, e
 	}
-	d := changes{
+	d := changes{Scope: current.Scope,
 		BaseSHA256: fmt.Sprintf("%x", sha256.Sum256(base)), BaseRevision: previous.Revision, Revision: current.Revision, FullBytes: len(full),
 		Monitor: current.Monitor, State: current.Handoff.State, Next: current.Next, Release: current.Release, Deferred: current.Handoff.Deferred,
 		Evidence: map[string]audit{}, Runs: current.Runs.Runs, Failed: current.Runs.Failed, Open: current.Runs.Open, Utilization: current.Runs.Utilization,

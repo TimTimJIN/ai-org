@@ -12,10 +12,15 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
 )
 
-type score struct{ Files, Functions, Branches, Max, Edges, DuplicateBodies int }
+type score struct {
+	Files, Functions, Branches, Max, Edges, DuplicateBodies int
+	Imports                                                 []string
+}
 
 func paths(body *ast.BlockStmt) int {
 	n := 1
@@ -73,6 +78,16 @@ func scan(root string) (map[string]score, error) {
 		s := result[key]
 		s.Files++
 		s.Edges += len(f.Imports)
+		if s.Imports == nil {
+			s.Imports = []string{}
+		}
+		for _, spec := range f.Imports {
+			dep, err := strconv.Unquote(spec.Path.Value)
+			if err != nil {
+				return err
+			}
+			s.Imports = append(s.Imports, dep)
+		}
 		ast.Inspect(f, func(node ast.Node) bool {
 			var body *ast.BlockStmt
 			switch fn := node.(type) {
@@ -108,11 +123,24 @@ func scan(root string) (map[string]score, error) {
 	if len(result) == 0 && err == nil {
 		err = fmt.Errorf("no Go sources")
 	}
+	for pkg, s := range result {
+		slices.Sort(s.Imports)
+		s.Imports = slices.Compact(s.Imports)
+		result[pkg] = s
+	}
 	return result, err
 }
 func regress(now, base map[string]score) bool {
 	for pkg, s := range now {
 		old, ok := base[pkg]
+		// Legacy snapshots recorded only the number of import declarations.
+		if old.Imports != nil {
+			for _, dep := range s.Imports {
+				if !slices.Contains(old.Imports, dep) {
+					return true
+				}
+			}
+		}
 		if !ok || s.DuplicateBodies > old.DuplicateBodies || s.Functions > old.Functions || s.Max > old.Max || s.Branches > old.Branches || s.Edges > old.Edges || s.Files > old.Files {
 			return true
 		}
