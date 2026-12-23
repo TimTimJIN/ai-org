@@ -84,6 +84,12 @@ func (v *view) layout() {
 }
 func (v *view) proc(hwnd, msg, w, l uintptr) uintptr {
 	switch msg {
+	case 0x24: // WM_GETMINMAXINFO: set only ptMinTrackSize (fourth POINT).
+		if l != 0 {
+			size := [2]int32{int32(v.px(560)), int32(v.px(360))}
+			kernel.NewProc("RtlMoveMemory").Call(l+24, uintptr(unsafe.Pointer(&size)), unsafe.Sizeof(size))
+		}
+		return 0
 	case 5:
 		v.layout()
 	case 0x111:
@@ -101,6 +107,11 @@ func (v *view) proc(hwnd, msg, w, l uintptr) uintptr {
 	}
 	return call("DefWindowProcW", hwnd, msg, w, l)
 }
+func (v *view) makeFont() {
+	face := wide("Yu Gothic UI")
+	v.font, _, _ = gdi.NewProc("CreateFontW").Call(0-v.px(17), 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 0, 0, uintptr(unsafe.Pointer(face)))
+	runtime.KeepAlive(face)
+}
 func (v *view) open() error {
 	v.instance, _, _ = kernel.NewProc("GetModuleHandleW").Call(0)
 	v.dpi = 96
@@ -117,12 +128,10 @@ func (v *view) open() error {
 	if v.window == 0 {
 		return errors.New("画面を開けません。Windowsの表示設定を確認してください。")
 	}
-	face := wide("Yu Gothic UI")
-	v.font, _, _ = gdi.NewProc("CreateFontW").Call(0-v.px(17), 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 0, 0, uintptr(unsafe.Pointer(face)))
-	runtime.KeepAlive(face)
+	v.makeFont()
 	v.title = v.create("STATIC", "案件一覧　／　優先度順", 0x50000080, v.window, 101)
 	v.refresh = v.create("BUTTON", "更新 (&R)", 0x50010001, v.window, 100)
-	v.list = v.create("LISTBOX", "案件とタスク", 0x50b10100, v.window, 102)
+	v.list = v.create("LISTBOX", "案件とタスク", 0x50b10000, v.window, 102)
 	v.notice = v.create("STATIC", "", 0x50000080, v.window, 103)
 	if v.title == 0 || v.refresh == 0 || v.list == 0 || v.notice == 0 {
 		return errors.New("一覧を準備できません。アプリを再起動してください。")
@@ -155,7 +164,7 @@ func line(r catalog.BoardRow) string {
 func (v *view) reload() {
 	rows, warnings, err := v.catalog.Board()
 	if err != nil {
-		setText(v.notice, "一覧を取得できません。保存先を確認して更新してください。")
+		setText(v.notice, "更新できません。保存先を確認して再度更新してください。")
 		return
 	}
 	selected, top := send(v.list, 0x188, 0, 0), send(v.list, 0x18e, 0, 0)
@@ -177,7 +186,7 @@ func (v *view) reload() {
 	send(v.list, 0x197, top, 0)
 	send(v.list, 0xb, 1, 0)
 	call("InvalidateRect", v.list, 0, 1)
-	status := "更新しました。上下キーで移動できます。"
+	status := "更新しました。上下キーで移動　Enter で更新　Esc で閉じる"
 	if len(rows) == 0 {
 		status = "表示できる案件がありません。"
 	}
@@ -206,14 +215,23 @@ func Run(c catalog.Catalog) error {
 		if n < 0 {
 			return errors.New("画面の応答を取得できません。アプリを再起動してください。")
 		}
-		if m.ID == 0x100 && m.W == 13 {
-			v.reload()
-			continue
-		}
-		if call("IsDialogMessageW", v.window, uintptr(unsafe.Pointer(&m))) == 0 {
-			call("TranslateMessage", uintptr(unsafe.Pointer(&m)))
-			call("DispatchMessageW", uintptr(unsafe.Pointer(&m)))
-		}
-		runtime.KeepAlive(&m)
+		v.dispatch(&m)
 	}
+}
+func (v *view) dispatch(m *message) {
+	if m.ID == 0x100 {
+		switch m.W {
+		case 13:
+			v.reload()
+			return
+		case 27:
+			call("DestroyWindow", v.window)
+			return
+		}
+	}
+	if call("IsDialogMessageW", v.window, uintptr(unsafe.Pointer(m))) == 0 {
+		call("TranslateMessage", uintptr(unsafe.Pointer(m)))
+		call("DispatchMessageW", uintptr(unsafe.Pointer(m)))
+	}
+	runtime.KeepAlive(m)
 }
