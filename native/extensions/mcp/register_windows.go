@@ -130,6 +130,9 @@ func (s CaseService) Register(ctx context.Context, p Principal, project string, 
 	return intake(ctx, s, p, project, "register_case", "", func(db connection) (Receipt, error) { return s.registerOnce(db, project, a) })
 }
 func intake[T any](ctx context.Context, s CaseService, p Principal, project, action, target string, fn func(connection) (T, error)) (T, error) {
+	return intakeJournal(ctx, s, p, project, action, target, func(db connection, _ *os.Root) (T, error) { return fn(db) })
+}
+func intakeJournal[T any](ctx context.Context, s CaseService, p Principal, project, action, target string, fn func(connection, *os.Root) (T, error)) (T, error) {
 	var zero T
 	if err := s.DB.recordLookup(ctx, p, project, action, target, "attempt"); err != nil {
 		return zero, ErrOperation
@@ -151,7 +154,7 @@ func intake[T any](ctx context.Context, s CaseService, p Principal, project, act
 			}
 		}
 		var e error
-		r, e = fn(db)
+		r, e = fn(db, root)
 		if e != nil || action == "resume_case" {
 			return e
 		}

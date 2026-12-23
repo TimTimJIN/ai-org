@@ -61,15 +61,18 @@ func (q ResearchQueue) Request(ctx context.Context, p Principal, project string,
 		if !q.Enabled[a.Profile] || !q.Allowed[project][a.Profile] {
 			return QueuedJob{}, ErrDenied
 		}
-		daily, found := q.Daily[project]
-		if !found {
-			daily = 20
-		}
-		if e = queueRoom(db, project, a.Case, daily); e != nil {
-			return QueuedJob{}, e
-		}
-		return q.stage(ctx, db, p.ClientID, project, a, fp)
+		return q.enqueue(ctx, db, p.ClientID, project, a, fp)
 	})
+}
+func (q ResearchQueue) enqueue(ctx context.Context, db connection, actor, project string, a ResearchInput, fp string) (QueuedJob, error) {
+	daily, found := q.Daily[project]
+	if !found {
+		daily = 20
+	}
+	if e := queueRoom(db, project, a.Case, daily); e != nil {
+		return QueuedJob{}, e
+	}
+	return q.stage(ctx, db, actor, project, a, fp)
 }
 func researchReceipt(db connection, project string, a ResearchInput, fp string) (QueuedJob, error) {
 	b, e := db.one("SELECT json_object('fp',fingerprint,'job',json(result)) FROM requests WHERE project=? AND key=?", project, a.Key)

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"regexp"
+	"slices"
 )
 
 var (
@@ -47,6 +48,9 @@ func (s Store) actionAllowed(principal Principal, project, action string) bool {
 	if action == "pause_case" || action == "resume_case" {
 		required = "cases:control"
 	}
+	if action == "request_pc_task" {
+		return s.actionAllowed(principal, project, "request_research") && slices.Contains(principal.Scopes, "pc:run")
+	}
 	if action == "request_research" {
 		required = "research:run"
 	}
@@ -56,13 +60,7 @@ func (s Store) actionAllowed(principal Principal, project, action string) bool {
 	if action == "list_artifacts" || action == "get_artifact" {
 		required = "artifacts:read"
 	}
-	allowed := false
-	for _, scope := range principal.Scopes {
-		if scope == required {
-			allowed = true
-		}
-	}
-	return allowed && projectID.MatchString(principal.ClientID) && principal.Subject == project && projectID.MatchString(project) && s.Projects[project]
+	return slices.Contains(principal.Scopes, required) && projectID.MatchString(principal.ClientID) && principal.Subject == project && projectID.MatchString(project) && s.Projects[project]
 }
 
 func (s Store) read(ctx context.Context, principal Principal, project, id, sql string) ([]byte, error) {
