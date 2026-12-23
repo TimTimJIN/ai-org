@@ -17,6 +17,27 @@ import (
 )
 
 func autopilotCommand(args []string, out io.Writer) error {
+	if len(args) == 3 && args[0] == "queue-end" {
+		cases, e := dataRoot()
+		if e != nil {
+			return e
+		}
+		folders, e := os.OpenRoot(cases)
+		if e != nil {
+			return autopilot.ErrBlocked
+		}
+		defer folders.Close()
+		root, e := os.OpenRoot(filepath.Join(filepath.Dir(cases), "autopilot"))
+		if e != nil {
+			return autopilot.ErrBlocked
+		}
+		defer root.Close()
+		data, e := io.ReadAll(io.LimitReader(os.Stdin, (1<<20)+1))
+		if e != nil || len(data) > 1<<20 || autopilot.EndPending(root, folders, args[1], args[2], os.Getppid(), data) != nil {
+			return autopilot.ErrBlocked
+		}
+		return json.NewEncoder(out).Encode(true)
+	}
 	if len(args) == 4 && (args[0] == "queue-pending" || args[0] == "queue-verify" || args[0] == "queue-begin") {
 		cases, err := dataRoot()
 		if err != nil {
@@ -37,16 +58,25 @@ func autopilotCommand(args []string, out io.Writer) error {
 		operation := autopilot.SavePending
 		if args[0] == "queue-verify" {
 			operation = autopilot.VerifyPending
-		} else if args[0] == "queue-begin" {
-			operation = autopilot.BeginPending
 		}
-		pos, err := operation(root, args[1], args[2], os.Getppid(), preview.Plan, time.Now, func(dir string) bool {
+		available := func(dir string) bool {
 			if !dev.MatchesCase(dir, args[1], filepath.Dir(cases)) {
 				return false
 			}
 			git, e := dev.ReadLaunchState(dir)
 			return e == nil && git.Fingerprint() == preview.Git && caseAvailable(cases, args[1])
-		})
+		}
+		var pos autopilot.Position
+		if args[0] == "queue-begin" {
+			folders, e := os.OpenRoot(cases)
+			if e != nil {
+				return autopilot.ErrBlocked
+			}
+			defer folders.Close()
+			pos, err = autopilot.BeginPending(root, folders, args[1], args[2], os.Getppid(), preview.Plan, time.Now, available)
+		} else {
+			pos, err = operation(root, args[1], args[2], os.Getppid(), preview.Plan, time.Now, available)
+		}
 		if err != nil {
 			return err
 		}

@@ -560,11 +560,17 @@ class Autopilot:
         if not self.pending_command("queue-begin", case, plan, run):
             return False
         rows = self.records(datetime.fromisoformat(record["at"]).date())
-        if not rows or rows[-1] != record:
+        return bool(rows) and rows[-1] == record
+
+    def end_pending(self, record, case):
+        cmd = [str(HOME / "native" / "ai-org.exe"), "autopilot", "queue-end", case, record["run_id"]]
+        try:
+            result = subprocess.run(cmd, check=True, input=json.dumps(record, ensure_ascii=False).encode("utf-8"),
+                                    capture_output=True, timeout=120,
+                                    env={**os.environ, "AI_ORG_DATA": str(self.store.root.parent)})
+            return json.loads(result.stdout) is True
+        except (OSError, ValueError, subprocess.SubprocessError):
             return False
-        with (self.store.folder(case) / "autopilot.jsonl").open("a", encoding="utf-8") as stream:
-            stream.write(json.dumps(record, ensure_ascii=False) + "\n")
-        return True
 
     def pending_command(self, command, case, plan, run):
         cmd = [str(HOME / "native" / "ai-org.exe"), "autopilot", command, case, run, json.dumps(plan)]
@@ -756,9 +762,10 @@ class Autopilot:
                     return {"action": "none", "why": "interrupted", "case": case}
                 if not self.hold_path(case).exists():
                     self.hold(case, kind, reason, run_id)
-                self.append({"event": "end", "day": lock["day"], "at": now_text(self.clock()), "run_id": run_id,
+                if not self.end_pending({"event": "end", "day": lock["day"], "at": now_text(self.clock()), "run_id": run_id,
                              "case": case, "mode": mode, "exit_code": None, "kind": kind, "reason": reason,
-                             "minutes": 0, "relay_run_id": None, "hold": True, **extra}, case)
+                             "minutes": 0, "relay_run_id": None, "hold": True, **extra}, case):
+                    return {"action": "none", "why": "interrupted", "case": case}
                 return {"action": "none", "why": kind, "case": case}
             try:
                 result = json.loads(result_file.read_text(encoding="utf-8"))
@@ -786,7 +793,11 @@ class Autopilot:
                       "minutes": max(0, round((end - at).total_seconds() / 60)), "relay_run_id": relay_run_id,
                       "relay_run_dir": (result or {}).get("run_dir"), "notes": notes, "hold": held}
             record.update(extra)
-            self.append(record, case)
+            if not plan:
+                self.append(record, case)
+            elif not self.end_pending(record, case):
+                reserved = False  # Preserve the result for manual reconciliation.
+                return {"action": "ran", "why": "interrupted", **record}
             if plan and not held and kind == "done" and (result or {}).get("kind") == "done" and result.get("outcome") == "done":
                 position = self.confirm_queue(case, plan, run_id, relay_run_id, code)
                 if (position and self.read_lock() == lock and not self.hold_path(case).exists()

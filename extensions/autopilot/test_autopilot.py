@@ -176,7 +176,8 @@ class AutopilotTests(unittest.TestCase):
                 self.collision = p.root / "results" / (record["run_id"] + ".json")
                 self.collision.write_bytes(b"existing")
 
-        with mock.patch.object(p, "begin_pending", side_effect=lambda c, plan, run, record: p.append(record, c) or True), mock.patch.object(
+        with mock.patch.object(p, "end_pending", side_effect=lambda record, c: p.append(record, c) or True), mock.patch.object(
+                p, "begin_pending", side_effect=lambda c, plan, run, record: p.append(record, c) or True), mock.patch.object(
                 p, "save_pending", side_effect=reserve), mock.patch.object(
                 p, "queue_plan", return_value=plan), mock.patch.object(
                 p, "append", side_effect=collide), mock.patch.object(
@@ -211,7 +212,8 @@ class AutopilotTests(unittest.TestCase):
             p.write_json(name, dict(digest="example", next=0, pending=run))
             return True
 
-        with mock.patch.object(p, "begin_pending", side_effect=lambda c, plan, run, record: p.append(record, c) or True), mock.patch.object(
+        with mock.patch.object(p, "end_pending", side_effect=lambda record, c: p.append(record, c) or True), mock.patch.object(
+                p, "begin_pending", side_effect=lambda c, plan, run, record: p.append(record, c) or True), mock.patch.object(
                 p, "save_pending", side_effect=reserve), mock.patch.object(
                 p, "queue_plan", return_value=plan), mock.patch.object(
                 p, "confirm_queue", side_effect=change) as confirm, mock.patch.object(p, "blockers", return_value=[]):

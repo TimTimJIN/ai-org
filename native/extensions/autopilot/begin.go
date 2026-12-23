@@ -8,9 +8,9 @@ import (
 )
 
 // BeginPending persists the scheduler's start before a runner may be
-// dispatched. The case mirror is written separately by the host.
-func BeginPending(root *os.Root, id, run string, owner int, want Plan, now func() time.Time, available func(string) bool) (Position, error) {
-	if now == nil || available == nil {
+// dispatched. If either journal cannot be verified the pending state remains.
+func BeginPending(root, cases *os.Root, id, run string, owner int, want Plan, now func() time.Time, available func(string) bool) (Position, error) {
+	if cases == nil || now == nil || available == nil {
 		return Position{}, ErrBlocked
 	}
 	day := now().Format("2006-01-02")
@@ -63,7 +63,7 @@ func BeginPending(root *os.Root, id, run string, owner int, want Plan, now func(
 	if st, e := root.Lstat("runs"); e != nil || !st.IsDir() {
 		return Position{}, ErrBlocked
 	}
-	if err = appendStart(root, name, old, append(row, '\n'), func() bool {
+	if err = appendBoth(root, cases, id, run, name, old, append(row, '\n'), nil, func() bool {
 		if !check() {
 			return false
 		}
