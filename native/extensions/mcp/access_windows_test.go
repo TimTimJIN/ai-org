@@ -1,6 +1,7 @@
 package mcp
 
 import (
+	"bytes"
 	"context"
 	"net/http/httptest"
 	"os"
@@ -73,14 +74,15 @@ func TestLegacyAccessFixture(t *testing.T) {
 	a := accessFixture(q.Service.DB)
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	const script = `
+	const setup = `
 import sys
 sys.path.insert(0,sys.argv[1])
 from oauth import OAuth
 from storage import State
 s=State(sys.argv[2])
 o=OAuth(s,{"public_url":"https://probe.invalid","clients":{"client":{"enabled":True,"project":"one","scopes":["cases:read"]}}})
-with s.connect() as db:
+`
+	const script = setup + `with s.connect() as db:
     sample=o.issue(db,"client","one",["cases:read"],"0123456789abcdef0123456789abcdef")
 assert o.load("access",sample.access_token)["subject"]=="one"
 sys.stdout.write(sample.access_token)
@@ -104,6 +106,20 @@ sys.stdout.write(sample.access_token)
 		t.Fatal("compatibility", w.Code)
 	}
 	assertSnapshot(t, a.DB, 0, 0, 3)
+	if e := a.RevokeFamily(ctx, "client", string(sample)); e != nil {
+		t.Fatal(e)
+	}
+	if _, ok := a.Verify(ctx, string(sample)); ok {
+		t.Fatal("still active")
+	}
+	check := exec.CommandContext(ctx, py, "-I", "-B", "-c", setup+
+		"assert o.load('access',sys.stdin.read()) is None\nwith s.connect() as db:\n    assert db.execute('SELECT count(*) FROM oauth').fetchone()[0]==0", legacy, filepath.Dir(a.DB.Path))
+	check.Dir = cmd.Dir
+	check.Stdin = bytes.NewReader(sample)
+	if e := check.Run(); e != nil {
+		t.Fatal("legacy reopen", e)
+	}
+	assertSnapshot(t, a.DB, 0, 0, 4)
 }
 func TestSyntheticJSONRecord(t *testing.T) {
 	for _, raw := range []string{`{"title":"試験"}`, `{"title":"\ud83d\ude00"}`, `{"note":"\\ud800"}`} {

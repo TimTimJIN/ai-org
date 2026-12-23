@@ -127,6 +127,8 @@ Windows版の `extensions/mcp` はOSのwinsqlite3.dllを使う。信頼できる
 
 `OfflineAccess.Verify` は隔離した rc.11 形式の一時DBを読み取り専用で開き、通常の5権限の範囲で呼び出し元を判定する。PC 操作には対応しない。Go 単体の確認は `go test -run 'TestOfflineAccess|TestSyntheticJSONRecord' ./extensions/mcp`。旧版との比較時だけ、現在のプロセスで AI_ORG_MCP_PYTHON に旧版用 Python の絶対パス、AI_ORG_TEST_LEGACY_MCP に信頼済み旧版の extensions/mcp の絶対パスを指定し、`go test -count=1 -v -run '^TestLegacyAccessFixture$' ./extensions/mcp` を実行する。後者の変数が未指定なら比較試験はスキップする。旧版で合成データを発行し、Go 側の HTTP 処理で一覧取得まで確認する。実データや運用設定は使用しない。
 
+失効の隔離試験は `go test -run 'TestOfflineRevokeFamily|TestOfflineClientRollback' ./extensions/mcp` で実行する。RevokeFamily は指定したクライアント内の同じ系列だけを対象にする。RevokeClient はローカル保守用で、対象の待機ジョブの取消と本文消去、実行権の削除、監査を同一トランザクションで処理する。実行中ジョブの状態は変えない。どちらも公開ツールとして登録しない。旧版比較では Go 側で失効後に旧版から同じ一時DBを再度開き、失効を確認する。
+
 ### Windows用の独立配布試験
 
 1. Windows の native 直下で `go run ./cmd/mcp-package` を実行する。出力 JSON の archive は一時フォルダーの ZIP、sha256 は ZIP 全体、binary_sha256 は実行ファイルの SHA-256。配布対象はオフライン検証用の EXE・README.txt・SHA256SUMS の3点。設定や DB は含めない。
