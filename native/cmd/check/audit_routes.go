@@ -7,7 +7,7 @@ import (
 
 // Replay interrupted synchronization without credentials, network calls
 // or changes to either ledger. All pages and receipts are synthetic.
-func auditRoutes(id string, call func(string, string, string, ...string)) {
+func auditRoutes(id string, call func(string, string, string, ...string), reject func(string, string, int, ...string)) {
 	page := strings.Repeat("a", 32)
 	digest := strings.Repeat("b", 64)
 	update := func(n int, note string) map[string]any {
@@ -39,4 +39,11 @@ func auditRoutes(id string, call func(string, string, string, ...string)) {
 	const pair = `{"Item":"example","Full":{"Model":"M","Accepted":true,"Uncached":10,"CacheRead":40,"CacheWrite":50,"Output":20},"Delta":{"Model":"M","Accepted":true,"Uncached":10,"CacheRead":0,"CacheWrite":60,"Output":20}}`
 	call("runstats", pair, `"TokenSavingPercent":25,`, "-review-pair")
 	call("runstats", strings.Replace(pair, `"CacheRead":0,`, "", 1), `"TokenSavingPercent":null`, "-review-pair")
+	batch := `{"one":` + pair + `,"two":` + strings.Replace(pair, `"CacheWrite":50`, `"CacheWrite":110`, 1) + `}`
+	call("runstats", batch, `"TokenSavingPercent":40,`, "-review-batch")
+	call("runstats", strings.Replace(batch, "true", "false", 1), `"TokenSavingPercent":null`, "-review-batch")
+	reject("runstats", strings.Replace(batch, "two", "ONE", 1), 1, "-review-batch")
+	reject("runstats", batch, 2, "-review-batch", "-review-pair")
+	reject("runstats", batch, 2, "-review-batch", "-from-run", "one")
+	reject("runstats", `{"event":"end","Event":"start","case":"one","run_id":"one","at":"2026-01-01T00:00:00Z"}`, 1)
 }

@@ -36,14 +36,17 @@ func isolatedRoutes() {
 	tools := offlineRoutes(dir)
 	bin := func(name string) string { return filepath.Join(tools, name+".exe") }
 	calls := 0
-	execute := func(program, input, want string, args ...string) {
+	invoke := func(program, input string, args ...string) ([]byte, error) {
 		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 		defer cancel()
 		cmd := exec.CommandContext(ctx, program, args...)
 		cmd.Dir = dir
 		cmd.Env = []string{"PATHEXT=.EXE", "WINDIR=" + os.Getenv("SYSTEMROOT"), "PATH=" + tools, "SYSTEMROOT=" + os.Getenv("SYSTEMROOT"), "TEMP=" + dir, "TMP=" + dir, "USERPROFILE=" + dir, "LOCALAPPDATA=" + dir, "AI_ORG_DATA=" + dir, "AI_ORG_TOKEN_DIR=" + path("tokens")}
 		cmd.Stdin = strings.NewReader(input)
-		b, err := cmd.Output()
+		return cmd.Output()
+	}
+	execute := func(program, input, want string, args ...string) {
+		b, err := invoke(program, input, args...)
 		if err != nil || !bytes.Contains(b, []byte(want)) {
 			panic(fmt.Sprintf("isolated route %d (%s) failed: %v", calls+1, filepath.Base(program), err))
 		}
@@ -121,7 +124,15 @@ func isolatedRoutes() {
 	call("watch-report", time.Now().UTC().Format(time.RFC3339Nano)+" healthy", `"Samples":1`)
 	payload, _ := json.Marshal(map[string]any{"Updates": []map[string]any{{"ID": "a", "Case": id, "Page": strings.Repeat("a", 32), "Revision": 1, "Note": "synthetic"}}})
 	call("sync-plan", string(payload), `"Action":"refetch"`)
-	auditRoutes(id, call)
+	rejectCLI := func(name, input string, code int, args ...string) {
+		raw, e := invoke(bin(name), input, args...)
+		exit, ok := e.(*exec.ExitError)
+		if !ok || exit.ExitCode() != code || len(raw) != 0 {
+			panic(fmt.Sprintf("unexpected rejection at isolated route %d (%s)", calls+1, name))
+		}
+		calls++
+	}
+	auditRoutes(id, call, rejectCLI)
 	put("sample.go", "package sample\nimport _ \"io\"\n")
 	call("complexity", "", `"Imports":["io"]`)
 	fmt.Println("Isolated native checks passed", calls)
