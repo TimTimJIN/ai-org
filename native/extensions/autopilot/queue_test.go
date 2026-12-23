@@ -1,0 +1,91 @@
+package autopilot
+
+import (
+	"encoding/json"
+	"os"
+	"testing"
+	"time"
+)
+
+func TestOrderedQueue(t *testing.T) {
+	r, e := os.OpenRoot(t.TempDir())
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer r.Close()
+	at := time.Date(2026, 12, 23, 2, 0, 0, 0, time.Local)
+	put := func(name, data string) {
+		t.Helper()
+		if err := r.WriteFile(name, []byte(data), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	get := func(want string) Plan {
+		t.Helper()
+		p, e := Inspect(r, a, at)
+		if e != nil || p.State != want {
+			t.Fatalf("want %s got %v %v", want, p, e)
+		}
+		return p
+	}
+	get("no_queue")
+	base := "queue-" + a
+	tasks := `{"case":"` + a + `","project":"test","steps":[{"id":"one","task":"confidential"},{"id":"two","task":"next"}]}`
+	put(base+".json", tasks)
+	hash := get("uninitialized").Digest
+	cursor := func(index int, run string) {
+		v, _ := json.Marshal(map[string]any{"next": index, "pending": run, "digest": hash})
+		put(base+".state.json", string(v))
+	}
+	cursor(0, "")
+	if p := get("ready"); p.Step != "one" || p.Slots != 3 || p.Budget != 360 || p.Remaining != 2 {
+		t.Fatal(p)
+	}
+	cursor(0, "first")
+	get("interrupted")
+	cursor(1, "")
+	if get("ready").Step != "two" {
+		t.Fatal("step")
+	}
+	cursor(2, "")
+	get("complete")
+	cursor(0, "")
+	put(base+".json", tasks+" ")
+	get("changed")
+	put(base+".json", tasks)
+	put("STOP", "")
+	get("stopped")
+	r.Remove("STOP")
+	put("LOCK", `{"case":"`+a+`","run_id":"first"}`)
+	if LockedBy(r, a, "") || LockedBy(r, a, "other") || LockedBy(r, b, "first") || !LockedBy(r, a, "first") {
+		t.Fatal("lock")
+	}
+	r.Remove("LOCK")
+	put("schedule.json", `{"entries":[{"case":"`+a+`","project":"test"}]}`)
+	get("schedule_conflict")
+	r.Remove("schedule.json")
+	r.Mkdir("holds", 0700)
+	put("holds/"+a+".json", "{}")
+	get("held")
+	r.Remove("holds/" + a + ".json")
+	r.Mkdir("runs", 0700)
+	put("runs/2026-12-23.jsonl", `{"event":"start","case":"`+a+`","day":"2026-12-23","run_id":"1"}`)
+	if p := get("ready"); p.Slots != 2 || p.Budget != 300 {
+		t.Fatal(p)
+	}
+	for _, data := range []string{`{"max_runs_per_case_per_day":1}`, `{"max_runs_per_day":1}`, `{"max_minutes_per_day":60}`} {
+		put("limits.json", data)
+		get("limit")
+	}
+	at = at.Add(24 * time.Hour)
+	get("ready")
+	at = at.Add(6 * time.Hour)
+	get("outside")
+	at = at.Add(-6 * time.Hour)
+	for _, invalid := range []string{`{}`, `{"case":"` + a + `","project":"test","steps":[{"id":"x","task":"y"},{"id":"x","task":"z"}]}`, `{"case":"` + b + `","project":"test","steps":[{"id":"x","task":"y"}]}`} {
+		put(base+".json", invalid)
+		if _, err := Inspect(r, a, at); err == nil {
+			t.Fatal(invalid)
+		}
+	}
+}

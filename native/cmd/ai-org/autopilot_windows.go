@@ -16,6 +16,44 @@ import (
 )
 
 func autopilotCommand(args []string, out io.Writer) error {
+	if (len(args) == 2 || len(args) == 3) && args[0] == "queue-plan" || len(args) == 2 && args[0] == "queue-health" {
+		cases, err := dataRoot()
+		if err != nil {
+			return err
+		}
+		root, err := os.OpenRoot(filepath.Join(filepath.Dir(cases), "autopilot"))
+		if err != nil {
+			return err
+		}
+		defer root.Close()
+		if args[0] == "queue-health" {
+			return json.NewEncoder(out).Encode(autopilot.Health(root, args[1], time.Now()))
+		}
+		id, owner := args[1], ""
+		if len(args) == 3 {
+			owner = args[2]
+		}
+		plan, err := autopilot.Inspect(root, id, time.Now())
+		if err != nil {
+			return err
+		}
+		var fingerprint string
+		if plan.State == "ready" {
+			if !autopilot.LockedBy(root, id, owner) {
+				plan.State = "locked"
+			} else if !caseAvailable(cases, id) || !dev.MatchesCase(plan.Project, id, filepath.Dir(cases)) {
+				plan.State = "blocked"
+			} else if git, e := dev.ReadLaunchState(plan.Project); e != nil {
+				plan.State = "git_changed"
+			} else {
+				fingerprint = git.Fingerprint()
+			}
+		}
+		return json.NewEncoder(out).Encode(struct {
+			autopilot.Plan
+			Git string `json:"git"`
+		}{plan, fingerprint})
+	}
 	if (len(args) == 1 || len(args) == 2 && args[1] == "--live") && args[0] == "doctor" {
 		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 		defer stop()
@@ -52,27 +90,39 @@ func autopilotCommand(args []string, out io.Writer) error {
 	return json.NewEncoder(out).Encode(autopilot.Confirm(decision, recheck))
 }
 
-// selectCandidate also returns the Git check to repeat immediately before launch.
+func caseAvailable(cases, id string) bool {
+	store, e := casestore.Open(cases, id)
+	if e != nil {
+		return false
+	}
+	defer store.Close()
+	for _, name := range []string{"relay/STOP", "relay/RUNNING", "relay/PENDING"} {
+		if _, e := store.Read(name); !errors.Is(e, os.ErrNotExist) {
+			return false
+		}
+	}
+	status, e := editing.New(store).Observe()
+	return e == nil && status.State == "active" && !status.Needs && status.Owner == nil
+}
+
+// The caller keeps root open through Confirm. Observe never acquires editing rights.
 func selectCandidate(root *os.Root, cases string) (autopilot.Decision, func() error, error) {
-	data := filepath.Dir(cases)
 	var state dev.LaunchState
 	decision, err := autopilot.Preview(root, time.Now(), func(id, dir string) bool {
-		store, e := casestore.Open(cases, id)
-		if e != nil {
+		if !caseAvailable(cases, id) || !dev.MatchesCase(dir, id, filepath.Dir(cases)) {
 			return false
 		}
-		defer store.Close()
-		for _, name := range []string{"relay/STOP", "relay/RUNNING", "relay/PENDING"} {
-			if _, e := store.Read(name); !errors.Is(e, os.ErrNotExist) {
-				return false
-			}
-		}
-		status, e := editing.New(store).Observe()
-		if e != nil || status.State != "active" || status.Needs || status.Owner != nil || !dev.MatchesCase(dir, id, data) {
-			return false
-		}
+		var e error
 		state, e = dev.ReadLaunchState(dir)
 		return e == nil
 	})
-	return decision, func() error { return state.Recheck() }, err
+	return decision, func() error {
+		if e := state.Recheck(); e != nil {
+			return e
+		}
+		if !caseAvailable(cases, decision.Case) || autopilot.Blocked(root, decision.Case) {
+			return autopilot.ErrBlocked
+		}
+		return nil
+	}, err
 }

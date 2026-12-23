@@ -189,6 +189,7 @@ python <使う版>/extensions/relay/relay.py probe --side claude   （表示中�
   - `claude-token status` で保存日と残り日数（30日を切ると警告）、`doctor` でも確かめる。`doctor --live` は保存したトークンで実際に短く呼び、応答に加えて、読み取り専用の役割で一時フォルダーのランダムな値を読めるか（道具の実行）も確かめる。`claude-token clear` で消す。実行の中（`AI_ORG_AUTOPILOT_RUN`）からは保存・削除できない。
   - 限界：中継の間は AI の環境変数にトークンが入るので、AI がコマンドで読み出すことはできる（無人モードは事故防止まで）。漏れたと思ったら claude.ai でトークンを取り消し、作り直す。
 - 実行中はスリープを止める（`SetThreadExecutionState`）。タスクは「利用者がログオン中だけ」（画面のロックは可）・電源接続時だけ・同時実行しない（`schtasks` の既定）。
+- 開発版の [承認済み作業の連続実行と停止検知](docs/AUTOPILOT_CONTINUITY.md) は別途設定が必要。
 
 ```
 python <使う版>/extensions/autopilot/autopilot.py schedule add --case <案件ID> --project <作業フォルダー> [--task "<依頼>"] [--mode auto|watch|unattended]

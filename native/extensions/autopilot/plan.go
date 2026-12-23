@@ -192,13 +192,39 @@ func present(root *os.Root, name string) bool {
 	return !errors.Is(e, os.ErrNotExist)
 }
 
-// Confirm rechecks the selected project. A failed or missing check refuses the launch.
-func Confirm(d Decision, recheck func() error) Decision {
-	if d.Action == "would_run" && (recheck == nil || recheck() != nil) {
-		return Decision{Action: "none", Why: "git_changed", Case: d.Case, Skipped: d.Skipped}
+var ErrBlocked = errors.New("autopilot: candidate blocked")
+
+func held(root *os.Root, id string) bool {
+	info, err := root.Lstat("holds")
+	if errors.Is(err, os.ErrNotExist) {
+		return false
 	}
-	return d
+	return err != nil || !info.IsDir() || present(root, "holds/"+id+".json")
 }
+
+// Blocked repeats the scheduler checks after the potentially slow Git check.
+func Blocked(root *os.Root, id string) bool {
+	return held(root, id) || present(root, "LOCK") || present(root, "STOP")
+}
+
+// Confirm refuses a missing or failed recheck without exposing its details.
+func Confirm(d Decision, recheck func() error) Decision {
+	if d.Action != "would_run" {
+		return d
+	}
+	why := "blocked"
+	if recheck != nil {
+		err := recheck()
+		if err == nil {
+			return d
+		}
+		if !errors.Is(err, ErrBlocked) {
+			why = "git_changed"
+		}
+	}
+	return Decision{Action: "none", Why: why, Case: d.Case, Skipped: d.Skipped}
+}
+
 func Preview(root *os.Root, at time.Time, eligible func(string, string) bool) (Decision, error) {
 	d := Decision{Action: "none"}
 	if present(root, "STOP") {
@@ -245,7 +271,7 @@ func Preview(root *os.Root, at time.Time, eligible func(string, string) bool) (D
 	}
 	sort.SliceStable(entries, func(i, j int) bool { return per[entries[i].Case] < per[entries[j].Case] })
 	for _, item := range entries {
-		if !item.Enabled || per[item.Case] >= l.PerCase || present(root, "holds/"+item.Case+".json") || !eligible(item.Case, item.Project) {
+		if !item.Enabled || per[item.Case] >= l.PerCase || held(root, item.Case) || !eligible(item.Case, item.Project) {
 			d.Skipped = append(d.Skipped, item.Case)
 			continue
 		}

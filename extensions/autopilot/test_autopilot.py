@@ -1,6 +1,8 @@
 """自動運転（autopilot）のテスト。中継・時計・プロセスの生存確認は偽物に差し替える（AI は呼ばない）。"""
 from datetime import datetime, timedelta
 import json
+import hashlib
+import subprocess
 import os
 from pathlib import Path
 import sys
@@ -76,6 +78,48 @@ class AutopilotTests(unittest.TestCase):
 
     def tearDown(self):
         self.tmp.cleanup()
+
+    @unittest.skipUnless(os.environ.get("AI_ORG_TEST_QUEUE_HOME"), "optional Go planner")
+    def test_queue_real_planner_fake_relay(self):
+        def git(*args):
+            subprocess.run(["git", "-C", str(self.project), "-c", "user.name=test", "-c",
+                            "user.email=test@example.invalid", "-c", "commit.gpgsign=false",
+                            "-c", "core.hooksPath=" + str(self.project / "no-hooks"), *args],
+                           check=True, stdout=subprocess.PIPE)
+        git("init", "-q")
+        (self.project / ".ai-org.json").write_text(json.dumps({"case": self.case}))
+        git("add", ".ai-org.json")
+        git("commit", "-qm", "fixture")
+        p = self.pilot
+        p.schedule_remove(self.case)
+        self.clock.at = datetime.now()
+        self.relay.minutes = 0
+        p.set_limits({"windows": [{"start": s, "end": e, "mode": "unattended"}
+                                  for s, e in [("00:00", "12:00"), ("12:00", "00:00")]]})
+        base = "queue-" + self.case
+        p.write_json(base + ".json", {"case": self.case, "project": str(self.project), "steps": [
+            {"id": "first", "task": "one"}, {"id": "second", "task": "two"},
+            {"id": "third", "task": "three"}]})
+        digest = hashlib.sha256((p.root / (base + ".json")).read_bytes()).hexdigest()
+        p.write_json(base + ".state.json", dict(digest=digest, next=0, pending=""))
+        with mock.patch.object(autopilot, "HOME", Path(os.environ["AI_ORG_TEST_QUEUE_HOME"])):
+            self.assertEqual(p.queued_tick(self.case, True)["action"], "would_run")
+            self.assertFalse(self.relay.calls)
+            self.assertTrue(p.queued_tick(self.case)["advanced"])
+            self.assertIn("--task=one", self.relay.calls[0][0])
+            p.stop()
+            self.assertEqual(p.queued_tick(self.case)["why"], "stopped")
+            p.resume()
+            self.assertEqual(p.drain(self.case)["completed"], 2)
+            self.assertIn("--task=two", self.relay.calls[1][0])
+            self.assertIn("--task=three", self.relay.calls[2][0])
+            self.assertEqual(p.drain(self.case)["why"], "complete")
+            p.set_limits({"max_runs_per_case_per_day": 4})
+            p.write_json(base + ".state.json", dict(digest=digest, next=2, pending=""))
+            self.relay.write_result = False
+            self.assertEqual(p.drain(self.case)["completed"], 0)
+            self.assertEqual(p.queued_tick(self.case)["why"], "interrupted")
+            self.assertEqual(len(self.relay.calls), 4)
 
     def make(self, **kw):
         options = {"clock": self.clock, "runner": self.relay, "started": dead, "binding": lambda project: None,
@@ -268,7 +312,7 @@ class AutopilotTests(unittest.TestCase):
 
     def test_changes_are_refused_inside_a_run(self):
         self.pilot.hold(self.case, "error", "x", "r")
-        with mock.patch.dict(os.environ, {autopilot.RUN_ENV: "r"}):
+        with mock.patch.object(os, "environ", {**os.environ, autopilot.RUN_ENV: "r"}):
             for call in (lambda: self.pilot.release_hold(self.case), lambda: self.pilot.set_limits({"run_minutes": 10}),
                          lambda: self.pilot.schedule_add(self.case, str(self.project)), self.pilot.resume,
                          lambda: self.pilot.schedule_remove(self.case)):
@@ -396,7 +440,7 @@ class AutopilotTests(unittest.TestCase):
         self.token.save(self.TOKEN)
         self.clock.at += timedelta(days=340)
         self.assertTrue(self.token.status()["warning"])
-        with mock.patch.dict(os.environ, {autopilot.RUN_ENV: "r"}):
+        with mock.patch.object(os, "environ", {**os.environ, autopilot.RUN_ENV: "r"}):
             with self.assertRaises(Refused):
                 self.token.save(self.TOKEN)
             with self.assertRaises(Refused):
@@ -455,7 +499,7 @@ class AutopilotTests(unittest.TestCase):
         for before in (None, "old"):
             seen = []
             env = {} if before is None else {"CLAUDE_CODE_OAUTH_TOKEN": before}
-            with mock.patch.dict(os.environ, env, clear=False):
+            with mock.patch.object(os, "environ", {**os.environ, **env}):
                 if before is None:
                     os.environ.pop("CLAUDE_CODE_OAUTH_TOKEN", None)
                 autopilot.live_check(lambda *a: None, Relay, self.TOKEN)

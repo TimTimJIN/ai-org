@@ -32,6 +32,7 @@
 """
 import argparse
 import ctypes
+import hashlib
 from datetime import datetime, timedelta
 import json
 import os
@@ -273,7 +274,10 @@ class Autopilot:
         path = self.root / name
         path.parent.mkdir(parents=True, exist_ok=True)
         temp = path.with_name(path.name + f".{secrets.token_hex(4)}.tmp")
-        temp.write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
+        with temp.open("x", encoding="utf-8") as out:
+            json.dump(data, out, ensure_ascii=False, indent=1)
+            out.flush()
+            os.fsync(out.fileno())
         os.replace(temp, path)
 
     def limits(self):
@@ -535,10 +539,76 @@ class Autopilot:
         return None, skipped
 
     # tick ----------------------------------------------------------------------
-    def tick(self, dry_run=False):
+    def queue_plan(self, case, owner=""):
+        """Read-only Go planner; never fall back to a free-form next task."""
+        if not CASE_ID.fullmatch(case):
+            raise Refused("案件IDが不正です。")
+        cmd = [str(HOME / "native" / "ai-org.exe"), "autopilot", "queue-plan", case]
+        if owner:
+            cmd.append(owner)
+        try:
+            result = subprocess.run(cmd, check=True, capture_output=True, timeout=120,
+                                    env={**os.environ, "AI_ORG_DATA": str(self.store.root.parent)})
+        except subprocess.SubprocessError as error:
+            raise Refused("Goの実行条件を確認できません。") from error
+        return json.loads(result.stdout)
+
+    def queued_tick(self, case, dry_run=False):
+        plan = self.queue_plan(case)
+        if plan["state"] != "ready":
+            return {"action": "none", "why": plan["state"], "case": case}
+        raw = (self.root / f"queue-{case}.json").read_bytes()
+        if hashlib.sha256(raw).hexdigest() != plan["digest"]:
+            raise Refused("選択中に作業一覧が変更されました。")
+        data = json.loads(raw)
+        step = data["steps"][plan["next"]]
+        if data["case"] != case or step["id"] != plan["step"] or not plan["git"]:
+            raise Refused("作業一覧と選択結果が一致しません。")
+        entry = dict(case=case, project=data["project"], task=step["task"], rounds=1, mode="unattended")
+        return self.tick(dry_run, queued=(entry, plan))
+
+    def pulse(self, case, status):
+        self.write_json(f"queue-{case}.pulse.json", {"at": int(self.clock().timestamp()), "status": status})
+
+    def drain(self, case):
+        """Continue only after explicit success. A fresh tick rechecks all limits per step."""
+        if not CASE_ID.fullmatch(case):
+            raise Refused("案件IDが不正です。")
+        completed = 0
+        for _ in range(49):  # at most 48 starts per day, plus a final limits check
+            if self.stop_file.exists():
+                return dict(action="none", why="stopped", completed=completed)
+            info = self.read_lock()
+            if info is not None:
+                if (info.get("case") == case and not lock_alive(info, self.started)
+                        and self.read_lock() == info and not self.stop_file.exists()
+                        and self.recover_stale(info) is not None):
+                    self.pulse(case, "held")
+                    return dict(action="recovered", why="held", completed=completed)
+                return dict(action="none", why="locked", completed=completed)
+            try:
+                self.pulse(case, "starting")
+                result = self.queued_tick(case)
+            except (OSError, ValueError, Refused):
+                self.pulse(case, "error")
+                raise
+            if not result.get("advanced"):
+                why = result.get("why", "interrupted")
+                if why not in ("outside", "limit", "locked", "complete", "stopped", "git_changed",
+                               "held", "interrupted", "changed", "blocked"):
+                    why = "blocked"
+                self.pulse(case, why)
+                return dict(action="queue", why=why, completed=completed)
+            completed += 1
+            self.pulse(case, "idle")
+        return dict(action="queue", why="batch_limit", completed=completed)
+
+    def tick(self, dry_run=False, queued=None):
         if self.stop_file.exists():
             return {"action": "none", "why": "全体の停止中（autopilot resume で再開）"}
         limits, entries = self.limits(), self.schedule()
+        if queued:
+            entries = [queued[0]]
         at = self.clock()
         window = self.active_window(at, limits)
         if window is None:
@@ -563,9 +633,11 @@ class Autopilot:
         run_minutes = min(limits["run_minutes"], limits["max_minutes_per_day"] - minutes)
         if dry_run:
             return {"action": "would_run", "case": entry["case"], "mode": mode, "minutes": run_minutes, "skipped": skipped}
+        if queued:
+            return self.run(entry, mode, run_minutes, limits, at, skipped, queued[1])
         return self.run(entry, mode, run_minutes, limits, at, skipped)
 
-    def run(self, entry, mode, run_minutes, limits, at, skipped):
+    def run(self, entry, mode, run_minutes, limits, at, skipped, plan=None):
         case = entry["case"]
         run_id = at.strftime("%Y%m%d-%H%M%S") + "-" + secrets.token_hex(2)
         result_file = self.root / "results" / f"{run_id}.json"
@@ -580,7 +652,20 @@ class Autopilot:
             self.lock_file.unlink(missing_ok=True)
             return {"action": "none", "why": "全体の停止中（autopilot resume で再開）"}
         try:
-            self.append({"event": "start", "day": lock["day"], "at": lock["at"], "run_id": run_id, "case": case,
+            extra = {}
+            if plan:
+                # Selection can race another tick. Compare again under the shared LOCK.
+                latest = self.queue_plan(case, run_id)
+                now = self.clock()
+                if (latest != plan or self.stop_file.exists() or now.date() != at.date()
+                        or self.limits() != limits or self.active_window(now, limits) != self.active_window(at, limits)
+                        or self.blockers(entry, {}, limits)):
+                    return {"action": "none", "why": "changed", "case": case}
+                state_file = f"queue-{case}.state.json"
+                self.pulse(case, "running")
+                self.write_json(state_file, dict(digest=plan["digest"], next=plan["next"], pending=run_id))
+                extra = {"step": plan["step"]}
+            self.append({"event": "start", **extra, "day": lock["day"], "at": lock["at"], "run_id": run_id, "case": case,
                          "project": entry["project"], "mode": mode, "minutes_cap": run_minutes, "skipped": skipped}, case)
             cmd = [sys.executable, str(RELAY), "run", "--case", case, "--project", entry["project"], "--mode", "cli",
                    "--rounds", str(entry.get("rounds", 1)), "--max-reviews", str(limits["max_reviews"]),
@@ -596,7 +681,10 @@ class Autopilot:
             keep_awake(True)
             pid, code, output, failure = None, None, "", None
             try:
-                pid, code, output = self.runner(cmd, env, result_file, timeout=(run_minutes + 15) * 60)
+                if plan and (self.stop_file.exists() or (self.store.folder(case) / "relay" / "STOP").exists()):
+                    failure = ("user_stop", "起動直前に停止を確認しました。")
+                else:
+                    pid, code, output = self.runner(cmd, env, result_file, timeout=(run_minutes + 15) * 60)
             except subprocess.TimeoutExpired:
                 failure = ("timeout", f"中継が上限（{run_minutes} 分＋15分）を過ぎても終わらないので止めました。")
             except OSError as error:
@@ -628,7 +716,11 @@ class Autopilot:
                       "mode": mode, "exit_code": code, "kind": kind, "reason": reason[:2000],
                       "minutes": max(0, round((end - at).total_seconds() / 60)), "relay_run_id": relay_run_id,
                       "relay_run_dir": (result or {}).get("run_dir"), "notes": notes, "hold": held}
+            record.update(extra)
             self.append(record, case)
+            if plan and not held and code == 0 and kind == "done" and (result or {}).get("outcome") == "done":
+                self.write_json(state_file, dict(digest=plan["digest"], next=plan["next"] + 1, pending=""))
+                record["advanced"] = True
             return {"action": "ran", **record}
         finally:
             self.lock_file.unlink(missing_ok=True)
@@ -846,6 +938,7 @@ def main(argv=None):
     sub = parser.add_subparsers(dest="command", required=True)
     tick = sub.add_parser("tick")
     tick.add_argument("--dry-run", action="store_true")
+    tick.add_argument("--queue", metavar="CASE", help="承認済みの作業一覧を順番に実行（Go判定が必須）")
     tick.add_argument("--log", action="store_true", help="結果をデータフォルダーの autopilot\\tick.log に追記する（タスク用）")
     for name in ("status", "stop", "resume"):
         sub.add_parser(name)
@@ -880,7 +973,11 @@ def main(argv=None):
     try:
         if args.command == "tick":
             try:
-                result = pilot.tick(dry_run=args.dry_run)
+                if args.queue:
+                    refuse_inside_run()
+                    result = pilot.queued_tick(args.queue, True) if args.dry_run else pilot.drain(args.queue)
+                else:
+                    result = pilot.tick(dry_run=args.dry_run)
             except (Refused, ValueError, OSError) as error:
                 result = {"action": "error", "why": str(error)}
             if args.log:

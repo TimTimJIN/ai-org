@@ -2,6 +2,8 @@ package main
 
 import (
 	"ai-org/native/extensions/autopilot"
+	"ai-org/native/internal/casestore"
+	"ai-org/native/internal/editing"
 	"bytes"
 	"encoding/json"
 	"os"
@@ -51,7 +53,7 @@ func TestAutopilotDryRun(t *testing.T) {
 			git("switch", "-q", "-c", "other")
 		}
 		d = autopilot.Confirm(d, recheck)
-		if (d.Why == "git_changed" && d.Action == "none") != change {
+		if change && (d.Why != "git_changed" || d.Action != "none") || !change && d.Action != "would_run" {
 			t.Fatal(d)
 		}
 	}
@@ -61,13 +63,66 @@ func TestAutopilotDryRun(t *testing.T) {
 	}
 	relay := filepath.Join(caseDir, "relay")
 	check(t, os.Mkdir(relay, 0700))
-	for _, name := range []string{"STOP", "PENDING", "RUNNING"} {
-		path := filepath.Join(relay, name)
-		check(t, os.WriteFile(path, []byte("test"), 0600))
-		preview("no_candidate")
-		check(t, os.Remove(path))
+	cases := filepath.Dir(caseDir)
+	selectCheck := func() func() {
+		t.Helper()
+		d, recheck, err := selectCandidate(r, cases)
+		check(t, err)
+		if d.Action != "would_run" || d.Case != id {
+			t.Fatal(d)
+		}
+		return func() {
+			t.Helper()
+			got := autopilot.Confirm(d, recheck)
+			if got.Action != "none" || got.Why != "blocked" || got.Case != id {
+				t.Fatal(got)
+			}
+		}
 	}
+	holds := filepath.Join(folder, "holds")
+	for _, path := range []string{
+		filepath.Join(folder, "STOP"), filepath.Join(folder, "LOCK"), holds,
+		filepath.Join(holds, id+".json"), filepath.Join(relay, "STOP"),
+		filepath.Join(relay, "PENDING"), filepath.Join(relay, "RUNNING"),
+	} {
+		t.Run(filepath.Base(path), func(t *testing.T) {
+			blocked := selectCheck()
+			check(t, os.MkdirAll(filepath.Dir(path), 0700))
+			check(t, os.WriteFile(path, []byte("test"), 0600))
+			blocked()
+			if filepath.Dir(path) == relay {
+				preview("no_candidate")
+			}
+			check(t, os.Remove(path))
+		})
+	}
+	blocked := selectCheck()
+	store, e := casestore.Open(cases, id)
+	check(t, e)
+	m := editing.New(store)
+	_, e = m.RequestPause()
+	check(t, e)
+	blocked()
+	status, e := m.Observe()
+	check(t, e)
+	_, e = m.Resume(*status.RequestID, "再開")
+	check(t, e)
+	status, e = m.Observe()
+	check(t, e)
+	if status.State != "active" || !status.Needs || status.Owner != nil {
+		t.Fatal(status)
+	}
+	blocked()
+	check(t, store.Close())
+	control := filepath.Join(caseDir, ".editing", "work-control.json")
+	check(t, os.Remove(control))
+	blocked = selectCheck()
+	check(t, os.WriteFile(control, []byte("{"), 0600))
+	blocked()
+	check(t, os.Remove(control))
+	blocked = selectCheck()
 	command(t, "start", id, "--agent", "Codex test")
+	blocked()
 	preview("no_candidate")
 	if run([]string{"autopilot", "tick"}, &bytes.Buffer{}) == nil {
 		t.Fatal("live enabled")

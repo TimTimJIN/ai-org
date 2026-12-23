@@ -3,6 +3,8 @@ package dev
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"os"
 	"os/exec"
@@ -62,6 +64,12 @@ func isRoot(dir string) bool {
 
 // LaunchState identifies the clean branch and commit seen when a project was selected.
 type LaunchState struct{ dir, branch, head string }
+
+// Fingerprint ties selection and the second check to the same clean checkout.
+func (s LaunchState) Fingerprint() string {
+	sum := sha256.Sum256([]byte(s.dir + "\x00" + s.branch + "\x00" + s.head))
+	return hex.EncodeToString(sum[:])
+}
 
 // ReadLaunchState refuses unborn, detached, dirty or partly unreadable repositories.
 // One status call supplies branch, commit and changes. It does not refresh the index.
