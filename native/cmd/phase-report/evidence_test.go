@@ -109,3 +109,54 @@ func TestDelivery(t *testing.T) {
 		}
 	}
 }
+
+func TestLatestCorrection(t *testing.T) {
+	root, err := os.OpenRoot(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	sha := strings.Repeat("a", 40)
+	w := autopilot.Work{ID: "task", Commit: sha[:7], Criteria: true, Tests: true, Claude: true, Gemini: true, Released: true, Accepted: true}
+	now := time.Now().UTC()
+	at := func(n int) *time.Time { v := now.Add(-time.Duration(n) * time.Minute); return &v }
+	put := func(kind string, minutes int, history ...int) {
+		t.Helper()
+		r := evidence{Item: w.ID, Commit: sha, Result: "pass", Kind: kind, Summary: "synthetic", Recorded: *at(minutes)}
+		if len(history) > 0 {
+			r.MajorAt, r.CorrectedAt, r.RecheckedAt = at(history[0]), at(history[1]), at(history[2])
+		}
+		data, e := json.Marshal(r)
+		if e != nil {
+			t.Fatal(e)
+		}
+		if e = root.WriteFile(w.ID+"-"+sha+"-"+kind+".json", data, 0600); e != nil {
+			t.Fatal(e)
+		}
+	}
+	for _, k := range []string{"criteria", "release", "acceptance"} {
+		put(k, 0)
+	}
+	for _, pair := range [][2]string{{"claude", "gemini"}, {"gemini", "claude"}} {
+		first, last := pair[0], pair[1]
+		put(last, 1, 8, 5, 2)
+		put("tests", 6)
+		put(first, 1, 12, 10, 7)
+		check := func(want string) {
+			t.Helper()
+			got := checkEvidence(root, w, sha, now)
+			if strings.Join(got.Missing, ",") != want || (got.Stage == "accepted") != (want == "") {
+				t.Errorf("%v got %v want %q", pair, got, want)
+			}
+		}
+		check("tests," + first)
+		put("tests", 4)
+		check(first)
+		put(first, 5)
+		check(first)
+		put(first, 4)
+		check("")
+		put(first, 1, 12, 10, 3)
+		check("")
+	}
+}

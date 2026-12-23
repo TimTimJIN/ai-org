@@ -59,37 +59,56 @@ func uniqueFields(raw []byte) bool {
 	return err == nil && tok == json.Delim('}')
 }
 
-func validateRecord(root *os.Root, item, commit, kind string, at time.Time, latest *time.Time) bool {
+func validateRecord(root *os.Root, item, commit, kind string, at time.Time, latest *time.Time) (evidence, bool) {
 	if root == nil {
-		return false
+		return evidence{}, false
 	}
 	path := item + "-" + commit + "-" + kind + ".json"
 	st, e := root.Lstat(path)
 	if e != nil || !st.Mode().IsRegular() || st.Size() > 32768 {
-		return false
+		return evidence{}, false
 	}
 	f, e := root.Open(path)
 	if e != nil {
-		return false
+		return evidence{}, false
 	}
 	defer f.Close()
 	var r evidence
 	raw, err := io.ReadAll(io.LimitReader(f, 32769))
 	if err != nil || len(raw) > 32768 || !uniqueFields(raw) {
-		return false
+		return evidence{}, false
 	}
 	d := json.NewDecoder(bytes.NewReader(raw))
 	d.DisallowUnknownFields()
 	if d.Decode(&r) != nil || d.Decode(new(any)) != io.EOF || r.Item != item || r.Commit != commit || r.Kind != kind || r.Result != "pass" || r.Recorded.IsZero() || r.Recorded.After(at) || strings.TrimSpace(r.Summary) == "" || !r.resolved() {
-		return false
+		return evidence{}, false
 	}
 	if (kind == "release" || kind == "acceptance") && r.Recorded.Before(*latest) {
-		return false
+		return evidence{}, false
 	}
 	if latest.Before(r.Recorded) {
 		*latest = r.Recorded
 	}
-	return true
+	return r, true
+}
+
+// A later correction by either reviewer supersedes earlier tests and
+// reviews. Filing an older recheck later cannot refresh that review.
+func outdated(records map[string]evidence, kind string) bool {
+	r, ok := records[kind]
+	if !ok || (kind != "tests" && kind != "claude" && kind != "gemini") {
+		return false
+	}
+	observed := r.Recorded
+	if r.RecheckedAt != nil {
+		observed = *r.RecheckedAt
+	}
+	for _, record := range records {
+		if record.CorrectedAt != nil && !observed.After(*record.CorrectedAt) {
+			return true
+		}
+	}
+	return false
 }
 
 func checkEvidence(root *os.Root, w autopilot.Work, commit string, at time.Time) audit {
@@ -98,13 +117,23 @@ func checkEvidence(root *os.Root, w autopilot.Work, commit string, at time.Time)
 		return audit{"unverified_commit", []string{"commit"}}
 	}
 	var latest time.Time
-	for _, check := range []struct {
+	records := map[string]evidence{}
+	checks := []struct {
 		kind  string
 		claim *bool
 	}{
 		{"criteria", &w.Criteria}, {"tests", &w.Tests}, {"claude", &w.Claude}, {"gemini", &w.Gemini}, {"release", &w.Released}, {"acceptance", &w.Accepted},
-	} {
-		if *check.claim && !validateRecord(root, w.ID, commit, check.kind, at, &latest) {
+	}
+	for _, check := range checks {
+		if *check.claim {
+			if record, ok := validateRecord(root, w.ID, commit, check.kind, at, &latest); ok {
+				records[check.kind] = record
+			}
+		}
+	}
+	for _, check := range checks {
+		_, valid := records[check.kind]
+		if *check.claim && (!valid || outdated(records, check.kind)) {
 			*check.claim = false
 			a.Missing = append(a.Missing, check.kind)
 		}
