@@ -17,7 +17,7 @@ import (
 )
 
 func autopilotCommand(args []string, out io.Writer) error {
-	if len(args) == 8 && args[0] == "queue-confirm" {
+	if len(args) == 8 && (args[0] == "queue-confirm" || args[0] == "queue-save") {
 		cases, err := dataRoot()
 		if err != nil {
 			return err
@@ -35,8 +35,18 @@ func autopilotCommand(args []string, out io.Writer) error {
 		if err != nil {
 			return autopilot.ErrBlocked
 		}
-		position, err := autopilot.CompletedCursor(root, autopilot.Completion{Case: args[1], Run: args[2], Relay: args[3], Step: args[4], Digest: args[5], Index: index, Exit: &exit})
-		if err != nil || !caseAvailable(cases, args[1]) {
+		c := autopilot.Completion{Case: args[1], Run: args[2], Relay: args[3], Step: args[4], Digest: args[5], Index: index, Exit: &exit}
+		available := func() bool { return caseAvailable(cases, c.Case) }
+		var position autopilot.Position
+		if args[0] == "queue-save" {
+			position, err = autopilot.SaveCompletion(root, c, os.Getppid(), available)
+		} else {
+			position, err = autopilot.CompletedCursor(root, c)
+			if err == nil && !available() {
+				return autopilot.ErrBlocked
+			}
+		}
+		if err != nil {
 			return autopilot.ErrBlocked
 		}
 		return json.NewEncoder(out).Encode(position)

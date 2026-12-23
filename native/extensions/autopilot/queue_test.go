@@ -41,6 +41,11 @@ func TestOrderedQueue(t *testing.T) {
 	if p := get("ready"); p.Step != "one" || p.Slots != 3 || p.Budget != 360 || p.Remaining != 2 {
 		t.Fatal(p)
 	}
+	put(base+".state.json.committing", "pending")
+	get("interrupted")
+	if err := r.Remove(base + ".state.json.committing"); err != nil {
+		t.Fatal(err)
+	}
 	cursor(0, "first")
 	get("interrupted")
 	cursor(1, "")

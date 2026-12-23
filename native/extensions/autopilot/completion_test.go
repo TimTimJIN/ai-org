@@ -74,4 +74,91 @@ func TestCompletedCursor(t *testing.T) {
 	if raw, e := r.ReadFile(base + ".state.json"); e != nil || string(raw) != state {
 		t.Fatal("mutated cursor")
 	}
+
+	if err := r.Mkdir("runs", 0700); err != nil {
+		t.Fatal(err)
+	}
+	ledger := "runs/2026-12-23.jsonl"
+	put("LOCK", `{"case":"`+id+`","run_id":"worker","pid":123,"day":"2026-12-23"}`)
+	common := `{"case":"` + id + `","run_id":"worker","day":"2026-12-23","step":"s",`
+	start := common + `"event":"start"}` + "\n"
+	end := common + `"event":"end","kind":"done","exit_code":0,"hold":false,"relay_run_id":"relay"}` + "\n"
+	ok := func() bool { return true }
+	unchanged := func(owner int, check func() bool) {
+		t.Helper()
+		if _, err := SaveCompletion(r, c, owner, check); err == nil {
+			t.Fatal("unexpected write")
+		}
+		if raw, e := r.ReadFile(base + ".state.json"); e != nil || string(raw) != state {
+			t.Fatal("lost pending")
+		}
+	}
+	for _, bad := range []string{start, end, end + start, start + start + end, start + end + end, start + common + `"event":"end","kind":"done","exit_code":0,"hold":true,"relay_run_id":"relay"}`} {
+		put(ledger, bad)
+		unchanged(123, ok)
+	}
+	put(ledger, start+end)
+	unchanged(0, ok)
+	unchanged(124, ok)
+	unchanged(123, nil)
+	calls := 0
+	unchanged(123, func() bool { calls++; return calls < 2 })
+	if calls != 2 {
+		t.Fatal("did not reach recheck")
+	}
+	tmp := base + ".state.json.committing"
+	unchanged(123, func() bool {
+		if present(r, tmp) {
+			put(tmp, "invalid")
+		}
+		return true
+	})
+	if present(r, tmp) {
+		t.Fatal("own staging file retained")
+	}
+	unchanged(123, func() bool {
+		if present(r, tmp) {
+			put("STOP", "")
+		}
+		return true
+	})
+	if err := r.Remove("STOP"); err != nil {
+		t.Fatal(err)
+	}
+	unchanged(123, func() bool {
+		if present(r, tmp) {
+			if err := r.Rename(tmp, tmp+".saved"); err != nil {
+				t.Fatal(err)
+			}
+			put(tmp, "replacement")
+		}
+		return true
+	})
+	if raw, e := r.ReadFile(tmp); e != nil || string(raw) != "replacement" {
+		t.Fatal("removed foreign file")
+	}
+	put(tmp, "existing")
+	unchanged(123, ok)
+	if raw, e := r.ReadFile(tmp); e != nil || string(raw) != "existing" {
+		t.Fatal("discarded competing file")
+	}
+	if err := r.Remove(tmp); err != nil {
+		t.Fatal(err)
+	}
+	var nested error
+	p, e = SaveCompletion(r, c, 123, func() bool {
+		if present(r, tmp) {
+			_, nested = SaveCompletion(r, c, 123, ok)
+		}
+		return true
+	})
+	if e != nil || p.Next != 1 || nested == nil || present(r, tmp) {
+		t.Fatal("commit", e, nested)
+	}
+	if _, err := SaveCompletion(r, c, 123, ok); err == nil {
+		t.Fatal("replayed")
+	}
+	if raw, e := r.ReadFile(base + ".state.json"); e != nil || string(raw) != `{"digest":"`+c.Digest+`","next":1,"pending":""}`+"\n" {
+		t.Fatal("position", string(raw), e)
+	}
 }

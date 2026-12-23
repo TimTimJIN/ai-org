@@ -553,11 +553,11 @@ class Autopilot:
             raise Refused("Goの実行条件を確認できません。") from error
         return json.loads(result.stdout)
 
-    def confirm_queue(self, case, plan, run, relay, code):
-        """The native check is read-only. Keep pending on any uncertainty."""
+    def confirm_queue(self, case, plan, run, relay, code, *, save=False):
+        """The host holds LOCK across the read-only check and native commit."""
         if not isinstance(relay, str) or not relay or code != 0:
             return None
-        cmd = [str(HOME / "native" / "ai-org.exe"), "autopilot", "queue-confirm", case,
+        cmd = [str(HOME / "native" / "ai-org.exe"), "autopilot", "queue-save" if save else "queue-confirm", case,
                run, relay, plan["step"], plan["digest"], str(plan["next"]), str(code)]
         try:
             result = subprocess.run(cmd, check=True, capture_output=True, timeout=120,
@@ -741,8 +741,8 @@ class Autopilot:
                         and self.read_json(state_file, {}) == dict(digest=plan["digest"], next=plan["next"], pending=run_id)
                         and not self.stop_file.exists()
                         and not (self.store.folder(case) / "relay" / "STOP").exists()):
-                    self.write_json(state_file, position)
-                    record["advanced"] = True
+                    if self.confirm_queue(case, plan, run_id, relay_run_id, code, save=True) == position:
+                        record["advanced"] = True
             return {"action": "ran", **record}
         finally:
             if not plan or self.read_lock() == lock:

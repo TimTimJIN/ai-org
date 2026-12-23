@@ -85,6 +85,9 @@ func Inspect(root *os.Root, id string, at time.Time) (Plan, error) {
 		}
 	}
 	base := "queue-" + id
+	if present(root, base+".state.json.committing") {
+		return state("interrupted")
+	}
 	b, e = read(root, base+".json", "")
 	if e != nil {
 		return p, e

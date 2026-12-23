@@ -59,9 +59,15 @@ func isolatedRoutes() {
 	digest := fmt.Sprintf("%x", sha256.Sum256([]byte(task)))
 	put("autopilot/queue-"+id+".json", task)
 	put("autopilot/queue-"+id+".state.json", `{"digest":"`+digest+`","pending":"worker","next":0}`)
-	put("autopilot/LOCK", `{"case":"`+id+`","run_id":"worker"}`)
+	put("autopilot/LOCK", fmt.Sprintf(`{"case":"%s","run_id":"worker","pid":%d,"day":"2026-12-23"}`, id, os.Getpid()))
+	common := `{"case":"` + id + `","day":"2026-12-23","step":"one","run_id":"worker",`
+	put("autopilot/runs/2026-12-23.jsonl", common+`"event":"start"}`+"\n"+common+`"event":"end","kind":"done","hold":false,"exit_code":0,"relay_run_id":"relay","minutes":1}`+"\n")
 	put("autopilot/results/worker.json", `{"kind":"done","outcome":"done","run_id":"relay"}`)
 	call("ai-org", "", `"next":1,"pending":""`, "autopilot", "queue-confirm", id, "worker", "relay", "one", digest, "0", "0")
+	call("ai-org", "", `"next":1,"pending":""`, "autopilot", "queue-save", id, "worker", "relay", "one", digest, "0", "0")
+	if !bytes.Contains(read(path("autopilot/queue-"+id+".state.json")), []byte(`"next":1,"pending":""`)) {
+		panic("position not saved")
+	}
 	if err := os.Remove(path("autopilot/LOCK")); err != nil {
 		panic(err)
 	}
