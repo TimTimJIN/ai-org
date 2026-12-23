@@ -13,7 +13,7 @@ func fixtureArgs(args []string) bool {
 	switch args[2] {
 	case "show-draft", "bind-case":
 		return len(args) == 5
-	case "confirm-case":
+	case "confirm-case", "publish":
 		return len(args) == 6
 	default:
 		return len(args) == 3 && validCommand(args[2])
@@ -30,6 +30,8 @@ func manage(ctx context.Context, s mcp.Store, args []string) (any, error) {
 	s.Projects = map[string]bool{project: true}
 	svc := mcp.CaseService{DB: s, Cases: filepath.Join(filepath.Dir(s.Path), "cases")}
 	switch args[0] {
+	case "publish":
+		return svc.PublishLocal(ctx, project, id, args[3])
 	case "show-draft":
 		return svc.ShowDraft(ctx, project, id)
 	case "confirm-case":

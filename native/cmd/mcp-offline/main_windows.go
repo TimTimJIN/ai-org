@@ -106,7 +106,7 @@ func run(ctx context.Context, args []string, out, diagnostics io.Writer) int {
 		return create(ctx, args[0], out, diagnostics)
 	}
 	if !fixtureArgs(args) {
-		fmt.Fprintln(diagnostics, "usage: mcp-offline new-fixture | self-test | tool-contracts | --fixture DIR {pending,verify-audit,status,check-bindings,check-jobs,archive-audit} | --fixture DIR {show-draft PROJECT DRAFT|confirm-case PROJECT DRAFT DIGEST|bind-case PROJECT CASE}")
+		fmt.Fprintln(diagnostics, "usage: mcp-offline new-fixture | self-test | tool-contracts | --fixture DIR {pending,verify-audit,status,check-bindings,check-jobs,archive-audit} | --fixture DIR {show-draft PROJECT DRAFT|confirm-case PROJECT DRAFT DIGEST|bind-case PROJECT CASE|publish PROJECT CASE NAME}")
 		return 2
 	}
 	if !synthetic(args[1]) {

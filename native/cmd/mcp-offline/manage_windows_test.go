@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"testing"
 )
 
@@ -48,4 +50,16 @@ func TestLocalManageCLI(t *testing.T) {
 	call(0, "confirm-case", "synthetic", id, review.Digest)
 	call(0, "bind-case", "synthetic", "case-"+id)
 	call(1, "bind-case", "synthetic", "../bad")
+	name := "試験.txt"
+	path := filepath.Join(f.Fixture, "cases", "case-"+id, "outputs", name)
+	if e := os.WriteFile(path, []byte("test"), 0600); e != nil {
+		t.Fatal(e)
+	}
+	call(1, "publish", "synthetic", "case-"+id, "../"+name)
+	call(1, "publish", "other", "case-"+id, name)
+	first := call(0, "publish", "synthetic", "case-"+id, name)
+	second := call(0, "publish", "synthetic", "case-"+id, name)
+	if !bytes.Equal(first, second) || len(first) < 32 {
+		t.Fatal("publication changed")
+	}
 }

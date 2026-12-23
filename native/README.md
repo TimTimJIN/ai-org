@@ -145,6 +145,18 @@ Windows版の `extensions/mcp` はOSのwinsqlite3.dllを使う。信頼できる
 - `confirm-case synthetic <下書きID> <確認したaccept_digest>` は内容が一致した時だけ、その時点で読み取った内容から案件を作成する。変更があれば再表示して内容を確認する。
 - `bind-case synthetic <案件ID>` は既存案件を紐付ける。別プロジェクトに属する案件や下書きは拒否する。監査保存に失敗した場合、作成済みの案件フォルダーが残ることがある。check-bindings で状態を調べ、同じ下書きを再確認してから再試行する。
 
+- `publish synthetic <案件ID> <ファイル名>` は案件の outputs にある合成成果物を一時DBに登録する。外部への送信は行わない。同じ内容の再登録では同一の ID が返る。
+
+### 隔離した中継経路の停止・再起動試験
+
+Windows の native 直下で `go test -count=10 -run 'TestIsolatedTunnelRestart|TestLocalManageCLI' ./extensions/mcp ./cmd/mcp-offline` を実行する。テストは一時DBとループバック専用の HTTP サーバーを作り、その手前に一時 TLS リバースプロキシを置く。
+
+1. Origin が異なる要求の 403 と、許可された登録の成功を確認する。
+2. 転送先だけを停止して 502 を確認する。次に中継も停止し、同じ経路に接続できないことを確かめる。
+3. 一時DBを維持して両方を作り直す。同じキーと内容で再送し、同一の応答と下書き1件を確認する。各回の監査は拒否・受付開始・成功を2巡分、計6件照合する。
+
+検証範囲はローカルの TLS 転送と再起動まで。外部トンネル事業者の接続、公開 DNS、常駐サービスの切り替え、実際の利用者による同意は未検証。配布 ZIP は隔離検証用で、常駐サーバーを含まない。
+
 ### Windows用の独立配布試験
 
 1. Windows の native 直下で `go run ./cmd/mcp-package` を実行する。出力 JSON の archive は一時フォルダーの ZIP、sha256 は ZIP 全体、binary_sha256 は実行ファイルの SHA-256。配布対象はオフライン検証用の EXE・README.txt・SHA256SUMS の3点。設定や DB は含めない。
