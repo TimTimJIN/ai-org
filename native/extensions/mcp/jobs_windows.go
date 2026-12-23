@@ -40,9 +40,16 @@ func (s Store) readAllowed(principal Principal, project, id string) bool {
 	return s.projectAllowed(principal, project) && jobID.MatchString(id)
 }
 func (s Store) projectAllowed(principal Principal, project string) bool {
+	return s.actionAllowed(principal, project, "get_job")
+}
+func (s Store) actionAllowed(principal Principal, project, action string) bool {
+	required := "cases:read"
+	if action == "list_artifacts" || action == "get_artifact" {
+		required = "artifacts:read"
+	}
 	allowed := false
 	for _, scope := range principal.Scopes {
-		if scope == "cases:read" {
+		if scope == required {
 			allowed = true
 		}
 	}

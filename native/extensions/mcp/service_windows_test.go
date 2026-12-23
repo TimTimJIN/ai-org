@@ -83,6 +83,12 @@ func TestLegacyReadService(t *testing.T) {
 		if c.Allowed {
 			p.Scopes = []string{"cases:read"}
 		}
+		if c.Action == "list_artifacts" || c.Action == "get_artifact" {
+			p.Scopes = []string{"cases:read"}
+			if c.Allowed {
+				p.Scopes = []string{"artifacts:read"}
+			}
+		}
 		svc := CaseService{s, filepath.Join(dir, "cases"), map[string]bool{"one": c.Share}}
 		b, e := svc.CallRead(context.Background(), p, c.Action, c.Args)
 		if c.Error != "" {

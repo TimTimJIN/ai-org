@@ -15,43 +15,64 @@ var (
 	ErrOperation = errors.New("Operation failed. Check the project, identifiers and current state; contact the local operator if needed.")
 )
 
-// The project and identifier are the only wire arguments. Never decode a
+// Never decode a
 // principal from the request. Reject ambiguous JSON rather than using last-key wins.
-func readArguments(raw []byte, key string) (string, string, error) {
+func readArguments(raw []byte, key string) (string, string, int64, error) {
 	if len(raw) > 4096 || !utf8.Valid(raw) {
-		return "", "", ErrArguments
+		return "", "", 0, ErrArguments
 	}
 	d := json.NewDecoder(bytes.NewReader(raw))
+	d.UseNumber()
 	if t, e := d.Token(); e != nil || t != json.Delim('{') {
-		return "", "", ErrArguments
+		return "", "", 0, ErrArguments
 	}
 	args := map[string]string{}
 	for d.More() {
 		if err := readField(d, key, args); err != nil {
-			return "", "", err
+			return "", "", 0, err
 		}
+	}
+	var offset int64
+	if rawOffset, ok := args["offset"]; ok {
+		n, err := json.Number(rawOffset).Int64()
+		if err != nil {
+			return "", "", 0, ErrArguments
+		}
+		offset = n
+		delete(args, "offset")
 	}
 	want := 2
 	if key == "" {
 		want = 1
 	}
 	if t, e := d.Token(); e != nil || t != json.Delim('}') || len(args) != want {
-		return "", "", ErrArguments
+		return "", "", 0, ErrArguments
 	}
 	if _, e := d.Token(); e != io.EOF {
-		return "", "", ErrArguments
+		return "", "", 0, ErrArguments
 	}
-	return args["project_id"], args[key], nil
+	return args["project_id"], args[key], offset, nil
 }
 
 func readField(d *json.Decoder, key string, args map[string]string) error {
 	t, e := d.Token()
 	k, ok := t.(string)
 	_, duplicate := args[k]
-	if e != nil || !ok || duplicate || k == "" || (k != "project_id" && k != key) {
+	if e != nil || !ok || duplicate || k == "" {
 		return ErrArguments
 	}
 	v, e := d.Token()
+	if k == "offset" && key == "artifact_id" {
+		n, ok := v.(json.Number)
+		if e != nil || !ok {
+			return ErrArguments
+		}
+		args[k] = string(n)
+		return nil
+	}
+	if k != "project_id" && k != key {
+		return ErrArguments
+	}
 	text, ok := v.(string)
 	if e != nil || !ok {
 		return ErrArguments
@@ -71,7 +92,7 @@ func (s Store) CallRead(ctx context.Context, p Principal, action string, raw []b
 	default:
 		return nil, ErrArguments
 	}
-	project, id, e := readArguments(raw, key)
+	project, id, _, e := readArguments(raw, key)
 	if e != nil {
 		return nil, e
 	}
@@ -81,15 +102,15 @@ func (s Store) CallRead(ctx context.Context, p Principal, action string, raw []b
 	} else {
 		value, e = s.AuditedRegistration(ctx, p, project, id)
 	}
-	return encodeResponse(ctx, s, p, project, value, e)
+	return encodeResponse(ctx, s, p, project, action, value, e)
 }
 
-func encodeResponse(ctx context.Context, s Store, p Principal, project string, value any, e error) (json.RawMessage, error) {
+func encodeResponse(ctx context.Context, s Store, p Principal, project, action string, value any, e error) (json.RawMessage, error) {
 	if e != nil {
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
-		if e == ErrUnavailable && !s.projectAllowed(p, project) {
+		if e == ErrUnavailable && !s.actionAllowed(p, project, action) {
 			return nil, ErrDenied
 		}
 		return nil, ErrOperation

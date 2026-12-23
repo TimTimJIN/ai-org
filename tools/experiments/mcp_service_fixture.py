@@ -1,5 +1,6 @@
 """Compare local service results using two temporary stores and a trusted reference installation."""
 import json
+import hashlib
 import os
 from pathlib import Path
 import subprocess
@@ -93,6 +94,38 @@ def main(source, reference):
         assert len(checks[18]["result"]["status"]) == 16000
         assert len(checks[18]["result"]["jobs"]) == 20
         assert checks[19]["result"]["jobs"] == []
+        files = new.directory / "cases" / ids[0] / "outputs"
+        files.mkdir(exist_ok=True)
+        content = bytes(range(256)) * 188
+        name = "資料😀.bin"
+        (files / name).write_bytes(content)
+        aid, bad = "a"*32, "b"*32
+        for state in old, new:
+            with state.connect() as db:
+                for key, digest in [(aid, hashlib.sha256(content).hexdigest()), (bad, "0"*64)]:
+                    db.execute("INSERT INTO artifacts VALUES(?,?,?,?,?,?)",
+                               (key, "one", ids[0], name, len(content), digest))
+        for action, allowed, args in [
+                ("list_artifacts", True, {"case_id": ids[0]}),
+                ("list_artifacts", True, {"case_id": ids[1]}),
+                ("list_artifacts", True, {"case_id": ids[2]}),
+                ("list_artifacts", False, {"case_id": ids[0]}),
+                ("get_artifact", False, {"artifact_id": aid, "offset": 0}),
+                ("get_artifact", True, {"artifact_id": bad, "offset": 0}),
+                ("get_artifact", True, {"artifact_id": "c"*32, "offset": 0}),
+                *(("get_artifact", True, {"artifact_id": aid, "offset": n})
+                  for n in [0, 48000, len(content), -1, len(content)+1])]:
+            fake = SimpleNamespace(subject="one", client_id="client",
+                                   scopes=["artifacts:read"] if allowed else ["cases:read"])
+            row = dict(action=action, allowed=allowed, args=dict(project_id="one", **args))
+            try:
+                row["result"] = svc.call(fake, "one", action, args)
+            except ValueError as error:
+                row["error"] = str(error)
+            checks.append(row)
+        assert checks[30]["result"]["next_offset"] == 48000
+        assert checks[31]["result"]["next_offset"] is None
+        assert checks[32]["result"]["data"] == ""
         (new.directory / "synthetic.marker").write_bytes(b"temporary-only")
         (new.directory / "checks.json").write_text(json.dumps(checks), encoding="utf8")
         subprocess.run(["go", "test", "-count=1", "-run", "^TestLegacyReadService$", "-v", "./extensions/mcp"],
@@ -106,9 +139,9 @@ def main(source, reference):
                     "SELECT seq,actor,project,action,target,outcome FROM audit ORDER BY seq")]
 
         events = journal(new)
-        if events != journal(old) or len(events) != 39:
+        if events != journal(old) or len(events) != 61:
             raise ValueError("journal mismatch")
-        print("PASS 23 responses and 39 ordered journal entries")
+        print("PASS 35 responses and 61 ordered journal entries")
 
 
 if __name__ == "__main__":

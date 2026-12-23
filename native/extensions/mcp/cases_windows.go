@@ -30,14 +30,20 @@ func (s CaseService) CallRead(ctx context.Context, p Principal, action string, r
 	key := ""
 	switch action {
 	case "list_cases":
-	case "get_progress":
+	case "get_artifact":
+		key = "artifact_id"
+	case "get_progress", "list_artifacts":
 		key = "case_id"
 	default:
 		return s.DB.CallRead(ctx, p, action, raw)
 	}
-	project, id, e := readArguments(raw, key)
+	project, id, offset, e := readArguments(raw, key)
 	if e != nil {
 		return nil, e
+	}
+	if action == "get_artifact" {
+		result, err := s.fetch(ctx, p, project, id, offset)
+		return encodeResponse(ctx, s.DB, p, project, action, result, err)
 	}
 	target := id
 	if !validCase.MatchString(id) {
@@ -50,9 +56,12 @@ func (s CaseService) CallRead(ctx context.Context, p Principal, action string, r
 		if target == "" {
 			return nil, ErrUnavailable
 		}
+		if action == "list_artifacts" {
+			return s.listArtifacts(ctx, db, project, target)
+		}
 		return s.progress(ctx, db, project, target)
 	})
-	return encodeResponse(ctx, s.DB, p, project, result, e)
+	return encodeResponse(ctx, s.DB, p, project, action, result, e)
 }
 
 func (s CaseService) list(ctx context.Context, db connection, project string) (any, error) {

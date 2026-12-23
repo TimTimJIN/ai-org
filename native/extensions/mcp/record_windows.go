@@ -15,13 +15,13 @@ const insertSQL = `INSERT INTO audit(seq,at,actor,project,action,target,outcome,
 // Never log arguments, arbitrary errors, result text or caller-supplied tokens.
 func (s Store) recordLookup(ctx context.Context, p Principal, project, action, id, outcome string) error {
 	switch action {
-	case "get_job", "get_registration":
+	case "get_job", "get_registration", "get_artifact":
 		if !jobID.MatchString(id) {
 			id = ""
 		}
 	case "list_cases":
 		id = ""
-	case "get_progress":
+	case "get_progress", "list_artifacts":
 		if !validCase.MatchString(id) {
 			id = ""
 		}
@@ -31,7 +31,7 @@ func (s Store) recordLookup(ctx context.Context, p Principal, project, action, i
 	if outcome != "attempt" && outcome != "ok" && outcome != "failed" {
 		return ErrUnavailable
 	}
-	if !s.projectAllowed(p, project) {
+	if !s.actionAllowed(p, project, action) {
 		p.ClientID, project, action, id, outcome = "unauthorized", "", "acl", "", "denied"
 	}
 	return s.changeJournal(ctx, func(db connection, root *os.Root) error {
@@ -97,9 +97,13 @@ func auditedRead[T any](ctx context.Context, s Store, p Principal, project, id, 
 	if err := s.recordLookup(ctx, p, project, action, id, "attempt"); err != nil {
 		return zero, err
 	}
-	if !s.projectAllowed(p, project) {
+	if !s.actionAllowed(p, project, action) {
 		return zero, ErrUnavailable
 	}
+	return finishRead(ctx, s, p, project, id, action, lookup)
+}
+func finishRead[T any](ctx context.Context, s Store, p Principal, project, id, action string, lookup func(connection) (T, error)) (T, error) {
+	var zero T
 	var result T
 	var readErr error
 	// Keep the read and outcome in one reserved snapshot. The preceding
