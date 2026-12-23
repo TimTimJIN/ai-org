@@ -76,6 +76,7 @@ Go 単独で確認するときは go test -c で各パッケージの検証用 e
 この開発版は本番未接続。rc.8 と同じ案件には書き込まない。切替時には旧プロセスと自動再起動元の停止を機械的に確認し、確認不能なら切替を中止する。
 
 - native で CORPUS と TLA_JAR に絶対パスを設定し、Go、Java、z3 が使える端末で go run ./cmd/check を実行する。固定ファイルのバイト列、7操作、直列・並行各4,437件、TLC、Z3、逆依存、規則の欠落、Go overlay を使った実操作試験を検査する。旧Pythonとの相互試験は別に実施する。
+- `go test ./cmd/forward` は信頼できる一時配置に限り、Go版の旧入口候補 `ai_org.exe status --case ID [--json]` と `workspace_hub.exe work-state --case ID` を検査する。隣接する ai-org-home.txt の場所にある native/ai-org.exe を起動するため、設定と配置の両方を信頼できる場合だけ使用する。設定ファイルがない時だけ AI_ORG_HOME を参照。空や未解決の設定は拒否する。試験は同一バイナリの2配置を使う。実環境の入口、Pythonファイルと書込コマンドは置換しない。
 - Windows で同じ前提と Git を用意し、`go run ./cmd/check -standalone` を実行すると、検証プロセスと子の PATH を Go、Git、Java、Z3 の各フォルダー、System32、Windows PowerShell に限定する。一般的な Python 起動名が見つかれば試験を開始しない。スキップした試験は末尾の件数と各 SKIP 行で区別する。絶対パスからの起動を禁止する仕組みではなく、実環境からの撤去や旧版との相互試験を保証しない。
 - internal/policy/contracts.json に5規則の入力と期待判定を収録。引数順は policy.go の各関数に対応する。AUTO は予定時刻と有効性の判定のみ。P1-54 で予定IDごとの重複防止とUTCの実行時刻を同一排他下で検証するまで自動実行に接続しない。
 - go build -o <一時フォルダー>\ai-org.exe ./cmd/ai-org で作業コマンドをビルドできる。AI_ORG_DATA には合成した cases を含む一時フォルダーの絶対パスを指定する。start、status --json、guard、pause-ack、finish に対応。全体レポートと製品の起動経路は未移行。
