@@ -99,8 +99,9 @@ func main() {
 		}
 		return
 	}
-	reverse := len(files) > 0 && files[0] == "-compare-reverse"
-	measure := reverse || len(files) > 0 && files[0] == "-compare"
+	paired := len(files) > 0 && (files[0] == "-paired" || files[0] == "-paired-reverse")
+	reverse := len(files) > 0 && (files[0] == "-compare-reverse" || files[0] == "-paired-reverse")
+	measure := paired || reverse || len(files) > 0 && files[0] == "-compare"
 	iterate := len(files) > 0 && files[0] == "-iterate"
 	repeat := len(files) > 0 && files[0] == "-repeat"
 	if iterate || measure || repeat {
@@ -117,7 +118,7 @@ func main() {
 		return
 	}
 	if measure {
-		printComparison(files, targets, pkgs, reverse)
+		printComparison(files, targets, pkgs, reverse, paired)
 		return
 	}
 	fmt.Println("packages", strings.Join(targets, " "))

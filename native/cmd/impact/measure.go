@@ -192,17 +192,39 @@ func orderedComparison(files, targets, all []string, run func([]string) sample, 
 	}
 	return r
 }
-func printComparison(files, targets []string, pkgs []pkg, reverse bool) {
+
+// In paired measurements even a fallback needs two independent full runs.
+// Use the expanded package list for result validation only.
+func pairedComparison(files, targets, all []string, run func([]string) sample, reverse bool) comparison {
+	if !slices.Contains(targets, "./...") {
+		return orderedComparison(files, targets, all, run, reverse)
+	}
+	r := orderedComparison(files, all, all, func([]string) sample {
+		return run([]string{"./..."})
+	}, reverse)
+	r.FullFallback = true
+	return r
+}
+
+func printComparison(files, targets []string, pkgs []pkg, reverse, paired bool) {
 	var all []string
 	for _, p := range pkgs {
 		all = append(all, p.ImportPath)
 	}
-	r := orderedComparison(files, targets, all, timed, reverse)
+	compareRuns := orderedComparison
+	if paired {
+		if len(all) == 0 {
+			fmt.Fprintln(os.Stderr, "cannot validate paired results without a package list")
+			os.Exit(1)
+		}
+		compareRuns = pairedComparison
+	}
+	r := compareRuns(files, targets, all, timed, reverse)
 	if err := json.NewEncoder(os.Stdout).Encode(r); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
-	if !r.SelectedFresh.Valid || !r.FullFresh.Valid || len(r.SelectedFresh.Failed)+len(r.FullFresh.Failed) != 0 || (!r.FullFallback && r.SavedPercent == nil) {
+	if !r.SelectedFresh.Valid || !r.FullFresh.Valid || len(r.SelectedFresh.Failed)+len(r.FullFresh.Failed) != 0 || ((paired || !r.FullFallback) && r.SavedPercent == nil) {
 		os.Exit(1)
 	}
 }
