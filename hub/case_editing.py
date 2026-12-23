@@ -127,10 +127,25 @@ class CaseEditing:
         same rotation.
         """
         with self.guard():
-            owner = self.require_owner(token)
-            if self.control_view()["phase"] == "pending":
-                raise ValueError("編集権を返す前に、書き込みを止めて停止を報告してください。")
-            self.owner.unlink()
+            # A concurrent Windows reader can briefly deny deletion. Retain
+            # the gate and recheck ownership and pause before each attempt.
+            owner = None
+            delays = (0, 0.005, 0.015, 0.030)
+            for attempt, delay in enumerate(delays, 1):
+                if delay:
+                    time.sleep(delay)
+                current = self.require_owner(token)
+                if owner is not None and current != owner:
+                    raise ValueError("編集権の記録が変更されました。")
+                owner = current
+                if self.control_view()["phase"] == "pending":
+                    raise ValueError("編集権を返す前に、書き込みを止めて停止を報告してください。")
+                try:
+                    self.owner.unlink()
+                    break
+                except OSError as error:
+                    if getattr(error, "winerror", None) not in (32, 33) or attempt == len(delays):
+                        raise
             if not complete_turn:
                 return None
             try:

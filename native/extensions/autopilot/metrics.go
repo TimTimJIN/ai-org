@@ -79,14 +79,13 @@ func Measure(r io.Reader) (Metrics, error) {
 // without charging a manual pause to the new observation window.
 func MeasureFrom(r io.Reader, from string) (Metrics, error) {
 	var previous string
-	var continued bool
+	var begin event
 	var m Metrics
 	m.ByDay = make(map[string]map[string]*DailyUsage)
-	var start, first, end time.Time
-	var estimate int
-	var item string
+	var first, end time.Time
+
 	defects := map[string]bool{}
-	var active, id string
+	var id string
 	seen := map[string]bool{}
 	found := from == ""
 	m.CostMicros = new(int64)
@@ -107,19 +106,14 @@ func MeasureFrom(r io.Reader, from string) (Metrics, error) {
 		}
 		switch e.Event {
 		case "start":
-			continued = e.ContinuedFrom != ""
-			if continued && e.ContinuedFrom != previous {
+			if e.ContinuedFrom != "" && e.ContinuedFrom != previous {
 				return Metrics{}, bad
 			}
-			item = e.Item
+
 			if e.Rework != nil || e.Defect != "" || (e.Estimate != nil && *e.Estimate < 0) {
 				return Metrics{}, bad
 			}
-			estimate = 0
-			if e.Estimate != nil {
-				estimate = *e.Estimate
-			}
-			if e.Suspended != 0 || active != "" || seen[e.Run] {
+			if e.Suspended != 0 || begin.Run != "" || seen[e.Run] {
 				return Metrics{}, bad
 			}
 			seen[e.Run] = true
@@ -130,8 +124,7 @@ func MeasureFrom(r io.Reader, from string) (Metrics, error) {
 				first = e.At
 				end = time.Time{}
 			}
-			active = e.Run
-			start = e.At
+			begin = e
 			m.Open = 1
 		case "end":
 			if e.ContinuedFrom != "" {
@@ -140,68 +133,15 @@ func MeasureFrom(r io.Reader, from string) (Metrics, error) {
 			if e.Estimate != nil || (e.Defect != "" && !modelName.MatchString(e.Defect)) {
 				return Metrics{}, bad
 			}
-			if active != e.Run || e.At.Before(start) {
+			if begin.Run != e.Run || e.At.Before(begin.At) {
 				return Metrics{}, bad
 			}
-			switch e.Result {
-			case "partial":
-				m.Partial++
-			case "failed", "failure", "error":
-				m.Failed++
-			case "complete", "completed", "success":
-				m.Completed++
-			default:
+			if !m.recordRun(begin, e, end, defects) {
 				return Metrics{}, bad
 			}
-			if !accumulate(&m.CostMicros, e.Cost) || !accumulate(&m.Tokens, e.Tokens) {
-				return Metrics{}, bad
-			}
-			day := e.At.Format("2006-01-02")
-			if m.ByDay[day] == nil {
-				m.ByDay[day] = make(map[string]*DailyUsage)
-			}
-			if e.Model == "" {
-				e.Model = "unknown"
-			}
-			if !modelName.MatchString(e.Model) {
-				e.Model = "other"
-			}
-			u := m.ByDay[day][e.Model]
-			if u == nil {
-				u = &DailyUsage{Tokens: new(int64), CostMicros: new(int64)}
-				m.ByDay[day][e.Model] = u
-			}
-			work := e.At.Sub(start).Seconds() - e.Suspended
-			if !u.record(e, work, estimate, defects) {
-				return Metrics{}, bad
-			}
-			m.SuspendedSeconds += e.Suspended
-			u.SuspendedSeconds += e.Suspended
-			if !m.recordItem(item, e, estimate, work) {
-				return Metrics{}, bad
-			}
-			if !accumulate(&u.CostMicros, e.Cost) || !accumulate(&u.Tokens, e.Tokens) {
-				return Metrics{}, bad
-			}
-			if !end.IsZero() {
-				gap := start.Sub(end).Seconds()
-				if continued {
-					m.Continued.add(gap)
-					u.Continued.add(gap)
-				} else {
-					m.Separate.add(gap)
-					u.Separate.add(gap)
-				}
-				m.IdleSeconds += gap
-				m.MaxGapSeconds = max(m.MaxGapSeconds, gap)
-				if gap <= 30 {
-					m.Within30s++
-				}
-			}
-			m.WorkSeconds += work
 			end = e.At
 			previous = e.Run
-			active = ""
+			begin = event{}
 			m.Open = 0
 			m.Runs++
 		default:
@@ -225,4 +165,68 @@ func MeasureFrom(r io.Reader, from string) (Metrics, error) {
 		m.Utilization = &v
 	}
 	return m, nil
+}
+
+func (m *Metrics) recordRun(begin, e event, end time.Time, defects map[string]bool) bool {
+	estimate := 0
+	if begin.Estimate != nil {
+		estimate = *begin.Estimate
+	}
+	switch e.Result {
+	case "partial":
+		m.Partial++
+	case "failed", "failure", "error":
+		m.Failed++
+	case "complete", "completed", "success":
+		m.Completed++
+	default:
+		return false
+	}
+	if !accumulate(&m.CostMicros, e.Cost) || !accumulate(&m.Tokens, e.Tokens) {
+		return false
+	}
+	day := e.At.Format("2006-01-02")
+	if m.ByDay[day] == nil {
+		m.ByDay[day] = make(map[string]*DailyUsage)
+	}
+	if e.Model == "" {
+		e.Model = "unknown"
+	}
+	if !modelName.MatchString(e.Model) {
+		e.Model = "other"
+	}
+	u := m.ByDay[day][e.Model]
+	if u == nil {
+		u = &DailyUsage{Tokens: new(int64), CostMicros: new(int64)}
+		m.ByDay[day][e.Model] = u
+	}
+	work := e.At.Sub(begin.At).Seconds() - e.Suspended
+	if !u.record(e, work, estimate, defects) {
+		return false
+	}
+	m.SuspendedSeconds += e.Suspended
+	u.SuspendedSeconds += e.Suspended
+	if !m.recordItem(begin.Item, e, estimate, work) {
+		return false
+	}
+	if !accumulate(&u.CostMicros, e.Cost) || !accumulate(&u.Tokens, e.Tokens) {
+		return false
+	}
+	if !end.IsZero() {
+		gap := begin.At.Sub(end).Seconds()
+		if begin.ContinuedFrom != "" {
+			m.Continued.add(gap)
+			u.Continued.add(gap)
+		} else {
+			m.Separate.add(gap)
+			u.Separate.add(gap)
+		}
+		m.IdleSeconds += gap
+		m.MaxGapSeconds = max(m.MaxGapSeconds, gap)
+		if gap <= 30 {
+			m.Within30s++
+		}
+	}
+	m.WorkSeconds += work
+	return true
 }

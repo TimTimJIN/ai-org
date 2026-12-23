@@ -13,6 +13,47 @@ from workspace_hub import CaseStore
 
 
 class CaseEditingTests(unittest.TestCase):
+    def test_release_waits_for_short_reader_and_rotates_once(self):
+        e = self.editing
+        token = e.acquire("Codex")
+        with e.owner.open("rb") as reader, patch("case_editing.time.sleep",
+                side_effect=lambda _: reader.close()) as wait, \
+                patch.object(self.store, "rotate_roles") as rotate:
+            e.release(token, complete_turn=True)
+            wait.assert_called_once()
+            rotate.assert_called_once()
+        self.assertIsNone(e.current())
+
+    def test_release_does_not_clear_persistent_conflict(self):
+        e = self.editing
+        token = e.acquire("Codex")
+        with e.owner.open("rb"), patch("case_editing.time.sleep") as wait, \
+                patch.object(self.store, "rotate_roles") as rotate:
+            with self.assertRaises(OSError) as failure:
+                e.release(token, complete_turn=True)
+            self.assertEqual(failure.exception.winerror, 32)
+            self.assertEqual(wait.call_count, 3)
+            rotate.assert_not_called()
+        e.require_owner(token)
+        e.release(token)
+
+    def test_release_retry_rechecks_control_and_identity(self):
+        e = self.editing
+        token = e.acquire("Codex")
+        owner = e.current()
+        for second, phase in ((dict(owner, claim_id="different"), "active"), (owner, "pending")):
+            with patch.object(e, "require_owner", side_effect=[owner, second]), \
+                    patch.object(e, "control_view", side_effect=[{"phase":"active"}, {"phase":phase}]), \
+                    patch.object(Path, "unlink", side_effect=OSError(13, "busy", "record", 32)) as unlink, \
+                    patch("case_editing.time.sleep"), self.assertRaises(ValueError):
+                e.release(token)
+            unlink.assert_called_once()
+        with patch.object(Path, "unlink", side_effect=OSError(13, "denied", "record", 5)), \
+                patch("case_editing.time.sleep") as wait, self.assertRaises(OSError):
+            e.release(token)
+        wait.assert_not_called()
+        e.release(token)
+
     def setUp(self):
         temp = TemporaryDirectory()
         self.addCleanup(temp.cleanup)
