@@ -127,6 +127,10 @@ Windows版の `extensions/mcp` はOSのwinsqlite3.dllを使う。信頼できる
 
 ### Windowsの隔離確認コマンド
 
+Pythonを使わずに一連の動作を確認するには、Windowsで native 直下から `go run ./cmd/mcp-offline self-test` を実行する。ビルド済みなら `mcp-offline.exe self-test` だけでよい。OSの一時フォルダーに新しい合成DBを作り、下書き受付・確定・調査受付・模擬報告の登録・履歴9件の退避と検証を行う。外部モデルや本番サービスには接続しない。
+
+空の合成DBを作る場合は `new-fixture` を使う。どちらも既存の保存先を引数に取らない。出力された `fixture` のパスは `mcp-offline.exe --fixture DIR status` などで再利用できる。手動実行した合成フォルダーは試験後も残る。旧版との比較にはリポジトリ直下で `python -B tools/experiments/mcp_init_fixture.py . <信頼済み旧版のルート>` を使う。
+
 リポジトリのルートで `python -B tools/experiments/mcp_offline_fixture.py .` を実行する。専用の一時フォルダーに合成DBを作り、Go製の `mcp-offline.exe` をビルドし、各操作を別プロセスで確認する。実行ファイル自体にPythonは不要。実データや本番設定は渡さない。
 
 - `status` は複数プロジェクトを横断して最新30件と監査の要約を返す。URLは試験用の固定値。外部に公開しない。
