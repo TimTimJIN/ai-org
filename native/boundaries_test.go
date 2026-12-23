@@ -12,9 +12,9 @@ import (
 
 func allowed(layer, dep string) bool {
 	if layer == "knowledge" {
-		// Snapshot transformations use only validated JSON and pure text helpers.
+		// Keep filesystem operations behind casestore.
 		switch dep {
-		case "ai-org/native/internal/catalog", "bytes", "crypto/sha256", "encoding/json", "errors", "fmt", "regexp", "slices", "strings", "unicode", "unicode/utf8":
+		case "ai-org/native/internal/casestore", "time", "ai-org/native/internal/catalog", "bytes", "crypto/sha256", "encoding/json", "errors", "fmt", "regexp", "slices", "strings", "unicode", "unicode/utf8":
 			return true
 		}
 		return false

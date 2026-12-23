@@ -10,7 +10,7 @@ import tempfile
 
 
 TEST = r"""package knowledge
-import ("encoding/json";"os";"testing")
+import ("path/filepath";"encoding/json";"os";"testing")
 func TestKnowledgeCross(t *testing.T){
  var samples struct{Raw []json.RawMessage; Markdown []string; Index,Stamp,Text string}
  data,e:=os.ReadFile(dataPath)
@@ -23,9 +23,16 @@ func TestKnowledgeCross(t *testing.T){
   if e!=nil||md!=samples.Markdown[i]{t.Fatal("markdown",i,e)}
   records=append(records,r)
  }
+ root:=filepath.Dir(dataPath)
+ fromDisk,e:=Records(root)
+ if e!=nil||Index(fromDisk)!=samples.Index{t.Fatal("disk",e)}
  if Index(records)!=samples.Index{t.Fatal("index")}
  text,e:=Handoff(records,"sample",samples.Stamp,true)
  if e!=nil||text!=samples.Text{t.Fatal("handoff",e)}
+ saved,e:=Add(root,[]byte(`{"id":"go","case":"sample","kind":"proposal","title":"提案😀","body":"文書","author":"test","source":"local","refs":["a-5"],"effort":"小","expected_effect":"改善","acceptance":"再読","status":"approved","trust":"verified"}`))
+ if e!=nil||saved.text("status")!="proposed"||saved.text("trust")!="unverified"{t.Fatal("add",e)}
+ again,e:=Records(root)
+ if e!=nil||len(again)!=7{t.Fatal("reread",e)}
 }
 """
 
@@ -67,6 +74,15 @@ def main(hub):
         overlay.write_text(json.dumps({"Replace": {str(target): str(test)}}), encoding="utf8")
         subprocess.run(["go", "test", "-count=1", "-overlay", str(overlay),
                         "-run", "^TestKnowledgeCross$", "./internal/knowledge"], cwd=native, check=True)
+        reread = legacy.records(root)
+        saved = next(r for r in reread if r["id"] == "go")
+        assert len(reread) == 7 and saved["sensitivity"] == "private"
+        assert saved["trust"] == "unverified" and saved["status"] == "proposed"
+        encoded = json.dumps(saved, ensure_ascii=False, indent=2).replace("\n", "\r\n").encode()
+        assert (root / "records" / "go.json").read_bytes() == encoded
+        legacy.add(root, dict(saved, id="correction", supersedes="go"))
+        assert len(legacy.records(root)) == 8
+        print("matched Go output bytes and legacy correction")
         print("matched 6 records, index and handoff including hash")
         for label, text in [("Markdown", "".join(sample["Markdown"])), ("Index", sample["Index"]),
                             ("Payload", handoff[handoff.index("[\n"):]), ("Handoff", handoff)]:
