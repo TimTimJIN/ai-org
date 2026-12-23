@@ -79,6 +79,11 @@ func main() {
 	if runtime.GOOS != "windows" || !filepath.IsAbs(os.Getenv("CORPUS")) || !filepath.IsAbs(os.Getenv("TLA_JAR")) {
 		panic("Windows and absolute CORPUS and TLA_JAR required")
 	}
+	if len(os.Args) == 2 && os.Args[1] == "-standalone" {
+		standalone()
+	} else if len(os.Args) != 1 && !(len(os.Args) == 2 && os.Args[1] == "-continuous") {
+		panic("unknown check arguments")
+	}
 	os.Unsetenv("AI_ORG_TEST_LEGACY_HUB")
 	os.Setenv("GOTOOLCHAIN", "local")
 	os.Setenv("GOPROXY", "off")
@@ -101,6 +106,7 @@ func main() {
 	mutations()
 	out = run("", "", 0, "go", "test", "-v", "-count=1", "-timeout=5m", "./...")
 	fmt.Print(out)
+	fmt.Println("Skipped test records:", strings.Count(out, "--- SKIP: "))
 	for _, test := range []string{"TestCorpus", "TestCorpusParallel", "TestBoundaries", "TestContracts", "TestDeathUnderGate", "TestProcessClaim"} {
 		if strings.Count(out, "--- PASS: "+test+" (") != 1 {
 			panic("missing test " + test)
