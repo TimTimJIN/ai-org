@@ -202,9 +202,25 @@ func held(root *os.Root, id string) bool {
 	return err != nil || !info.IsDir() || present(root, "holds/"+id+".json")
 }
 
+// Controls is a read-only observation. Lock presence never authorizes cleanup.
+type Controls struct {
+	Stopped    bool `json:"stopped"`
+	Held       bool `json:"held"`
+	Locked     bool `json:"locked"`
+	Continuous bool `json:"continuous_lock"`
+}
+
+func ObserveControls(root *os.Root, id string) (Controls, error) {
+	if root == nil || !caseID.MatchString(id) {
+		return Controls{}, invalid
+	}
+	return Controls{present(root, "STOP"), held(root, id), present(root, "LOCK"), present(root, "continuous-"+id+".lock")}, nil
+}
+
 // Blocked repeats the scheduler checks after the potentially slow Git check.
 func Blocked(root *os.Root, id string) bool {
-	return held(root, id) || present(root, "LOCK") || present(root, "STOP")
+	c, e := ObserveControls(root, id)
+	return e != nil || c.Stopped || c.Held || c.Locked || c.Continuous
 }
 
 // Confirm refuses a missing or failed recheck without exposing its details.
@@ -271,7 +287,7 @@ func Preview(root *os.Root, at time.Time, eligible func(string, string) bool) (D
 	}
 	sort.SliceStable(entries, func(i, j int) bool { return per[entries[i].Case] < per[entries[j].Case] })
 	for _, item := range entries {
-		if !item.Enabled || per[item.Case] >= l.PerCase || held(root, item.Case) || !eligible(item.Case, item.Project) {
+		if !item.Enabled || per[item.Case] >= l.PerCase || Blocked(root, item.Case) || !eligible(item.Case, item.Project) {
 			d.Skipped = append(d.Skipped, item.Case)
 			continue
 		}

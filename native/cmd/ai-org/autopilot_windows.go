@@ -16,6 +16,25 @@ import (
 )
 
 func autopilotCommand(args []string, out io.Writer) error {
+	if len(args) == 2 && args[0] == "status" {
+		cases, err := dataRoot()
+		if err != nil {
+			return err
+		}
+		root, err := os.OpenRoot(filepath.Join(filepath.Dir(cases), "autopilot"))
+		if err != nil {
+			return err
+		}
+		defer root.Close()
+		c, err := autopilot.ObserveControls(root, args[1])
+		if err != nil {
+			return err
+		}
+		return json.NewEncoder(out).Encode(struct {
+			autopilot.Controls
+			Unavailable bool `json:"case_unavailable"`
+		}{c, !caseAvailable(cases, args[1])})
+	}
 	if (len(args) == 2 || len(args) == 3) && args[0] == "queue-plan" || len(args) == 2 && args[0] == "queue-health" {
 		cases, err := dataRoot()
 		if err != nil {

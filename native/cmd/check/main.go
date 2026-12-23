@@ -72,6 +72,10 @@ func model(jar, defect, msg string, code int) {
 	fmt.Println(defect, msg)
 }
 func main() {
+	if runtime.GOOS == "windows" && len(os.Args) == 2 && os.Args[1] == "-routes" {
+		isolatedRoutes()
+		return
+	}
 	if runtime.GOOS != "windows" || !filepath.IsAbs(os.Getenv("CORPUS")) || !filepath.IsAbs(os.Getenv("TLA_JAR")) {
 		panic("Windows and absolute CORPUS and TLA_JAR required")
 	}
@@ -83,6 +87,7 @@ func main() {
 		return
 	}
 	run("", "", 0, "go", "vet", "./...")
+	isolatedRoutes()
 	model(os.Getenv("TLA_JAR"), "none", "No error has been found", 0)
 	model(os.Getenv("TLA_JAR"), "race", "Invariant Exclusive is violated", 12)
 	model(os.Getenv("TLA_JAR"), "pause", "Action property NoNew is violated", 13)

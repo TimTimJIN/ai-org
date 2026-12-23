@@ -80,7 +80,9 @@ func TestAutopilotDryRun(t *testing.T) {
 		}
 	}
 	holds := filepath.Join(folder, "holds")
+	continuousLock := filepath.Join(folder, "continuous-"+id+".lock")
 	for _, path := range []string{
+		continuousLock,
 		filepath.Join(folder, "STOP"), filepath.Join(folder, "LOCK"), holds,
 		filepath.Join(holds, id+".json"), filepath.Join(relay, "STOP"),
 		filepath.Join(relay, "PENDING"), filepath.Join(relay, "RUNNING"),
@@ -90,7 +92,7 @@ func TestAutopilotDryRun(t *testing.T) {
 			check(t, os.MkdirAll(filepath.Dir(path), 0700))
 			check(t, os.WriteFile(path, []byte("test"), 0600))
 			blocked()
-			if filepath.Dir(path) == relay {
+			if filepath.Dir(path) == relay || path == continuousLock {
 				preview("no_candidate")
 			}
 			check(t, os.Remove(path))

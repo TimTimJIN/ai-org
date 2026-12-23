@@ -1,0 +1,92 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"time"
+)
+
+// The build uses the development toolchain. Each launched program receives
+// only the disposable data root and a PATH containing the compiled tools.
+func isolatedRoutes() {
+	dir, e := os.MkdirTemp("", "native-routes")
+	if e != nil {
+		panic(e)
+	}
+	defer os.RemoveAll(dir)
+	path := func(name string) string { return filepath.Join(dir, name) }
+	const id = "case-00000000000000000000000000000001"
+	put := func(name, data string) {
+		if err := os.MkdirAll(filepath.Dir(path(name)), 0700); err != nil {
+			panic(err)
+		}
+		if err := os.WriteFile(path(name), []byte(data), 0600); err != nil {
+			panic(err)
+		}
+	}
+	put("cases/"+id+"/TASK.json", `{"id":"`+id+`","title":"sample","created_at":"t","objective":"o","acceptance":"a","schema_version":1}`)
+	put("autopilot/schedule.json", `{"entries":[]}`)
+	args := []string{"build", "-o", dir}
+	for _, name := range []string{"ai-org", "phase-next", "runstats", "watch-report", "sync-plan", "codex-watch"} {
+		args = append(args, "./cmd/"+name)
+	}
+	run("", "", 0, "go", args...)
+	calls := 0
+	call := func(name, input, want string, args ...string) {
+		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+		defer cancel()
+		cmd := exec.CommandContext(ctx, path(name+".exe"), args...)
+		cmd.Dir = dir
+		cmd.Env = []string{"PATH=" + dir, "SYSTEMROOT=" + os.Getenv("SYSTEMROOT"), "TEMP=" + dir, "TMP=" + dir, "USERPROFILE=" + dir, "LOCALAPPDATA=" + dir, "AI_ORG_DATA=" + dir, "AI_ORG_TOKEN_DIR=" + path("tokens")}
+		cmd.Stdin = strings.NewReader(input)
+		b, err := cmd.Output()
+		if err != nil || !bytes.Contains(b, []byte(want)) {
+			panic(fmt.Sprintf("isolated route %d (%s) failed: %v", calls+1, name, err))
+		}
+		calls++
+	}
+	token := path("session.token")
+	call("ai-org", "", `"case_unavailable":false`, "autopilot", "status", id)
+	prepareSyntheticCase(path("cases"), id)
+	call("ai-org", "", `"case_unavailable":true`, "autopilot", "status", id)
+	call("ai-org", "", "", "start", "--case", id, "--agent", "Codex synthetic", "--token-file", token)
+	call("ai-org", "", "", "guard", "--case", id, "--token-file", token)
+	call("ai-org", "", `"case_unavailable":true`, "autopilot", "status", id)
+	call("ai-org", "", "", "finish", "--case", id, "--token-file", token, "--status-unchanged")
+	if _, err := os.Lstat(token); !os.IsNotExist(err) {
+		panic("token cleanup")
+	}
+	call("ai-org", "", `"needs_direction_confirmation":true`, "status", "--case", id, "--json")
+	call("ai-org", "", `"action":"none"`, "autopilot", "tick", "--dry-run")
+	put("autopilot/continuous-"+id+".lock", "")
+	call("ai-org", "", `"continuous_lock":true`, "autopilot", "status", id)
+	call("ai-org", "", `"state":"locked"`, "autopilot", "queue-plan", id)
+	if err := os.Remove(path("autopilot/continuous-" + id + ".lock")); err != nil {
+		panic(err)
+	}
+	const thread = "00000000-0000-0000-0000-000000000001"
+	put("cfg", "status = \"ACTIVE\"\ntarget_thread_id = \""+thread+"\"")
+	put("state.watch", "healthy")
+	watch := func(mode, want string) {
+		call("codex-watch", "", want, mode, dir, path("state"), path("cfg"), id, thread)
+	}
+	watch("pulse", "")
+	watch("check", "healthy")
+	put("autopilot/STOP", "")
+	watch("check", "stopped")
+	call("ai-org", "", `"stopped":true`, "autopilot", "status", id)
+	call("ai-org", "", `"why":"stop"`, "autopilot", "tick", "--dry-run")
+	call("ai-org", "", `"status":"stopped"`, "autopilot", "queue-health", id)
+	call("phase-next", `{"Revision":1,"Owner":"one","Items":[{"ID":"step","Block":"hold"}]}`, `"Action":"waiting"`, "one")
+	call("runstats", `{"event":"start","case":"one","run_id":"one","at":"2026-01-01T00:00:00Z"}`, `"Open":1`)
+	call("watch-report", time.Now().UTC().Format(time.RFC3339Nano)+" healthy", `"Samples":1`)
+	payload, _ := json.Marshal(map[string]any{"Updates": []map[string]any{{"ID": "a", "Case": id, "Page": strings.Repeat("a", 32), "Revision": 1, "Note": "synthetic"}}})
+	call("sync-plan", string(payload), `"Action":"refetch"`)
+	fmt.Println("Isolated native checks passed", calls)
+}

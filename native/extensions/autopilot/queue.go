@@ -49,6 +49,9 @@ func Inspect(root *os.Root, id string, at time.Time) (Plan, error) {
 	if held(root, id) {
 		return state("held")
 	}
+	if present(root, "continuous-"+id+".lock") {
+		return state("locked")
+	}
 	b, e := read(root, "limits.json", "{}")
 	if e != nil {
 		return p, e
