@@ -139,13 +139,23 @@ func intake[T any](ctx context.Context, s CaseService, p Principal, project, act
 	}
 	var r T
 	err := s.DB.changeJournal(ctx, func(db connection, root *os.Root) error {
+		record := func() error {
+			now := time.Now()
+			return appendEvent(ctx, db, root, auditEvent{Actor: p.ClientID, Project: project, Action: action, Target: target, Outcome: "ok", At: float64(now.Unix()) + float64(now.Nanosecond())/1e9})
+		}
+		// Stage the success event before lifting a stop. SQLite rolls it back
+		// if the case lock, ownership check or transition fails.
+		if action == "resume_case" {
+			if err := record(); err != nil {
+				return err
+			}
+		}
 		var e error
 		r, e = fn(db)
-		if e != nil {
+		if e != nil || action == "resume_case" {
 			return e
 		}
-		now := time.Now()
-		return appendEvent(ctx, db, root, auditEvent{Actor: p.ClientID, Project: project, Action: action, Target: target, Outcome: "ok", At: float64(now.Unix()) + float64(now.Nanosecond())/1e9})
+		return record()
 	})
 	if err != nil {
 		_ = s.DB.recordLookup(ctx, p, project, action, target, "failed")
