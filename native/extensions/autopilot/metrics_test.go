@@ -97,3 +97,21 @@ func TestDailyUnknownAndFailure(t *testing.T) {
 		t.Fatal(u)
 	}
 }
+
+func TestDailyUsageCoverage(t *testing.T) {
+	const data = `{"case":"x","event":"start","at":"2026-01-01T00:00:00Z","run_id":"a"}
+{"case":"x","event":"end","at":"2026-01-01T00:00:02Z","model":"M","tokens":0,"result":"partial","run_id":"a"}
+{"case":"x","event":"start","at":"2026-01-01T00:00:03Z","run_id":"b"}
+{"case":"x","event":"end","at":"2026-01-01T00:00:04Z","model":"M","tokens":1,"cost_micros":0,"result":"complete","run_id":"b"}
+`
+	for _, from := range []string{"", "b"} {
+		m, err := MeasureFrom(strings.NewReader(data), from)
+		if err != nil {
+			t.Fatal(err)
+		}
+		u := m.ByDay["2026-01-01"]["M"]
+		if u.TokenRuns != u.Runs || u.CostRuns != 1 || *u.Tokens != 1 || (u.CostMicros == nil) != (from == "") {
+			t.Fatal(u)
+		}
+	}
+}

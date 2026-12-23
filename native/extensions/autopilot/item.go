@@ -10,6 +10,8 @@ type ItemUsage struct {
 }
 
 type ModelUsage struct {
+	Pairs map[string]*UsagePair `json:",omitempty"`
+
 	Runs               int
 	WorkSeconds        float64
 	Tokens, CostMicros *int64

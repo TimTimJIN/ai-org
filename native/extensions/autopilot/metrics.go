@@ -28,6 +28,8 @@ type Metrics struct {
 
 // DailyUsage assigns each completed run to its end date in the recorded timezone.
 type DailyUsage struct {
+	// Coverage counts include measured zeroes, never missing values.
+	TokenRuns, CostRuns int
 	// Charge the gap to the following run, using its end date and model.
 	Continued, Separate   GapStats
 	SuspendedSeconds      float64
@@ -41,6 +43,9 @@ type DailyUsage struct {
 }
 
 type event struct {
+	Pair      string `json:"usage_pair"`
+	InputMode string `json:"input_mode"`
+
 	ContinuedFrom              string `json:"continued_from"`
 	Item                       string
 	Estimate                   *int     `json:"estimate_minutes"`
@@ -106,6 +111,9 @@ func MeasureFrom(r io.Reader, from string) (Metrics, error) {
 		}
 		switch e.Event {
 		case "start":
+			if !e.validUsageStart() {
+				return Metrics{}, bad
+			}
 			if e.ContinuedFrom != "" && e.ContinuedFrom != previous {
 				return Metrics{}, bad
 			}
@@ -127,7 +135,7 @@ func MeasureFrom(r io.Reader, from string) (Metrics, error) {
 			begin = e
 			m.Open = 1
 		case "end":
-			if e.ContinuedFrom != "" {
+			if e.ContinuedFrom != "" || e.Pair != "" || e.InputMode != "" {
 				return Metrics{}, bad
 			}
 			if e.Estimate != nil || (e.Defect != "" && !modelName.MatchString(e.Defect)) {
@@ -206,7 +214,7 @@ func (m *Metrics) recordRun(begin, e event, end time.Time, defects map[string]bo
 	}
 	m.SuspendedSeconds += e.Suspended
 	u.SuspendedSeconds += e.Suspended
-	if !m.recordItem(begin.Item, e, estimate, work) {
+	if !m.recordItem(begin.Item, e, estimate, work) || !m.recordPair(begin, e) {
 		return false
 	}
 	if !accumulate(&u.CostMicros, e.Cost) || !accumulate(&u.Tokens, e.Tokens) {

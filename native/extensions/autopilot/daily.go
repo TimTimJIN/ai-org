@@ -18,6 +18,12 @@ func (u *DailyUsage) record(e event, work float64, estimate int, defects map[str
 		return false
 	}
 	u.Runs++
+	if e.Tokens != nil {
+		u.TokenRuns++
+	}
+	if e.Cost != nil {
+		u.CostRuns++
+	}
 	u.WorkSeconds += work
 	switch e.Result {
 	case "partial":
