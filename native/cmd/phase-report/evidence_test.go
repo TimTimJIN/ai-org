@@ -92,7 +92,7 @@ func TestRecheck(t *testing.T) {
 }
 
 func TestDelivery(t *testing.T) {
-	r := release{Tracking: delta{Base: "published"}, Installed: delta{Base: "installed"}}
+	r := release{Inventory: installedInventory{Binary: "matched"}, Tracking: delta{Base: "published"}, Installed: delta{Base: "installed"}}
 	for _, tc := range []struct {
 		stage, absent, want string
 		n                   int

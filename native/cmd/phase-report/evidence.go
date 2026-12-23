@@ -119,6 +119,10 @@ func verifyDelivery(a audit, commit string, r release, contains func(string, str
 	if a.Stage != "accepted" && a.Stage != "acceptance_pending" {
 		return a
 	}
+	if r.Inventory.Binary != "matched" || r.Inventory.OtherFiles != 0 {
+		a.Missing = append(a.Missing, "installed_extras")
+		a.Stage = "release_pending"
+	}
 	for _, ref := range []struct{ name, base string }{{"tracking", r.Tracking.Base}, {"installed", r.Installed.Base}} {
 		if commit == "" || ref.base == "" || !contains(commit, ref.base) {
 			a.Missing = append(a.Missing, ref.name)

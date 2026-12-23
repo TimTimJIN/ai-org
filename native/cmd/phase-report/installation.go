@@ -3,21 +3,26 @@ package main
 import (
 	"archive/tar"
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"io"
 	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 )
 
 // Only regular files in the tagged archive are covered. A generated binary
 // or an extra file requires independent verification before acceptance.
 func archiveMatches(root *os.Root, stream io.Reader) (int, error) {
+	return matchInventory(root, stream, map[string]bool{})
+}
+func matchInventory(root *os.Root, stream io.Reader, seen map[string]bool) (int, error) {
 	bad := errors.New("installed archive mismatch")
 	tr := tar.NewReader(stream)
-	seen := map[string]bool{}
 	for {
 		h, err := tr.Next()
 		if err == io.EOF {
@@ -58,6 +63,10 @@ func archiveMatches(root *os.Root, stream io.Reader) (int, error) {
 }
 
 func inspectInstallation(home string) (release, error) {
+	return inspectBuild(home, "")
+}
+
+func inspectBuild(home, evidence string) (release, error) {
 	home = strings.TrimSpace(home)
 	if !filepath.IsAbs(home) {
 		return release{}, errors.New("missing absolute installation path")
@@ -87,13 +96,111 @@ func inspectInstallation(home string) (release, error) {
 	if err = cmd.Start(); err != nil {
 		return release{}, err
 	}
-	r.ArchiveFiles, err = archiveMatches(root, pipe)
+	seen := map[string]bool{}
+	r.ArchiveFiles, err = matchInventory(root, pipe, seen)
 	// Drain tar padding before waiting for Git.
 	_, drainErr := io.Copy(io.Discard, pipe)
 	if waitErr := cmd.Wait(); waitErr != nil || drainErr != nil || err != nil {
 		return release{}, errors.New("cannot verify installed archive")
 	}
-	return r, nil
+	r.Inventory, err = inventory(root, seen, evidence, r.Installed.Base)
+	return r, err
+}
+
+// Cache counts are informational only. No extra file is executed, and a
+// rebuild digest is a local comparison, not approval or proof of provenance.
+type installedInventory struct {
+	Binary                 string
+	GitMetadata            bool
+	CacheFiles, OtherFiles int
+	Fingerprint            string
+}
+
+func inventory(root *os.Root, seen map[string]bool, evidence, revision string) (installedInventory, error) {
+	inv := installedInventory{Binary: "missing"}
+	digest := sha256.New()
+	err := fs.WalkDir(root.FS(), ".", func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		// The top-level Git database is outside the distributed tree.
+		if path == ".git" && d.IsDir() {
+			inv.GitMetadata = true
+			return fs.SkipDir
+		}
+		if d.IsDir() {
+			return nil
+		}
+		name, e := filepath.Localize(path)
+		if e != nil || !d.Type().IsRegular() {
+			return errors.New("unexpected installation entry")
+		}
+		if seen[name] {
+			delete(seen, name)
+			return nil
+		}
+		info, e := d.Info()
+		if e != nil || !info.Mode().IsRegular() {
+			return errors.New("invalid installed file")
+		}
+		digest.Write([]byte(path + "\x00" + info.ModTime().UTC().String() + "\x00" + strconv.FormatInt(info.Size(), 10) + "\x00"))
+		switch {
+		case path == "native/ai-org.exe":
+			hash, e := binaryDigest(root, name, info)
+			if e != nil {
+				return e
+			}
+			digest.Write([]byte(hash))
+			inv.Binary = verifyDigest(evidence, revision, hash)
+		case filepath.Base(filepath.Dir(name)) == "__pycache__" && filepath.Ext(name) == ".pyc":
+			inv.CacheFiles++
+		default:
+			inv.OtherFiles++
+		}
+		return nil
+	})
+	if err != nil || len(seen) != 0 {
+		return installedInventory{}, errors.New("incomplete installation inventory")
+	}
+	inv.Fingerprint = hex.EncodeToString(digest.Sum(nil))
+	return inv, nil
+}
+
+func binaryDigest(root *os.Root, name string, info fs.FileInfo) (string, error) {
+	f, e := root.Open(name)
+	if e != nil {
+		return "", e
+	}
+	defer f.Close()
+	h := sha256.New()
+	n, e := io.Copy(h, f)
+	st, err := f.Stat()
+	if e != nil || err != nil || !os.SameFile(info, st) || n != info.Size() || st.Size() != n || !st.ModTime().Equal(info.ModTime()) {
+		return "", errors.New("binary changed")
+	}
+	return hex.EncodeToString(h.Sum(nil)), nil
+}
+
+func verifyDigest(dir, revision, hash string) string {
+	if dir == "" || len(revision) != 40 {
+		return "unverified"
+	}
+	if _, e := hex.DecodeString(revision); e != nil {
+		return "unverified"
+	}
+	path := filepath.Join(dir, "native-"+revision+".sha256")
+	st, e := os.Lstat(path)
+	if e != nil || !st.Mode().IsRegular() || st.Size() > 66 {
+		return "unverified"
+	}
+	data, e := os.ReadFile(path)
+	if e != nil {
+		return "unverified"
+	}
+	if strings.TrimSpace(string(data)) != hash {
+		return "mismatch"
+	}
+	return "matched"
 }
 
 func sameContent(file, expected io.Reader, size int64) bool {

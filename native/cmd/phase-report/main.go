@@ -35,6 +35,7 @@ type report struct {
 	Release  release
 }
 type release struct {
+	Inventory              installedInventory
 	ArchiveFiles           int `json:",omitempty"`
 	Head, InstalledTag     string
 	Tracking, Installed    delta
@@ -163,7 +164,7 @@ func run(args []string) error {
 	if e != nil {
 		return e
 	}
-	if r.Release, e = inspectInstallation(string(raw)); e != nil {
+	if r.Release, e = inspectBuild(string(raw), filepath.Join(dir, "phase1-evidence")); e != nil {
 		return e
 	}
 
@@ -176,7 +177,7 @@ func run(args []string) error {
 	if err != nil || string(again) != string(raw) {
 		return fmt.Errorf("installed path changed during audit")
 	}
-	if latest, err := inspectInstallation(string(again)); err != nil || latest != r.Release {
+	if latest, err := inspectBuild(string(again), filepath.Join(dir, "phase1-evidence")); err != nil || latest != r.Release {
 		return fmt.Errorf("release refs changed during audit")
 	}
 	if e = current(filepath.Join(dir, "phase1-board"), rev); e != nil {

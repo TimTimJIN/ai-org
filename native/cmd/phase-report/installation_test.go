@@ -3,7 +3,11 @@ package main
 import (
 	"archive/tar"
 	"bytes"
+	"crypto/sha256"
+	"fmt"
 	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -73,5 +77,69 @@ func TestContentBoundaries(t *testing.T) {
 			changed[size-1] = 'b'
 			check(changed, data, false)
 		}
+	}
+}
+
+func TestAdditionalFiles(t *testing.T) {
+	r, err := os.OpenRoot(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	evidence := t.TempDir()
+	rev := strings.Repeat("b", 40)
+	check := func(binary string, cache, other int) installedInventory {
+		t.Helper()
+		inv, e := inventory(r, map[string]bool{}, evidence, rev)
+		if e != nil || inv.Binary != binary || inv.OtherFiles != other || inv.CacheFiles != cache {
+			t.Fatal(inv, e)
+		}
+		a := verifyDelivery(audit{Stage: "accepted"}, "change", release{Inventory: inv, Tracking: delta{Base: "x"}, Installed: delta{Base: "x"}}, func(string, string) bool { return true })
+		if (a.Stage == "accepted") != (binary == "matched" && other == 0) {
+			t.Fatal(a)
+		}
+		return inv
+	}
+	check("missing", 0, 0)
+	if err = r.MkdirAll("native/__pycache__", 0700); err != nil {
+		t.Fatal(err)
+	}
+	put := func(file string) {
+		if e := r.WriteFile(file, []byte("abc"), 0600); e != nil {
+			t.Fatal(e)
+		}
+	}
+	put("native/ai-org.exe")
+	check("unverified", 0, 0)
+	record := filepath.Join(evidence, "native-"+rev+".sha256")
+	for _, body := range []string{"bad", "abc"} {
+		if err = os.WriteFile(record, []byte(fmt.Sprintf("%x\r\n", sha256.Sum256([]byte(body)))), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if body == "bad" {
+			check("mismatch", 0, 0)
+		}
+	}
+	if err = r.Mkdir(".git", 0700); err != nil {
+		t.Fatal(err)
+	}
+	put(".git/sample")
+	before := check("matched", 0, 0)
+	if !before.GitMetadata {
+		t.Fatal("git metadata not identified")
+	}
+	if err = r.Mkdir("native/.git", 0700); err != nil {
+		t.Fatal(err)
+	}
+	put("native/__pycache__/sample.pyc")
+	if before.Fingerprint == check("matched", 1, 0).Fingerprint {
+		t.Fatal("cache not counted")
+	}
+	put("native/__pycache__/other.py")
+	check("matched", 1, 1)
+	put("native/.git/other")
+	check("matched", 1, 2)
+	if _, e := inventory(r, map[string]bool{"gone": true}, evidence, rev); e == nil {
+		t.Fatal("lost archive file")
 	}
 }
