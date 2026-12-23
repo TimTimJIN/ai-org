@@ -26,7 +26,11 @@ func (w ResearchWorker) RunReportFixture(ctx context.Context, report FixtureRepo
 // Reserve SQLite before taking the case gate (same ordering as Pause). Keep
 // both through COMMIT. Uncommitted rows are rolled back on connection close.
 func (r *execution) publishReport(ctx context.Context, f *casestore.Store, task string, body []byte) error {
-	if len(body) == 0 || len(body) > casestore.MaxBytes || !utf8.Valid(body) || bytes.IndexByte(body, 0) >= 0 {
+	limit := casestore.MaxBytes
+	if r.pc != nil {
+		limit = maxArtifact
+	}
+	if len(body) == 0 || len(body) > limit || !utf8.Valid(body) || bytes.IndexByte(body, 0) >= 0 {
 		return ErrArguments
 	}
 	s := r.worker.Queue.Service.DB
@@ -40,11 +44,14 @@ func (r *execution) publishReport(ctx context.Context, f *casestore.Store, task 
 			return e
 		}
 		j := r.job
-		current, e := j.runningTask(db)
-		if e != nil || string(current) != task || !r.worker.clientAllowed(j) {
+		current, e := r.readTask(db)
+		if e != nil || string(current) != task {
 			return ErrDenied
 		}
 		name := "research-" + j.ID + ".md"
+		if r.pc != nil {
+			name = r.pc.Request.Operation + "-" + j.ID + ".md"
+		}
 		if _, e := db.one(byFilename, j.Project, j.Case, name); e != ErrUnavailable {
 			return ErrStorage
 		}
@@ -59,7 +66,11 @@ func (r *execution) publishReport(ctx context.Context, f *casestore.Store, task 
 
 func (r *execution) publishLocked(ctx context.Context, f *casestore.Store, db connection, root *os.Root, name string, body []byte) error {
 	path := "outputs/" + name
-	if e := f.Create(path, body); e != nil {
+	create := f.Create
+	if r.pc != nil {
+		create = f.CreatePCOutput
+	}
+	if e := create(path, body); e != nil {
 		return e
 	}
 	_, file, e := f.OpenSource(path)

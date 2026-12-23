@@ -139,6 +139,10 @@ PC依頼の受付は一時領域の合成試験に限定し、RPCには公開し
 
 Windows で `go test -v -run TestPCMaterial ./extensions/mcp` を実行する。シンボリックリンクを作成できない環境ではリンク試験がスキップされるため、結果を確認する。
 
+開発依頼の合成試験では、生成器の代わりに固定応答を渡す。実装案とテストは自動実行・適用せず、最大10万文字の回答を `outputs/<codex または claude_code>-<受付番号>.md` に新規保存する。資料と依頼の確認後、登録直前にも依頼と承認を照合する。保存後に監査登録が失敗した場合はローカル証跡が残る。登録は失敗し、同名への再保存は拒否する。
+
+`go test -count=10 -run TestPCDevelopment ./extensions/mcp` で文字数上限、内容、出力先、競合、停止、承認取消、監査失敗を確認する。
+
 ## MCPのオフライン互換試験（P1-55）
 
 Windows版の `extensions/mcp` はOSのwinsqlite3.dllを使う。信頼できる一時フォルダーの state.sqlite3 だけを対象とし、get_job と get_registration は読み取り専用で開く。クライアント入力から Principal を作らない。検証済みの主体を受け取るための型であり、呼び出し元が認証を行う。監査付き照会と監査保守は合成DBに書き込む。運用サーバーには未接続。

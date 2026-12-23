@@ -121,7 +121,11 @@ func (r *execution) execute(ctx context.Context, adapter FixtureAdapter, report 
 	var body []byte
 	var err error
 	if report != nil {
-		body, err = report(ctx, task, check)
+		err = r.invoke(ctx, f, task, check, func(c context.Context, prompt string, verify func() error) error {
+			var e error
+			body, e = report(c, prompt, verify)
+			return e
+		})
 	} else {
 		err = r.invoke(ctx, f, task, check, adapter)
 	}
@@ -133,7 +137,7 @@ func (r *execution) execute(ctx context.Context, adapter FixtureAdapter, report 
 	}
 	if report != nil {
 		if err = r.publishReport(ctx, f, task, body); err != nil {
-			return "failed", "Research publication did not complete"
+			return "failed", "Artifact publication did not complete"
 		}
 		return "completed", "Approved artifact available"
 	}

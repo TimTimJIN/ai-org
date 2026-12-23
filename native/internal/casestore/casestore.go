@@ -53,6 +53,7 @@ var (
 
 const (
 	opRead = iota
+	opPCOutput
 	opCreate
 	opReplace
 	opRemove
@@ -61,6 +62,7 @@ const (
 )
 
 var (
+	pcOutput       = regexp.MustCompile("^outputs/(codex|claude_code)-[0-9a-f]{32}[.]md$")
 	feedbackName   = regexp.MustCompile(`^feedback/(applied/)?[0-9a-f]{32}\.json$`)
 	recoveryName   = regexp.MustCompile(`\Arecovery-[0-9a-f]{32}\.json\z`)
 	reviewCopyName = regexp.MustCompile(`\Areviews/[0-9a-f]{32}\.zip\z`)
@@ -121,6 +123,9 @@ func locate(name string, op int) (dir, base string, err error) {
 	return locateCaseFile(name, op)
 }
 func locateCaseFile(name string, op int) (string, string, error) {
+	if op == opPCOutput && pcOutput.MatchString(name) {
+		return "outputs", name[8:], nil
+	}
 	switch name {
 	case "STATUS.md":
 		if op == opReplace {
