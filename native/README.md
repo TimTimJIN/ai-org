@@ -124,6 +124,11 @@ Go 1.25 以上の Windows で native から go build -o <一時フォルダー>\
 
 Windows で `go test -count=10 -run TestServeFixtures ./extensions/mcp` を実行し、同一キーの再要求、追加投入、起動前のキャンセルと再開を確認する。
 
+PC依頼の8操作は入力解析のみ。予約デバイス名やパスを含む添付名、重複キー、孤立サロゲート、指示文内のエスケープされたNULも拒否する。解析結果に実行権はない。文書のセルは文字列のまま保持し、出力時の数式対策は別途必要。
+
+- Go単独で `go test -run TestPC ./extensions/mcp` を実行する。
+- 比較試験ではリポジトリ直下から旧版のMCP用Pythonで `python -B tools/experiments/mcp_pc_fixture.py <使用版のextensions/mcp>` を実行する。合成408件の受理・拒否と変換内容を照合する。添付なしと空配列は同一とする。
+
 ## MCPのオフライン互換試験（P1-55）
 
 Windows版の `extensions/mcp` はOSのwinsqlite3.dllを使う。信頼できる一時フォルダーの state.sqlite3 だけを対象とし、get_job と get_registration は読み取り専用で開く。クライアント入力から Principal を作らない。検証済みの主体を受け取るための型であり、呼び出し元が認証を行う。監査付き照会と監査保守は合成DBに書き込む。運用サーバーには未接続。
