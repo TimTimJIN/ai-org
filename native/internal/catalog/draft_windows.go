@@ -207,3 +207,15 @@ func (c Catalog) create(raw []byte, key, agent, plan string, alternate bool, via
 	}
 	return task, nil
 }
+
+// CreateReviewed publishes the reviewed snapshot without reopening the inbox.
+func (c Catalog) CreateReviewed(id string, fields map[string]string) (Record, error) {
+	if !recordID.MatchString(id) {
+		return nil, errors.New("invalid draft ID")
+	}
+	raw, e := json.Marshal(fields)
+	if e != nil {
+		return nil, e
+	}
+	return c.create(raw, id, "local-operator", "codex-implements", true, "confirm-draft")
+}

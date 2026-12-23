@@ -139,6 +139,12 @@ Windows版の `extensions/mcp` はOSのwinsqlite3.dllを使う。信頼できる
 
 旧版比較用の環境変数を設定して `go test -count=1 -v -run 'TestLegacyPending|TestLegacyCodeExchange' ./extensions/mcp` を実行すると、Go の申請を旧版で、旧版の申請を Go で承認し、Go での交換を確認できる。どちらも一時DB上の合成申請だけを対象とする。
 
+合成プロジェクトの管理試験は `go test -run TestLocalManage ./cmd/mcp-offline ./extensions/mcp` で実行する。以下は `mcp-offline.exe --fixture <一時フォルダー>` の後に指定する。対象プロジェクトは synthetic に固定している。
+
+- `show-draft synthetic <下書きID>` で下書き内容と accept_digest を表示する。
+- `confirm-case synthetic <下書きID> <確認したaccept_digest>` は内容が一致した時だけ、その時点で読み取った内容から案件を作成する。変更があれば再表示して内容を確認する。
+- `bind-case synthetic <案件ID>` は既存案件を紐付ける。別プロジェクトに属する案件や下書きは拒否する。監査保存に失敗した場合、作成済みの案件フォルダーが残ることがある。check-bindings で状態を調べ、同じ下書きを再確認してから再試行する。
+
 ### Windows用の独立配布試験
 
 1. Windows の native 直下で `go run ./cmd/mcp-package` を実行する。出力 JSON の archive は一時フォルダーの ZIP、sha256 は ZIP 全体、binary_sha256 は実行ファイルの SHA-256。配布対象はオフライン検証用の EXE・README.txt・SHA256SUMS の3点。設定や DB は含めない。

@@ -105,8 +105,8 @@ func run(ctx context.Context, args []string, out, diagnostics io.Writer) int {
 	if len(args) == 1 && (args[0] == "new-fixture" || args[0] == "self-test") {
 		return create(ctx, args[0], out, diagnostics)
 	}
-	if len(args) != 3 || args[0] != "--fixture" || !validCommand(args[2]) {
-		fmt.Fprintln(diagnostics, "usage: mcp-offline new-fixture | self-test | tool-contracts | --fixture DIR {pending,verify-audit,status,check-bindings,check-jobs,archive-audit}")
+	if !fixtureArgs(args) {
+		fmt.Fprintln(diagnostics, "usage: mcp-offline new-fixture | self-test | tool-contracts | --fixture DIR {pending,verify-audit,status,check-bindings,check-jobs,archive-audit} | --fixture DIR {show-draft PROJECT DRAFT|confirm-case PROJECT DRAFT DIGEST|bind-case PROJECT CASE}")
 		return 2
 	}
 	if !synthetic(args[1]) {
@@ -114,7 +114,7 @@ func run(ctx context.Context, args []string, out, diagnostics io.Writer) int {
 		return 1
 	}
 	s := mcp.Store{Path: filepath.Join(args[1], "state.sqlite3")}
-	result, e := dispatch(ctx, s, args[2])
+	result, e := manage(ctx, s, args[2:])
 	if e != nil || json.NewEncoder(out).Encode(result) != nil {
 		fmt.Fprintln(diagnostics, "ai-org MCP: offline operation failed")
 		return 1
