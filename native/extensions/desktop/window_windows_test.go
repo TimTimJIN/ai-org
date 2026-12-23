@@ -1,7 +1,9 @@
 package desktop
 
 import (
+	"ai-org/native/internal/casestore"
 	"ai-org/native/internal/catalog"
+	"ai-org/native/internal/editing"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -25,7 +27,7 @@ func TestDesktop(t *testing.T) {
 	wait := func() {
 		t.Helper()
 		deadline := time.Now().Add(5 * time.Second)
-		for v.pending != nil || v.details.pending != nil {
+		for v.pending != nil || v.details.pending != nil || v.pause.pending != nil {
 			if time.Now().After(deadline) {
 				t.Fatal("refresh timeout")
 			}
@@ -118,7 +120,7 @@ func TestDesktop(t *testing.T) {
 		old := v.font
 		v.dpi = dpi
 		v.makeFont()
-		for _, hw := range []uintptr{v.title, v.refresh, v.list, v.notice, v.detail, v.comment.field, v.comment.button} {
+		for _, hw := range []uintptr{v.title, v.refresh, v.list, v.notice, v.detail, v.comment.field, v.comment.button, v.pause.button, v.pause.hint} {
 			send(hw, 0x30, v.font, 1)
 		}
 		gdi.NewProc("DeleteObject").Call(old)
@@ -134,7 +136,8 @@ func TestDesktop(t *testing.T) {
 		}
 		call("SetWindowPos", v.window, 0, ^uintptr(5999), 0, v.px(560), v.px(360), flags)
 		v.layout()
-		send(v.list, 0x197, 10, 0)
+		v.replaceRows(v.data)
+		send(v.list, 0x197, 12, 0)
 		call("RedrawWindow", v.window, 0, 0, 0x185)
 		if dir != "" && os.Getenv("AI_ORG_CAPTURE_DRAFT") == "1" && !v.writing() {
 			v.beginComment()
@@ -177,6 +180,10 @@ func TestDesktop(t *testing.T) {
 		key(9)
 		if call("GetFocus") != v.comment.button {
 			t.Fatal("comment tab")
+		}
+		key(9)
+		if call("GetFocus") != v.pause.button {
+			t.Fatal("pause tab")
 		}
 		key(9)
 		if call("GetFocus") != v.refresh {
@@ -264,6 +271,10 @@ func TestDesktop(t *testing.T) {
 		if id == "" {
 			t.Fatal("missing key")
 		}
+		v.startPause()
+		if v.pause.pending != nil {
+			t.Fatal("draft pause")
+		}
 		setText(v.comment.field, "日本語😀\r\nコメント")
 		key(27)
 		send(v.window, 0x10, 0, 0)
@@ -307,6 +318,56 @@ func TestDesktop(t *testing.T) {
 			t.Fatal("discard")
 		}
 		wait()
+	}
+	if dir == "" {
+		i := send(v.list, 0x188, 0, 0)
+		id := v.data[i].Key
+		s, e := casestore.Open(root, id)
+		if e != nil {
+			t.Fatal(e)
+		}
+		defer s.Close()
+		manager := editing.New(s)
+		token, e := manager.Acquire("Codex synthetic")
+		if e != nil {
+			t.Fatal(e)
+		}
+		stale := make(chan boardResult, 1)
+		stale <- boardResult{}
+		v.pending = stale
+		send(v.window, 0x111, 107, v.pause.button)
+		pending := v.pause.pending
+		send(v.window, 0x111, 107, v.pause.button)
+		key(27)
+		if pending == nil || v.pause.pending != pending || call("IsWindow", v.window) == 0 {
+			t.Fatal("pause guard")
+		}
+		wait()
+		st, e := manager.Observe()
+		if e != nil || st.Phase != "pending" || st.RequestID == nil || st.Owner == nil {
+			t.Fatal("pending", e)
+		}
+		if v.data[send(v.list, 0x188, 0, 0)].Label != "停止要求中" {
+			t.Fatal("pause label")
+		}
+		if _, e = manager.AcknowledgePause(token, *st.RequestID); e != nil {
+			t.Fatal(e)
+		}
+		v.refreshBoard(false)
+		wait()
+		if v.data[send(v.list, 0x188, 0, 0)].Label != "停止中" {
+			t.Fatal("ack label")
+		}
+		v.startPause()
+		if v.pause.pending != nil {
+			t.Fatal("repeat")
+		}
+		send(v.list, 0x186, 0, 0)
+		v.selectDetail()
+		v.startPause()
+		if v.pause.pending != nil {
+			t.Fatal("group")
+		}
 	}
 	v.pending = make(chan boardResult, 1)
 	key(27)

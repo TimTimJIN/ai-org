@@ -36,6 +36,7 @@ func detailText(c catalog.Catalog, key string) string {
 // Keep a single outstanding read. On a new selection hide the previous
 // case immediately and never apply a response for a different case.
 func (v *view) selectDetail() {
+	defer v.showPause()
 	var key string
 	if i := send(v.list, 0x188, 0, 0); i < uintptr(len(v.data)) && v.data[i].Parent != "" {
 		key = v.data[i].Key

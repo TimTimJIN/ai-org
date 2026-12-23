@@ -49,6 +49,7 @@ type message struct {
 }
 type view struct {
 	catalog                                                   catalog.Catalog
+	pause                                                     pauseAction
 	comment                                                   composer
 	result                                                    string
 	detail                                                    uintptr
@@ -89,11 +90,13 @@ func (v *view) layout() {
 	call("MoveWindow", v.title, m, m, w-v.px(340), v.px(32), 1)
 	half := (w - 3*m) / 2
 	call("MoveWindow", v.comment.button, w-v.px(314), v.px(10), v.px(158), v.px(36), 1)
-	call("MoveWindow", v.comment.field, half+2*m, v.px(56), w-half-3*m, h-v.px(116), 1)
+	call("MoveWindow", v.comment.field, half+2*m, v.px(56), w-half-3*m, h-v.px(160), 1)
 	call("MoveWindow", v.refresh, w-v.px(148), v.px(10), v.px(132), v.px(36), 1)
 
-	call("MoveWindow", v.list, m, v.px(56), half, h-v.px(116), 1)
-	call("MoveWindow", v.detail, half+2*m, v.px(56), w-half-3*m, h-v.px(116), 1)
+	call("MoveWindow", v.list, m, v.px(56), half, h-v.px(160), 1)
+	call("MoveWindow", v.detail, half+2*m, v.px(56), w-half-3*m, h-v.px(160), 1)
+	call("MoveWindow", v.pause.button, m, h-v.px(98), v.px(142), v.px(36), 1)
+	call("MoveWindow", v.pause.hint, m+v.px(154), h-v.px(92), w-2*m-v.px(154), v.px(40), 1)
 	call("MoveWindow", v.notice, m, h-v.px(50), w-2*m, v.px(48), 1)
 }
 func (v *view) proc(hwnd, msg, w, l uintptr) uintptr {
@@ -122,7 +125,7 @@ func (v *view) proc(hwnd, msg, w, l uintptr) uintptr {
 	return call("DefWindowProcW", hwnd, msg, w, l)
 }
 func (v *view) command(hwnd, w, l uintptr) uintptr {
-	if v.commentCommand(w) {
+	if v.pauseCommand(w) || v.commentCommand(w) {
 		return 0
 	}
 	switch w {
@@ -149,7 +152,12 @@ func (v *view) makeFont() {
 	runtime.KeepAlive(face)
 }
 func (v *view) ready() bool {
-	return v.title != 0 && v.refresh != 0 && v.list != 0 && v.notice != 0 && v.detail != 0 && v.comment.button != 0 && v.comment.field != 0
+	for _, h := range []uintptr{v.title, v.refresh, v.list, v.notice, v.detail, v.comment.button, v.comment.field, v.pause.button, v.pause.hint} {
+		if h == 0 {
+			return false
+		}
+	}
+	return true
 }
 func (v *view) open() error {
 	v.instance, _, _ = kernel.NewProc("GetModuleHandleW").Call(0)
@@ -174,11 +182,14 @@ func (v *view) open() error {
 	v.detail = v.create("EDIT", chooseCase, 0x50a10844, v.window, 104)
 	v.comment.button = v.create("BUTTON", "コメントを書く (&C)", 0x50010000, v.window, 105)
 	v.comment.field = v.create("EDIT", "", 0x40a11044, v.window, 106)
+	v.pause.button = v.create("BUTTON", "停止を要求 (&P)", 0x50010000, v.window, 107)
+	v.pause.hint = v.create("STATIC", "", 0x50000080, v.window, 108)
 	v.notice = v.create("STATIC", "", 0x50000080, v.window, 103)
 	if !v.ready() {
 		return errors.New("一覧を準備できません。アプリを再起動してください。")
 	}
 	v.layout()
+	v.showPause()
 	if call("SetTimer", v.window, boardTimer, pollMillis, 0) == 0 {
 		return errors.New("自動更新を開始できません。アプリを再起動してください。")
 	}
@@ -227,6 +238,15 @@ func (v *view) display(rows []catalog.BoardRow, warnings []string, err error) {
 	}
 	setText(v.notice, status)
 }
+func (v *view) textWidth(dc uintptr, p *uint16, s string) uintptr {
+	var size [2]int32
+	length, _, _ := kernel.NewProc("lstrlenW").Call(uintptr(unsafe.Pointer(p)))
+	ok, _, _ := gdi.NewProc("GetTextExtentPoint32W").Call(dc, uintptr(unsafe.Pointer(p)), length, uintptr(unsafe.Pointer(&size)))
+	if ok == 0 {
+		return v.px(uintptr(len([]rune(s))+2) * 18)
+	}
+	return uintptr(size[0]) + v.px(8)
+}
 func (v *view) matches(i uintptr, key string) bool {
 	return i < uintptr(len(v.data)) && v.data[i].Key == key
 }
@@ -235,6 +255,8 @@ func (v *view) replaceRows(rows []catalog.BoardRow) {
 	anchor := top
 	send(v.list, 0xb, 0, 0)
 	send(v.list, 0x184, 0, 0)
+	dc := call("GetDC", v.list)
+	old, _, _ := gdi.NewProc("SelectObject").Call(dc, v.font)
 	var width uintptr
 	for i, r := range rows {
 		if v.matches(top, r.Key) {
@@ -243,12 +265,14 @@ func (v *view) replaceRows(rows []catalog.BoardRow) {
 		text := line(r)
 		p := wide(text)
 		send(v.list, 0x180, 0, uintptr(unsafe.Pointer(p)))
+		width = max(width, v.textWidth(dc, p, text))
 		runtime.KeepAlive(p)
-		width = max(width, v.px(uintptr(len([]rune(text))+2)*18))
 		if v.matches(selected, r.Key) {
 			send(v.list, 0x186, uintptr(i), 0)
 		}
 	}
+	gdi.NewProc("SelectObject").Call(dc, old)
+	call("ReleaseDC", v.list, dc)
 	v.data = rows
 	send(v.list, 0x194, width, 0)
 	if len(rows) > 0 {

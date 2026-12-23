@@ -30,6 +30,7 @@ func (v *view) beginComment() {
 		return
 	}
 	v.comment.key = v.data[i].Key
+	v.showPause()
 	call("EnableWindow", v.list, 0)
 	call("ShowWindow", v.detail, 0)
 	call("ShowWindow", v.comment.field, 5)
@@ -76,6 +77,9 @@ func (v *view) back(explicit bool) {
 	call("SetFocus", c.field)
 }
 func (v *view) closeRequest() {
+	if v.pause.pending != nil {
+		return
+	}
 	if v.writing() {
 		v.back(false)
 		return
@@ -134,6 +138,10 @@ func (v *view) commentCommand(w uintptr) bool {
 	return true
 }
 func (v *view) enter(m *message) {
+	if m.Window == v.pause.button {
+		v.startPause()
+		return
+	}
 	if m.Window == v.comment.field {
 		call("TranslateMessage", uintptr(unsafe.Pointer(m)))
 		call("DispatchMessageW", uintptr(unsafe.Pointer(m)))

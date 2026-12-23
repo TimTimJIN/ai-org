@@ -51,19 +51,32 @@ func (v *view) tick() {
 	}
 	select {
 	case r := <-v.pending:
-		v.pending = nil
-		v.display(r.rows, r.warnings, r.err)
-		if v.again {
-			v.again = false
-			v.refreshBoard(true)
-		} else if !time.Now().Before(v.next) {
-			// Keep a slow store from causing uninterrupted directory scans.
-			v.next = time.Now().Add(refreshInterval)
-		}
+		v.apply(r)
 	default:
 	}
 }
+func (v *view) apply(r boardResult) {
+	v.pending = nil
+	if v.pause.invalidate {
+		v.pause.invalidate = false
+		v.again = false
+		v.refreshBoard(false)
+		return
+	}
+	v.display(r.rows, r.warnings, r.err)
+	if v.again {
+		v.again = false
+		v.refreshBoard(true)
+	} else if !time.Now().Before(v.next) {
+		// Keep a slow store from causing uninterrupted directory scans.
+		v.next = time.Now().Add(refreshInterval)
+	}
+}
 func (v *view) step() {
+	if v.pause.pending != nil {
+		v.finishPause()
+		return
+	}
 	if v.writing() {
 		v.finishSave()
 		return
