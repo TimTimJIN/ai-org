@@ -3,6 +3,7 @@ package autopilot
 import (
 	"fmt"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -48,6 +49,7 @@ func PlanSync(updates []Update, observations []Observation) ([]SyncPlan, error) 
 			p.Action = "refetch"
 		} else if o.ID == u.ID && o.Case == u.Case && strings.Contains(o.Body, u.Case) {
 			count, latest := 0, 0
+			ordered := true
 			prefix := "## ai-org-sync-" + u.ID + "-r"
 			for _, line := range strings.Split(o.Body, "\n") {
 				if suffix, ok := strings.CutPrefix(strings.TrimSpace(line), prefix); ok {
@@ -55,13 +57,20 @@ func PlanSync(updates []Update, observations []Observation) ([]SyncPlan, error) 
 					if err != nil || n < 1 || strconv.Itoa(n) != suffix {
 						return nil, invalid
 					}
-					latest = max(latest, n)
+					if n != latest+1 {
+						ordered = false
+					}
+					latest = n
+				} else if strings.Contains(line, "ai-org-sync-") {
+					ordered = false
 				}
 				if strings.TrimSpace(line) == "## "+marker {
 					count++
 				}
 			}
 			switch {
+			case !ordered || latest > u.Revision || latest > 0 && o.Status != "進行中":
+				p.Action = "inspect"
 			case count == 1 && strings.Contains("\n"+o.Body+"\n", "\n## "+marker+"\n\n"+u.Note+"\n"):
 				p.Action = "ack"
 			case count != 0 || strings.Contains(o.Body, marker) || latest != u.Revision-1:
@@ -73,6 +82,83 @@ func PlanSync(updates []Update, observations []Observation) ([]SyncPlan, error) 
 			}
 		}
 		plans = append(plans, p)
+	}
+	return plans, nil
+}
+
+// PlanHistory checks all revisions before proposing at most one write per
+// page. After any write the caller must fetch the page and plan again.
+func PlanHistory(updates []Update, observations []Observation) ([]SyncPlan, error) {
+	group := map[string][]Update{}
+	var order []string
+	for _, u := range updates {
+		if len(group[u.ID]) == 0 {
+			order = append(order, u.ID)
+		}
+		group[u.ID] = append(group[u.ID], u)
+	}
+	var heads []Update
+	for _, id := range order {
+		list := group[id]
+		slices.SortFunc(list, func(a, b Update) int {
+			if a.Revision < b.Revision {
+				return -1
+			}
+			if a.Revision > b.Revision {
+				return 1
+			}
+			return 0
+		})
+		for i, u := range list {
+			if u.Revision != i+1 || u.Case != list[0].Case || u.Page != list[0].Page {
+				return nil, invalid
+			}
+			if _, err := PlanSync([]Update{u}, nil); err != nil {
+				return nil, err
+			}
+		}
+		heads = append(heads, list[len(list)-1])
+	}
+	plans, err := PlanSync(heads, observations)
+	if err != nil {
+		return nil, err
+	}
+	for _, o := range observations {
+		if len(group[o.ID]) == 0 {
+			return nil, invalid
+		}
+	}
+	for i, p := range plans {
+		if p.Action == "refetch" {
+			continue
+		}
+		list := group[p.ID]
+		idx := slices.IndexFunc(observations, func(o Observation) bool { return o.Page == p.Page })
+		o := observations[idx]
+		// Match the complete prefix, including notes, not just the last marker.
+		lines := strings.Split(o.Body, "\n")
+		next := 0
+		for j, line := range lines {
+			if !strings.Contains(line, "ai-org-sync-") {
+				continue
+			}
+			if next >= len(list) || line != fmt.Sprintf("## ai-org-sync-%s-r%d", p.ID, next+1) || j+2 >= len(lines) || lines[j+1] != "" || lines[j+2] != list[next].Note {
+				next = -1
+				break
+			}
+			next++
+		}
+		if next < 0 {
+			plans[i].Action = "inspect"
+			continue
+		}
+		if next < len(list) {
+			one, e := PlanSync([]Update{list[next]}, []Observation{o})
+			if e != nil {
+				return nil, e
+			}
+			plans[i] = one[0]
+		}
 	}
 	return plans, nil
 }

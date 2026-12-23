@@ -113,7 +113,22 @@ func checkEvidence(root *os.Root, w autopilot.Work, commit string, at time.Time)
 	return a
 }
 
-func auditBoard(dir string, b autopilot.Board, head string, at time.Time) map[string]audit {
+// A local tracking ref is only a consistency check, never proof of a live
+// remote. Rollback must invalidate acceptance of changes no longer installed.
+func verifyDelivery(a audit, commit string, r release, contains func(string, string) bool) audit {
+	if a.Stage != "accepted" && a.Stage != "acceptance_pending" {
+		return a
+	}
+	for _, ref := range []struct{ name, base string }{{"tracking", r.Tracking.Base}, {"installed", r.Installed.Base}} {
+		if commit == "" || ref.base == "" || !contains(commit, ref.base) {
+			a.Missing = append(a.Missing, ref.name)
+			a.Stage = "release_pending"
+		}
+	}
+	return a
+}
+
+func auditBoard(dir string, b autopilot.Board, r release, at time.Time) map[string]audit {
 	root, e := os.OpenRoot(dir)
 	if e == nil {
 		defer root.Close()
@@ -124,12 +139,16 @@ func auditBoard(dir string, b autopilot.Board, head string, at time.Time) map[st
 		if _, seen := commits[w.Commit]; !seen && w.Commit != "" {
 			full, err := git("rev-parse", "--verify", w.Commit+"^{commit}")
 			if err == nil {
-				if _, err = git("merge-base", "--is-ancestor", full, head); err == nil {
+				if _, err = git("merge-base", "--is-ancestor", full, r.Head); err == nil {
 					commits[w.Commit] = full
 				}
 			}
 		}
-		results[w.ID] = checkEvidence(root, w, commits[w.Commit], at)
+		full := commits[w.Commit]
+		results[w.ID] = verifyDelivery(checkEvidence(root, w, full, at), full, r, func(sha, ref string) bool {
+			_, err := git("merge-base", "--is-ancestor", sha, ref)
+			return err == nil
+		})
 	}
 	return results
 }

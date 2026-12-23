@@ -10,6 +10,7 @@ import (
 
 func main() {
 	var x struct {
+		History      bool
 		Updates      []autopilot.Update
 		Observations []autopilot.Observation
 	}
@@ -18,7 +19,11 @@ func main() {
 	if d.Decode(&x) != nil || d.Decode(new(any)) != io.EOF {
 		os.Exit(2)
 	}
-	plans, err := autopilot.PlanSync(x.Updates, x.Observations)
+	plan := autopilot.PlanSync
+	if x.History {
+		plan = autopilot.PlanHistory
+	}
+	plans, err := plan(x.Updates, x.Observations)
 	if err != nil || json.NewEncoder(os.Stdout).Encode(plans) != nil {
 		os.Exit(1)
 	}

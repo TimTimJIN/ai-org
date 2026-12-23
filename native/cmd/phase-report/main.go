@@ -152,7 +152,7 @@ func run(args []string) error {
 		return e
 	}
 	r.Monitor = watch(args[3], time.Now())
-	r.Evidence = auditBoard(filepath.Join(dir, "phase1-evidence"), b, r.Release.Head, r.AsOf)
+	r.Evidence = auditBoard(filepath.Join(dir, "phase1-evidence"), b, r.Release, r.AsOf)
 	r.Handoff, e = plan(b, args[1], r.Release.Head, r.AsOf, r.Evidence)
 	if e != nil {
 		return e
@@ -160,8 +160,12 @@ func run(args []string) error {
 	if e = current(filepath.Join(dir, "phase1-board"), rev); e != nil {
 		return e
 	}
-	if head, err := git("rev-parse", "--verify", "HEAD^{commit}"); err != nil || head != r.Release.Head {
-		return fmt.Errorf("HEAD changed during audit")
+	again, err := os.ReadFile(filepath.Join(dir, "..", "..", "..", "ai-org-home.txt"))
+	if err != nil || string(again) != string(raw) {
+		return fmt.Errorf("installed path changed during audit")
+	}
+	if latest, err := inspect(r.Release.InstalledTag); err != nil || latest != r.Release {
+		return fmt.Errorf("release refs changed during audit")
 	}
 	r.Handoff.calibrate(r.Runs)
 	if len(r.Handoff.Steps) > 0 {

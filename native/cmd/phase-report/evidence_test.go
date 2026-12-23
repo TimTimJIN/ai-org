@@ -90,3 +90,22 @@ func TestRecheck(t *testing.T) {
 		t.Fatal("late recheck")
 	}
 }
+
+func TestDelivery(t *testing.T) {
+	r := release{Tracking: delta{Base: "published"}, Installed: delta{Base: "installed"}}
+	for _, tc := range []struct {
+		stage, absent, want string
+		n                   int
+	}{
+		{"accepted", "", "accepted", 0}, {"accepted", "installed", "release_pending", 1},
+		{"acceptance_pending", "published", "release_pending", 1}, {"accepted", "both", "release_pending", 2},
+		{"blocked", "both", "blocked", 0}, {"review", "both", "review", 0},
+	} {
+		a := verifyDelivery(audit{Stage: tc.stage}, "change", r, func(commit, ref string) bool {
+			return commit == "change" && tc.absent != "both" && ref != tc.absent
+		})
+		if a.Stage != tc.want || len(a.Missing) != tc.n {
+			t.Fatal(tc, a)
+		}
+	}
+}
