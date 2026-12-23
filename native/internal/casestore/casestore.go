@@ -62,7 +62,7 @@ const (
 )
 
 var (
-	pcOutput       = regexp.MustCompile("^outputs/((codex|claude_code)-[0-9a-f]{32}[.]md|excel-[0-9a-f]{32}[.]xlsx|powerpoint-[0-9a-f]{32}[.]pptx)$")
+	pcOutput       = regexp.MustCompile("^outputs/((codex|claude_code|claude_app|gemini_app)-[0-9a-f]{32}[.]md|excel-[0-9a-f]{32}[.]xlsx|powerpoint-[0-9a-f]{32}[.]pptx|browser-[0-9a-f]{32}[.]txt)$")
 	feedbackName   = regexp.MustCompile(`^feedback/(applied/)?[0-9a-f]{32}\.json$`)
 	recoveryName   = regexp.MustCompile(`\Arecovery-[0-9a-f]{32}\.json\z`)
 	reviewCopyName = regexp.MustCompile(`\Areviews/[0-9a-f]{32}\.zip\z`)
@@ -93,7 +93,7 @@ func locate(name string, op int) (dir, base string, err error) {
 			return "relay", name[6:], nil
 		}
 	case researchOutput.MatchString(name):
-		if allows(op, opCreate, opRead) {
+		if allows(op, opCreate, opRead, opPCOutput) {
 			return "outputs", name[8:], nil
 		}
 	case name == "owner.json" || name == "work-control.json":

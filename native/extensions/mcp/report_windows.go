@@ -106,7 +106,7 @@ func (r *execution) reportName(task string, body []byte) (string, error) {
 		return "", ErrArguments
 	}
 	if r.pc != nil {
-		return r.pc.Request.Operation + "-" + r.job.ID + ".md", nil
+		return r.pc.textOutput(r.job.ID, task, body)
 	}
 	if len(body) > casestore.MaxBytes {
 		return "", ErrArguments

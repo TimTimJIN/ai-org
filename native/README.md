@@ -151,6 +151,10 @@ PowerPoint 依頼では Go 標準ライブラリで最大20枚の `outputs/power
 
 `go test -run TestPCSlides ./extensions/mcp` で合成案件への登録・改変拒否を確認する。比較時だけリポジトリ直下から使用版の MCP 用 Python で `python -B tools/experiments/mcp_slide_fixture.py <使用版のextensions/mcp>` を実行する。3冊24枚でスライド寸法、テキスト、配置、折り返し、フォント設定を読み戻して比較する。PowerPoint アプリでの描画は未確認。
 
+閲覧と調査アプリは外部通信のない合成試験に限定する。閲覧の入力は1件の模擬応答で、許可済みの URL への GET、HTML 文書、転送なし、最終 URL 一致を要求し、本文は先頭3万文字まで保存する。調査の固定回答は個別の識別子と完了印で照合し、2件目の処理前にも停止を確認する。実際のブラウザー操作、アプリ起動、送受信は未実装。
+
+`go test -run "TestPC(Browser|App)" ./extensions/mcp` で拒否条件と4操作の成果物登録を確認する。比較時だけリポジトリ直下から使用版の MCP 用 Python で `python -B tools/experiments/mcp_desktop_fixture.py <使用版のextensions/mcp>` を実行する。比較対象は閲覧3件・調査3件の合成テキスト。
+
 ## MCPのオフライン互換試験（P1-55）
 
 Windows版の `extensions/mcp` はOSのwinsqlite3.dllを使う。信頼できる一時フォルダーの state.sqlite3 だけを対象とし、get_job と get_registration は読み取り専用で開く。クライアント入力から Principal を作らない。検証済みの主体を受け取るための型であり、呼び出し元が認証を行う。監査付き照会と監査保守は合成DBに書き込む。運用サーバーには未接続。
