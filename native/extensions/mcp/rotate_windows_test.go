@@ -160,12 +160,52 @@ func TestCrashRotation(t *testing.T) {
 	if got, err := s.VerifyAudit(ctx); err != nil || got != a {
 		t.Fatal(got, err)
 	}
+	names, err := s.UnreferencedSegments(ctx)
+	if err != nil || len(names) != 1 {
+		t.Fatal(names, err)
+	}
+	if _, err = os.Stat(filepath.Join(dir, "audit-archive", names[0])); err != nil {
+		t.Fatal(err)
+	}
 	if err := s.recordLookup(ctx, Principal{}, "", "get_job", "", "attempt"); err != nil {
 		t.Fatal(err)
 	}
 	got, err := s.VerifyAudit(ctx)
 	if err != nil || got.Events != 2 || got.Segments != 0 {
 		t.Fatal(got, err)
+	}
+}
+
+func TestArchiveInventory(t *testing.T) {
+	ctx := context.Background()
+	s := testJournal(t, "")
+	if files, e := s.UnreferencedSegments(ctx); e != nil || len(files) != 0 {
+		t.Fatal(files, e)
+	}
+	dir := filepath.Join(filepath.Dir(s.Path), "audit-archive")
+	if e := os.Mkdir(dir, 0700); e != nil {
+		t.Fatal(e)
+	}
+	a, b := strings.Repeat("a", 32)+".jsonl", strings.Repeat("b", 32)+".jsonl"
+	for _, name := range []string{b, "other.jsonl", a} {
+		if e := os.WriteFile(filepath.Join(dir, name), []byte("partial"), 0600); e != nil {
+			t.Fatal(e)
+		}
+	}
+	files, e := s.UnreferencedSegments(ctx)
+	if e != nil || len(files) != 2 || files[0] != a || files[1] != b {
+		t.Fatal(files, e)
+	}
+	cancelled, cancel := context.WithCancel(ctx)
+	cancel()
+	if _, e := s.UnreferencedSegments(cancelled); !errors.Is(e, context.Canceled) {
+		t.Fatal(e)
+	}
+	if e := os.Mkdir(filepath.Join(dir, strings.Repeat("c", 32)+".jsonl"), 0700); e != nil {
+		t.Fatal(e)
+	}
+	if files, e := s.UnreferencedSegments(ctx); e == nil || len(files) != 0 {
+		t.Fatal(files, e)
 	}
 }
 

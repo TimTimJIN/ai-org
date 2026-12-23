@@ -7,6 +7,8 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
+import time
+from concurrent.futures import ThreadPoolExecutor
 
 def run(source, state, mode):
     def snapshot():
@@ -89,6 +91,63 @@ def main():
         if state.verify_audit()["events"]!=5004:
             raise ValueError("legacy append failed")
         print("PASS 5004 events, 2 segments, delete guard",flush=True)
+        # Keep the legacy transaction uncommitted until the Go process
+        # reaches its append. Check exact ordering and both archive references.
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            with state.connect() as db:
+                assert db.in_transaction  # State.connect already holds BEGIN IMMEDIATE
+                state.event(db,"legacy","one","fixture","overlap","ok")
+                run_go=pool.submit(check,"mixed")
+                deadline=time.monotonic()+60
+                while not (Path(directory)/"go-start").exists():
+                    if run_go.done():
+                        run_go.result()
+                        raise RuntimeError("missing writer marker")
+                    if time.monotonic()>deadline:
+                        raise TimeoutError("writer rendezvous")
+                    time.sleep(.01)
+                time.sleep(.25)
+                if run_go.done():
+                    raise RuntimeError("writer did not wait")
+            run_go.result()
+        if state.verify_audit()["events"]!=5006:
+            raise ValueError("mixed chain readback failed")
+        with state.connect() as db:
+            observed=[tuple(row) for row in db.execute(
+                "SELECT seq,actor,action FROM audit WHERE seq>=5005 ORDER BY seq")]
+            if observed!=[(5005,"legacy","fixture"),(5006,"client","get_job")]:
+                raise ValueError("mixed order mismatch")
+        print("PASS mixed legacy/Go writers and archive inventory",flush=True)
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            run_go=pool.submit(check,"reverse")
+            deadline=time.monotonic()+60
+            while not (Path(directory)/"go-held").exists():
+                if run_go.done():
+                    run_go.result()
+                    raise RuntimeError("missing lock marker")
+                if time.monotonic()>deadline:
+                    raise TimeoutError("maintenance rendezvous")
+                time.sleep(.01)
+            (Path(directory)/"legacy-start").touch()
+            start=time.monotonic()
+            state.audit("legacy","one","fixture","reverse","ok")
+            if time.monotonic()-start<.1:
+                raise RuntimeError("missing legacy wait")
+            run_go.result()
+        report=state.verify_audit()
+        if (report["events"],report["segments"])!=(5007,3):
+            raise ValueError("reverse rotation mismatch")
+        with state.connect() as db:
+            check("busy")
+        if state.verify_audit()!=report:
+            raise ValueError("timed out writer changed history")
+        check("retry")
+        if state.verify_audit()["events"]!=5008:
+            raise ValueError("retry mismatch")
+        with state.connect() as db:
+            if db.execute("SELECT count(*) FROM audit WHERE actor='retry'").fetchone()[0]!=1:
+                raise ValueError("retry count mismatch")
+        print("PASS reverse contention, timeout unchanged, single explicit retry",flush=True)
         next((Path(directory)/"audit-archive").glob("*.jsonl")).write_bytes(b"broken")
         check(1)
 if __name__=="__main__":

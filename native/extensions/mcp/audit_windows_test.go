@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestLegacyAudit(t *testing.T) {
@@ -19,6 +20,78 @@ func TestLegacyAudit(t *testing.T) {
 	}
 	s := Store{filepath.Join(dir, "state.sqlite3"), map[string]bool{"one": true}}
 	ctx := context.Background()
+	switch os.Getenv("AI_ORG_AUDIT_INVALID") {
+	case "reverse":
+		root, err := os.OpenRoot(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer root.Close()
+		err = withDB(s.Path, readWrite, func(db connection) error {
+			return db.transaction(true, func() error {
+				a, _, e := history(ctx, db, root)
+				if e != nil {
+					return e
+				}
+				if e = rotate(ctx, db, root, a); e != nil {
+					return e
+				}
+				if e = os.WriteFile(filepath.Join(dir, "go-held"), []byte("ready"), 0600); e != nil {
+					return e
+				}
+				deadline := time.Now().Add(10 * time.Second)
+				for {
+					if _, err := os.Stat(filepath.Join(dir, "legacy-start")); err == nil {
+						break
+					}
+					if time.Now().After(deadline) {
+						return context.DeadlineExceeded
+					}
+					time.Sleep(10 * time.Millisecond)
+				}
+				time.Sleep(250 * time.Millisecond)
+				return nil
+			})
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return
+	case "busy", "retry":
+		begin := time.Now()
+		p := Principal{"one", "retry", []string{"cases:read"}}
+		e := s.recordLookup(ctx, p, "one", "get_job", strings.Repeat("2", 32), "attempt")
+		if os.Getenv("AI_ORG_AUDIT_INVALID") == "busy" {
+			if e != ErrStorage || time.Since(begin) < time.Second {
+				t.Fatal("expected busy", e)
+			}
+		} else if e != nil {
+			t.Fatal(e)
+		}
+		return
+	}
+	if os.Getenv("AI_ORG_AUDIT_INVALID") == "mixed" {
+		if e := os.WriteFile(filepath.Join(dir, "go-start"), []byte("ready"), 0600); e != nil {
+			t.Fatal(e)
+		}
+		begin := time.Now()
+		p := Principal{"one", "client", []string{"cases:read"}}
+		if e := s.recordLookup(ctx, p, "one", "get_job", strings.Repeat("1", 32), "attempt"); e != nil {
+			t.Fatal(e)
+		}
+		if time.Since(begin) < 100*time.Millisecond {
+			t.Fatal("lock overlap not observed")
+		}
+		a, e := s.VerifyAudit(ctx)
+		if e != nil || a.Events != 5006 || a.Segments != 2 {
+			t.Fatal(a, e)
+		}
+		names, e := s.UnreferencedSegments(ctx)
+		if e != nil || len(names) != 0 {
+			t.Fatal(names, e)
+		}
+		return
+	}
 	if os.Getenv("AI_ORG_AUDIT_INVALID") == "rotate" {
 		a, e := s.VerifyAudit(ctx)
 		if e != nil || a.Events != 5001 || a.Segments != 1 {
@@ -36,6 +109,9 @@ func TestLegacyAudit(t *testing.T) {
 		return
 	}
 	if os.Getenv("AI_ORG_AUDIT_INVALID") == "1" {
+		if names, e := s.UnreferencedSegments(ctx); e == nil || len(names) != 0 {
+			t.Fatal("unsafe inventory")
+		}
 		if _, err := s.VerifyAudit(ctx); err == nil {
 			t.Fatal("accepted invalid archive")
 		}

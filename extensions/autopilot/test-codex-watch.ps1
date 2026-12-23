@@ -10,6 +10,12 @@ function Assert-Watch([string]$Reason) {
     if ($actual -ne $Reason){throw "expected $Reason, got $actual"}
     Write-Output $actual
 }
+$before=Get-Date
+$plan=& $script @opt -Mode Plan
+$at=[datetime]$plan.StartBoundary
+if ($plan.Repetition.Interval -ne 'PT5M' -or $at.Minute % 5 -ne 2 -or
+    $at -le $before -or $at -gt (Get-Date).AddMinutes(5)) {throw 'unexpected wake schedule'}
+Write-Output 'schedule: PT5M'
 Assert-Watch missing_data
 New-Item -ItemType Directory -Force "$dir\autopilot\holds","$dir\cases\$c\relay","$dir\$id"|Out-Null
 [IO.File]::WriteAllText("$dir\cases\$c\TASK.json",'{}')

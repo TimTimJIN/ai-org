@@ -1,7 +1,7 @@
 # Windows complements the Codex desktop heartbeat. No AI CLI or repository writes.
 [CmdletBinding()]
 param(
-    [ValidateSet('Pulse','Check','Watch','Install','Stop')][string]$Mode = 'Check',
+    [ValidateSet('Pulse','Check','Watch','Plan','Install','Stop')][string]$Mode = 'Check',
     [Parameter(Mandatory)][string]$Data,
     [Parameter(Mandatory)][ValidatePattern('^case-[a-f0-9]{32}$')][string]$CaseId,
     [Parameter(Mandatory)][ValidatePattern('^[a-f0-9-]{36}$')][string]$AutomationId,
@@ -26,6 +26,13 @@ function Get-CodexWatchStatus {
     if ($age -ge 40) {return 'missed_heartbeat'}
     return 'ready'
 }
+function New-CodexWatchTrigger {
+    $now = Get-Date
+    $first = $now.Date.AddHours($now.Hour).AddMinutes(2)
+    while ($first -le $now) {$first=$first.AddMinutes(5)}
+    New-ScheduledTaskTrigger -Once -At $first -RepetitionInterval (New-TimeSpan -Minutes 5)
+}
+if ($Mode -eq 'Plan') {New-CodexWatchTrigger; return}
 if ($Mode -eq 'Check') {Get-CodexWatchStatus; return}
 if ($Mode -eq 'Stop') {
     Disable-ScheduledTask -TaskName $name | Out-Null
@@ -49,10 +56,7 @@ if ($Mode -eq 'Install') {
     $exe = "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe"
     $arguments = '-NoProfile -NonInteractive -WindowStyle Hidden -File "{0}" -Mode Watch -Data "{1}" -CaseId {2} -AutomationId {3} -AutomationHome "{4}" -State "{5}"' -f $PSCommandPath,$Data,$CaseId,$AutomationId,$AutomationHome,$State
     $action = New-ScheduledTaskAction -Execute $exe -Argument $arguments
-    $now = Get-Date
-    $first = $now.Date.AddHours($now.Hour).AddMinutes(2)
-    while ($first -le $now) {$first=$first.AddMinutes(15)}
-    $trigger = New-ScheduledTaskTrigger -Once -At $first -RepetitionInterval (New-TimeSpan -Minutes 15)
+    $trigger = New-CodexWatchTrigger
     $settings = New-ScheduledTaskSettingsSet -StartWhenAvailable -WakeToRun -MultipleInstances IgnoreNew -ExecutionTimeLimit (New-TimeSpan -Minutes 8)
     $principal = New-ScheduledTaskPrincipal -UserId ([Security.Principal.WindowsIdentity]::GetCurrent().Name) -LogonType Interactive -RunLevel Limited
     Register-ScheduledTask -TaskName $name -Action $action -Trigger $trigger -Settings $settings -Principal $principal
@@ -61,6 +65,7 @@ if ($Mode -eq 'Install') {
 function Write-CodexWatchEvent([string]$Reason) {
     [IO.File]::AppendAllText("$State\$AutomationId.events", ([datetime]::UtcNow.ToString('o')+" "+$Reason+[Environment]::NewLine))
 }
+$elapsed=[Diagnostics.Stopwatch]::StartNew()
 $status=Get-CodexWatchStatus
 Write-CodexWatchEvent $status
 if ($status -in 'paused','stopped') {
@@ -76,7 +81,7 @@ if ($status -ne 'ready') {
 } else {
     [IO.File]::WriteAllText($alarm,'')
 }
-# Bridge the two-minute interval before the desktop heartbeat, without changing the power plan.
+# Bridge the three-minute interval before the desktop heartbeat, without changing the power plan.
 Add-Type -TypeDefinition @'
 using System.Runtime.InteropServices;
 public static class CodexWake {
@@ -85,7 +90,7 @@ public static class CodexWake {
 '@
 try {
     if (![CodexWake]::SetThreadExecutionState([uint32]2147483649)) {throw 'Sleep prevention failed'}
-    for ($i=0;$i -lt 24;$i++) {
+    while ($elapsed.Elapsed.TotalSeconds -lt 240) {
         Start-Sleep -Seconds 10
         if ((Get-CodexWatchStatus) -notin 'ready','missed_heartbeat') {break}
     }
