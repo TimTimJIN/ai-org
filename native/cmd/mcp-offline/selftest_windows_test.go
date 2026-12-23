@@ -27,7 +27,7 @@ func TestStandalone(t *testing.T) {
 		if json.Unmarshal(out.Bytes(), &result) != nil || filepath.Dir(result.Fixture) != base || !synthetic(result.Fixture) {
 			t.Fatal("fixture")
 		}
-		for _, cmd := range []string{"verify-audit", "check-jobs", "check-bindings", "status"} {
+		for _, cmd := range []string{"pending", "verify-audit", "check-jobs", "check-bindings", "status"} {
 			out.Reset()
 			if run(ctx, []string{"--fixture", result.Fixture, cmd}, &out, &diag) != 0 || diag.Len() != 0 || !json.Valid(out.Bytes()) {
 				t.Fatal(cmd)

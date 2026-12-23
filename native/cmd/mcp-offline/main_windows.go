@@ -79,6 +79,8 @@ func synthetic(dir string) bool {
 }
 func dispatch(ctx context.Context, s mcp.Store, command string) (any, error) {
 	switch command {
+	case "pending":
+		return s.Pending(ctx)
 	case "verify-audit":
 		return s.VerifyAudit(ctx)
 	case "check-jobs":
@@ -104,7 +106,7 @@ func run(ctx context.Context, args []string, out, diagnostics io.Writer) int {
 		return create(ctx, args[0], out, diagnostics)
 	}
 	if len(args) != 3 || args[0] != "--fixture" || !validCommand(args[2]) {
-		fmt.Fprintln(diagnostics, "usage: mcp-offline new-fixture | self-test | tool-contracts | --fixture DIR {verify-audit,status,check-bindings,check-jobs,archive-audit}")
+		fmt.Fprintln(diagnostics, "usage: mcp-offline new-fixture | self-test | tool-contracts | --fixture DIR {pending,verify-audit,status,check-bindings,check-jobs,archive-audit}")
 		return 2
 	}
 	if !synthetic(args[1]) {
@@ -123,7 +125,7 @@ func main() { os.Exit(run(context.Background(), os.Args[1:], os.Stdout, os.Stder
 
 func validCommand(command string) bool {
 	switch command {
-	case "verify-audit", "archive-audit", "status", "check-bindings", "check-jobs":
+	case "pending", "verify-audit", "archive-audit", "status", "check-bindings", "check-jobs":
 		return true
 	}
 	return false
