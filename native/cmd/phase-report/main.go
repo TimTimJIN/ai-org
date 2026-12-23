@@ -4,8 +4,11 @@ package main
 
 import (
 	"ai-org/native/extensions/autopilot"
+	"bytes"
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -138,7 +141,8 @@ func run(args []string) error {
 		stage := w.Stage(r.AsOf)
 		r.Stages[stage] = append(r.Stages[stage], w.ID)
 	}
-	f, e := os.Open(filepath.Join(dir, "phase1-codex-runs.jsonl"))
+	ledger := filepath.Join(dir, "phase1-codex-runs.jsonl")
+	f, e := os.Open(ledger)
 	if e != nil {
 		return e
 	}
@@ -151,7 +155,8 @@ func run(args []string) error {
 		}
 	}
 	r.Scope = reportScope(filepath.Base(filepath.Dir(dir)), b.Owner, from)
-	if r.Runs, e = autopilot.MeasureFrom(f, from); e != nil {
+	fingerprint := sha256.New()
+	if r.Runs, e = autopilot.MeasureFrom(io.TeeReader(f, fingerprint), from); e != nil {
 		return e
 	}
 	raw, e := os.ReadFile(filepath.Join(dir, "..", "..", "..", "ai-org-home.txt"))
@@ -161,13 +166,10 @@ func run(args []string) error {
 	if r.Release, e = inspectInstallation(string(raw)); e != nil {
 		return e
 	}
-	r.Monitor = watch(args[3], time.Now())
+
 	r.Evidence = auditBoard(filepath.Join(dir, "phase1-evidence"), b, r.Release, r.AsOf)
 	r.Handoff, e = plan(b, args[1], r.Release.Head, r.AsOf, r.Evidence)
 	if e != nil {
-		return e
-	}
-	if e = current(filepath.Join(dir, "phase1-board"), rev); e != nil {
 		return e
 	}
 	again, err := os.ReadFile(filepath.Join(dir, "..", "..", "..", "ai-org-home.txt"))
@@ -177,16 +179,14 @@ func run(args []string) error {
 	if latest, err := inspectInstallation(string(again)); err != nil || latest != r.Release {
 		return fmt.Errorf("release refs changed during audit")
 	}
-	r.Handoff.calibrate(r.Runs)
-	if len(r.Handoff.Steps) > 0 {
-		s := r.Handoff.Steps[0]
-		r.Next = autopilot.Selection{ID: s.ID, Action: s.Actions[0]}
-		if s.EstimateMinutes != nil {
-			r.Next.EstimateMinutes = *s.EstimateMinutes
-		}
-	} else if b.Pending == "" {
-		r.Next = autopilot.Selection{Action: r.Handoff.State}
+	if e = current(filepath.Join(dir, "phase1-board"), rev); e != nil {
+		return e
 	}
+	if !unchanged(ledger, fingerprint.Sum(nil)) {
+		return fmt.Errorf("ledger changed during audit")
+	}
+	r.Monitor = watch(args[3], time.Now())
+	r.selectNext(b.Pending)
 	if html {
 		return dashboard(os.Stdout, r)
 	}
@@ -216,4 +216,48 @@ func main() {
 		fmt.Fprintln(os.Stderr, e)
 		os.Exit(1)
 	}
+}
+
+// Even with no pending board entry, the ledger can contain an unfinished
+// worker. Do not infer a crash, finish its run, or offer concurrent work.
+func (r *report) selectNext(pending string) {
+	state := ""
+	switch {
+	case r.Monitor == "testing":
+		state = "testing"
+	case r.Monitor != "healthy":
+		state = "blocked"
+	case r.Runs.Open != 0:
+		state = "open_run"
+	}
+	if state != "" {
+		for _, s := range r.Handoff.Steps {
+			r.Handoff.Deferred[s.ID] = state
+		}
+		r.Handoff.Steps = nil
+		r.Handoff.State = state
+		r.Next = autopilot.Selection{Action: state}
+		return
+	}
+	r.Handoff.calibrate(r.Runs)
+	if len(r.Handoff.Steps) > 0 {
+		s := r.Handoff.Steps[0]
+		r.Next = autopilot.Selection{ID: s.ID, Action: s.Actions[0]}
+		if s.EstimateMinutes != nil {
+			r.Next.EstimateMinutes = *s.EstimateMinutes
+		}
+	} else if pending == "" {
+		r.Next = autopilot.Selection{Action: r.Handoff.State}
+	}
+}
+
+func unchanged(path string, initial []byte) bool {
+	f, err := os.Open(path)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	current := sha256.New()
+	_, err = io.Copy(current, f)
+	return err == nil && bytes.Equal(initial, current.Sum(nil))
 }

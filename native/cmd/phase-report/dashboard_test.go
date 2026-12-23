@@ -60,3 +60,29 @@ func TestDashboard(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestDashboardGatedRecommendations(t *testing.T) {
+	for _, monitor := range []string{"healthy", "testing", "paused", "stale_or_clock_error", "unknown", "held", "watch_notify"} {
+		for _, open := range []int{0, 1} {
+			r := report{
+				Monitor: monitor, Runs: autopilot.Metrics{Open: open},
+				Handoff: handoff{State: "ready", Deferred: map[string]string{}, Steps: []step{{ID: "P1-76", Actions: []string{"gemini"}}}},
+				Release: release{Tracking: delta{Ahead: 3, Behind: 7}, Installed: delta{Ahead: 9, Behind: 1}},
+			}
+			r.selectNext("")
+			var buf bytes.Buffer
+			if err := dashboard(&buf, r); err != nil {
+				t.Fatal(err)
+			}
+			html := buf.String()
+			if strings.Contains(html, "Geminiの確認") != (monitor == "healthy" && open == 0) || strings.Contains(html, "終了記録のない実行") != (open == 1) {
+				t.Fatal(monitor, open)
+			}
+			for _, want := range []string{"未送信 3 件", "未取得 7 件", "開発版のみ 9 件", "使用版のみ 1 件"} {
+				if !strings.Contains(html, want) {
+					t.Fatal(want)
+				}
+			}
+		}
+	}
+}

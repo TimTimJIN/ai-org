@@ -1,6 +1,7 @@
 package main
 
 import (
+	"crypto/sha256"
 	"os"
 	"path/filepath"
 	"testing"
@@ -35,5 +36,21 @@ func TestWatch(t *testing.T) {
 	}
 	if watch(p, time.Now()) != "unknown" {
 		t.Fatal("unexpected format")
+	}
+}
+
+func TestLedgerChanges(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "runs")
+	sum := sha256.Sum256([]byte("one"))
+	if unchanged(path, sum[:]) {
+		t.Fatal("missing ledger")
+	}
+	for _, s := range []string{"one", "two", "one more", ""} {
+		if err := os.WriteFile(path, []byte(s), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if unchanged(path, sum[:]) != (s == "one") {
+			t.Fatal(s)
+		}
 	}
 }

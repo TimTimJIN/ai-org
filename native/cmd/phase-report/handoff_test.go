@@ -104,3 +104,28 @@ func TestContradictoryAudit(t *testing.T) {
 	b.Items[0] = base
 	check("ready")
 }
+
+func TestUnfinishedRun(t *testing.T) {
+	for _, tc := range []struct {
+		monitor string
+		open    int
+		want    string
+	}{
+		{"healthy", 0, "review"}, {"healthy", 1, "open_run"}, {"testing", 1, "testing"}, {"testing", 0, "testing"},
+		{"paused", 1, "blocked"}, {"stopped", 0, "blocked"}, {"stale_or_clock_error", 0, "blocked"}, {"unknown", 0, "blocked"},
+	} {
+		r := report{Monitor: tc.monitor, Runs: autopilot.Metrics{Open: tc.open}, Handoff: handoff{State: "ready", Deferred: map[string]string{}, Steps: []step{{ID: "next", Actions: []string{"review"}}}}}
+		r.selectNext("")
+		if r.Next.Action != tc.want {
+			t.Fatal(tc, r.Next)
+		}
+		if tc.want != "review" && (r.Next.ID != "" || len(r.Handoff.Steps) != 0 || r.Handoff.Deferred["next"] != tc.want || r.Handoff.State != tc.want) {
+			t.Fatal(tc, r.Handoff)
+		}
+	}
+	r := report{Monitor: "healthy", Runs: autopilot.Metrics{Open: 1}, Handoff: handoff{State: "accepted"}}
+	r.selectNext("")
+	if r.Handoff.State == "accepted" {
+		t.Fatal("unfinished execution")
+	}
+}
