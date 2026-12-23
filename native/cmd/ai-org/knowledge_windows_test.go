@@ -95,3 +95,34 @@ func TestKnowledgeCLISeed(t *testing.T) {
 		}
 	}
 }
+
+func TestKnowledgeSeedResume(t *testing.T) {
+	root := t.TempDir()
+	if _, e := knowledge.Add(root, []byte(cliKnowledge)); e != nil {
+		t.Fatal(e)
+	}
+	path := filepath.Join(root, "records", "a.json")
+	original, e := os.ReadFile(path)
+	if e != nil {
+		t.Fatal(e)
+	}
+	changed := strings.Replace(cliKnowledge, "本文", "差分", 1)
+	next := strings.Replace(cliKnowledge, `"id":"a"`, `"id":"b","refs":["a"]`, 1)
+	bad := strings.Replace(cliKnowledge, `"id":"a"`, `"id":"c","refs":["missing"]`, 1)
+	if _, e = knowledge.Seed(root, []byte("["+changed+","+next+","+bad+"]")); e == nil {
+		t.Fatal("accepted missing ref")
+	}
+	if _, e = os.Lstat(filepath.Join(root, "records", "b.json")); !os.IsNotExist(e) {
+		t.Fatal("partial write", e)
+	}
+	for range 2 {
+		n, e := knowledge.Seed(root, []byte("["+changed+","+next+"]"))
+		if e != nil || n != 2 {
+			t.Fatal(n, e)
+		}
+		saved, e := os.ReadFile(path)
+		if e != nil || !bytes.Equal(original, saved) {
+			t.Fatal("changed original", e)
+		}
+	}
+}

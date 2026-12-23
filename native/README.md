@@ -139,6 +139,14 @@ add と seed の入力は最大8 MiB。seed では参照先を先に並べ、既
 新規IDの重複や参照不備は書き込み前に検出する。公開は1件単位で、I/O障害時は保存済みの
 内容を確認してから再実行する。旧版固有の初期データは実行ファイルに含めない。
 
+旧版の固定初期値が必要な場合だけ、移行時にリポジトリ直下から
+`python -B tools/experiments/convert_seed.py <旧seed_knowledge.py> <非公開の新規JSONパス>`
+で変換する。対象は旧版のトップレベルの base と items のリテラル定義に限る。入力を実行せず、
+後続の加工処理は再現しない。出力は実データとしてローカルに保管し、リポジトリには含めない。
+複製上で件数と内容を確認してから使用する。変換後の seed に Python は不要。
+`python -B tools/experiments/seed_fixture.py <使用版のhubディレクトリ>` は
+合成4件を使い、登録済み0〜4件の各状態からの再開と既存ファイル保持を検証する。
+
 帳票の比較は Windows でリポジトリ直下から
 `python -B tools/experiments/report_fixture.py <使用版のhubディレクトリ>` を実行する。
 一時領域の合成案件で Go の snapshot を旧版の review_note から読み、report の既定表示、
