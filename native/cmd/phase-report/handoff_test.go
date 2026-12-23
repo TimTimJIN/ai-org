@@ -69,3 +69,38 @@ func TestCurrent(t *testing.T) {
 		t.Fatal("damaged")
 	}
 }
+
+func TestContradictoryAudit(t *testing.T) {
+	now := time.Now()
+	base := autopilot.Work{ID: "base", Criteria: true, Tests: true, Claude: true, Gemini: true, Commit: "abcdef1", Released: true, Accepted: true}
+	b := autopilot.Board{Owner: "owner", Revision: 1, Items: []autopilot.Work{base}}
+	proof := map[string]audit{"base": {Stage: "accepted", Missing: []string{"acceptance"}}}
+	check := func(want string) handoff {
+		t.Helper()
+		h, err := plan(b, b.Owner, "head", now, proof)
+		if err != nil || h.State != want {
+			t.Fatal(h, err)
+		}
+		return h
+	}
+	if check("waiting").Deferred["base"] != "verify_acceptance" {
+		t.Fatal("missing proof")
+	}
+	b.Items = append(b.Items, autopilot.Work{ID: "independent"})
+	proof["independent"] = audit{Stage: "unverified_commit"}
+	if h := check("ready"); len(h.Steps) != 1 || h.Steps[0].ID != "independent" {
+		t.Fatal(h)
+	}
+	b.Items = b.Items[:1]
+	delete(proof, "independent")
+	proof["base"] = audit{Stage: "accepted"}
+	check("accepted")
+	b.Items = append(b.Items, autopilot.Work{ID: "child", Requires: []string{"base"}})
+	proof["child"] = audit{Stage: "unverified_commit"}
+	b.Items[0].Block = "hold"
+	if check("waiting").Deferred["child"] != "dependency" {
+		t.Fatal("stale evidence")
+	}
+	b.Items[0] = base
+	check("ready")
+}

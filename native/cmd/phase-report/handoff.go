@@ -109,7 +109,7 @@ func plan(b autopilot.Board, owner, head string, at time.Time, proof map[string]
 		}
 		p := proof[id]
 		eligible[id] = false
-		if !slices.Contains([]string{"accepted", "release_pending", "acceptance_pending"}, p.Stage) || len(p.Missing) > 0 {
+		if index[id].Stage(at) != p.Stage || !slices.Contains([]string{"accepted", "release_pending", "acceptance_pending"}, p.Stage) || len(p.Missing) > 0 {
 			return false
 		}
 		for _, dep := range index[id].Requires {
@@ -128,7 +128,7 @@ func plan(b autopilot.Board, owner, head string, at time.Time, proof map[string]
 			return handoff{}, fmt.Errorf("missing audit")
 		}
 		stage := w.Stage(at)
-		if stage != "accepted" || a.Stage != "accepted" {
+		if stage != "accepted" || a.Stage != "accepted" || len(a.Missing) > 0 {
 			complete = false
 		}
 		switch stage {

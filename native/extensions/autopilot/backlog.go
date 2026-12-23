@@ -118,7 +118,9 @@ func (b Board) Select(owner string, at time.Time) (Selection, error) {
 		}
 		items[w.ID] = w
 	}
+	// A completed intermediate item cannot mask a newly blocked prerequisite.
 	visiting, done := map[string]bool{}, map[string]bool{}
+	dependenciesReady := map[string]bool{}
 	var valid func(string) bool
 	valid = func(id string) bool {
 		if visiting[id] || items[id].ID == "" {
@@ -128,9 +130,13 @@ func (b Board) Select(owner string, at time.Time) (Selection, error) {
 			return true
 		}
 		visiting[id] = true
+		dependenciesReady[id] = true
 		for _, dep := range items[id].Requires {
 			if !valid(dep) {
 				return false
+			}
+			if !dependenciesReady[dep] || !slices.Contains([]string{"release_pending", "acceptance_pending", "accepted"}, items[dep].Stage(at)) {
+				dependenciesReady[id] = false
 			}
 		}
 		visiting[id] = false
@@ -171,14 +177,7 @@ func (b Board) Select(owner string, at time.Time) (Selection, error) {
 		if !ready(w) {
 			continue
 		}
-		ok := true
-		for _, dep := range w.Requires {
-			if !slices.Contains([]string{"release_pending", "acceptance_pending", "accepted"}, items[dep].Stage(at)) {
-				ok = false
-				break
-			}
-		}
-		if ok && (best.ID == "" || w.Priority < best.Priority) {
+		if dependenciesReady[w.ID] && (best.ID == "" || w.Priority < best.Priority) {
 			best = w
 		}
 	}

@@ -223,3 +223,29 @@ func TestReleaseEvidenceMatrix(t *testing.T) {
 		}
 	}
 }
+
+func TestIndirectPrerequisite(t *testing.T) {
+	now := time.Now()
+	base := Work{ID: "base", Commit: "abcdef1", Criteria: true, Tests: true, Claude: true, Gemini: true}
+	mid := base
+	mid.ID = "mid"
+	mid.Requires = []string{"base"}
+	b := Board{Owner: "one", Revision: 1, Items: []Work{{ID: "top", Requires: []string{"mid"}}, mid, base, {ID: "other", Priority: 3}}}
+	check := func(want string) {
+		t.Helper()
+		if s, err := b.Select("one", now); err != nil || s.ID != want {
+			t.Fatal(s, err)
+		}
+	}
+	check("top")
+	b.Items[2].Block = "hold"
+	check("other")
+	b.Items[2] = base
+	b.Items[2].TestingUntil = now.Add(time.Hour)
+	check("other")
+	b.Items[2] = base
+	b.Items[2].Gemini = false
+	check("base")
+	b.Items[2] = base
+	check("top")
+}
