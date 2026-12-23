@@ -116,11 +116,12 @@ func watch(path string, at time.Time) string {
 }
 func run(args []string) error {
 	html := len(args) > 0 && args[0] == "-html"
-	if html {
+	both := len(args) > 0 && args[0] == "-both"
+	if html || both {
 		args = args[1:]
 	}
-	if len(args) < 4 || len(args) > 6 || html && len(args) == 6 {
-		return fmt.Errorf("usage: phase-report [-html] PARENT_OUTPUTS OWNER REVISION WATCH_FILE [FROM_RUN [BASE_REPORT (JSON only)]]")
+	if len(args) < 4 || len(args) > 6 || (html || both) && len(args) == 6 {
+		return fmt.Errorf("usage: phase-report [-html|-both] PARENT_OUTPUTS OWNER REVISION WATCH_FILE [FROM_RUN [BASE_REPORT (JSON only)]]")
 	}
 	rev, e := strconv.Atoi(args[2])
 	if e != nil {
@@ -193,6 +194,9 @@ func run(args []string) error {
 	}
 	r.Monitor = watch(args[3], time.Now())
 	r.selectNext(b.Pending)
+	if both {
+		return combined(os.Stdout, r)
+	}
 	if html {
 		return dashboard(os.Stdout, r)
 	}
