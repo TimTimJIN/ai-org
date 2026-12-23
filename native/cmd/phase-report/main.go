@@ -180,7 +180,7 @@ func run(args []string) error {
 	if latest, err := inspectBuild(string(again), filepath.Join(dir, "phase1-evidence")); err != nil || latest != r.Release {
 		return fmt.Errorf("release refs changed during audit")
 	}
-	if e = current(filepath.Join(dir, "phase1-board"), rev); e != nil {
+	if e = currentSnapshot(filepath.Join(dir, "phase1-board"), b); e != nil {
 		return e
 	}
 	if !unchanged(ledger, fingerprint.Sum(nil)) {

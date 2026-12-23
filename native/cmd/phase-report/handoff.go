@@ -4,6 +4,7 @@ import (
 	"ai-org/native/extensions/autopilot"
 	"fmt"
 	"os"
+	"reflect"
 	"slices"
 	"strings"
 	"time"
@@ -169,4 +170,14 @@ func plan(b autopilot.Board, owner, head string, at time.Time, proof map[string]
 		h.State = "ready"
 	}
 	return h, nil
+}
+
+func currentSnapshot(dir string, initial autopilot.Board) error {
+	// Verify logical contents as well as the revision number. This
+	// observation does not grant ownership or lock the board for the caller.
+	latest, err := autopilot.LoadBoard(dir, initial.Revision)
+	if err != nil || !reflect.DeepEqual(initial, latest) {
+		return fmt.Errorf("checkpoint changed during audit")
+	}
+	return current(dir, initial.Revision)
 }
