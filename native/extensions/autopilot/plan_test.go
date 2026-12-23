@@ -95,3 +95,30 @@ func TestPreview(t *testing.T) {
 		t.Fatal(d)
 	}
 }
+
+func TestPreviewControlChange(t *testing.T) {
+	root, err := os.OpenRoot(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	if err = root.WriteFile("schedule.json", []byte(`{"entries":[{"case":"`+a+`","project":"a"}]}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	at := time.Date(2026, 12, 22, 23, 0, 0, 0, time.Local)
+	d, err := Preview(root, at, func(id, dir string) bool {
+		if e := root.WriteFile("STOP", nil, 0600); e != nil {
+			t.Fatal(e)
+		}
+		return true
+	})
+	if err != nil || d.Action != "none" {
+		t.Fatal(d, err)
+	}
+	if err = root.Remove("STOP"); err != nil {
+		t.Fatal(err)
+	}
+	if d, err = Preview(root, at, nil); err != nil || d.Action != "none" {
+		t.Fatal(d, err)
+	}
+}

@@ -30,6 +30,7 @@ func mutations() {
 		panic(e)
 	}
 	for _, m := range []struct{ expr, mutant, test string }{
+		{"enabled && due && CanAcquire(active, occupied)", "false", "TestPreview"},
 		{"active && !occupied", "false", "TestPermissionLifecycle"},
 		{"active && !pending", "true", "TestPermissionLifecycle"},
 		{`current != "" && current == expected`, "true", "TestRecoverRejectsStaleClaimAndRecordsReason"},
@@ -41,7 +42,11 @@ func mutations() {
 		if e = os.WriteFile(dst, []byte(strings.Replace(original, m.expr, m.mutant, 1)), 0600); e != nil {
 			panic(e)
 		}
-		out := run("", "", 1, "go", "test", "-count=1", "-overlay", overlay, "-run", "^"+m.test+"$", "./internal/editing")
+		target := "./internal/editing"
+		if m.test == "TestPreview" {
+			target = "./extensions/autopilot"
+		}
+		out := run("", "", 1, "go", "test", "-count=1", "-overlay", overlay, "-run", "^"+m.test+"$", target)
 		if !strings.Contains(out, "--- FAIL: "+m.test+" (") {
 			panic(out)
 		}

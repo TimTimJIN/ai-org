@@ -50,7 +50,7 @@ func allowed(layer, dep string) bool {
 // The CLI composes extensions. Only the queue host uses development
 // preflight directly. Tests may use additional fixture dependencies.
 var extensionImports = map[string][]string{
-	"autopilot": {"extensions/dev"},
+	"autopilot": {"extensions/dev", "internal/policy"},
 	"desktop":   {"internal/casestore", "internal/catalog", "internal/editing"},
 	"dev":       {"internal/casestore", "internal/editing"},
 	"mcp":       {"internal/casestore", "internal/catalog", "internal/editing"},

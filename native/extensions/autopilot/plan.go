@@ -2,6 +2,7 @@
 package autopilot
 
 import (
+	"ai-org/native/internal/policy"
 	"bytes"
 	"encoding/json"
 	"errors"
@@ -287,7 +288,11 @@ func Preview(root *os.Root, at time.Time, eligible func(string, string) bool) (D
 	}
 	sort.SliceStable(entries, func(i, j int) bool { return per[entries[i].Case] < per[entries[j].Case] })
 	for _, item := range entries {
-		if !item.Enabled || per[item.Case] >= l.PerCase || Blocked(root, item.Case) || !eligible(item.Case, item.Project) {
+		// The project probe can take time. Re-read stop, hold and occupancy
+		// before returning a candidate. Confirm still performs its own check.
+		due := mode != "" && per[item.Case] < l.PerCase
+		ready := item.Enabled && due && eligible != nil && !Blocked(root, item.Case) && eligible(item.Case, item.Project)
+		if !policy.CanRun(item.Enabled, due, ready, Blocked(root, item.Case)) {
 			d.Skipped = append(d.Skipped, item.Case)
 			continue
 		}
