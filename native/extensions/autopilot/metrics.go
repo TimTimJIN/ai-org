@@ -16,6 +16,7 @@ type Metrics struct {
 	ByDay                                                   map[string]map[string]*DailyUsage
 	Runs, Partial, Failed, Completed, Open                  int
 	WorkSeconds, IdleSeconds, ElapsedSeconds, MaxGapSeconds float64
+	SuspendedSeconds                                        float64
 	Within30s                                               int
 	Utilization                                             *float64
 	CostMicros                                              *int64
@@ -29,6 +30,7 @@ type DailyUsage struct {
 	CostMicros, Tokens    *int64
 }
 type event struct {
+	Suspended                  float64 `json:"suspended_seconds"`
 	At                         time.Time
 	Run                        string `json:"run_id"`
 	Event, Case, Result, Model string
@@ -84,7 +86,7 @@ func MeasureFrom(r io.Reader, from string) (Metrics, error) {
 		}
 		switch e.Event {
 		case "start":
-			if active != "" || seen[e.Run] {
+			if e.Suspended != 0 || active != "" || seen[e.Run] {
 				return Metrics{}, bad
 			}
 			seen[e.Run] = true
@@ -130,7 +132,12 @@ func MeasureFrom(r io.Reader, from string) (Metrics, error) {
 				m.ByDay[day][e.Model] = u
 			}
 			u.Runs++
-			u.WorkSeconds += e.At.Sub(start).Seconds()
+			work := e.At.Sub(start).Seconds() - e.Suspended
+			if e.Suspended < 0 || work < 0 {
+				return Metrics{}, bad
+			}
+			m.SuspendedSeconds += e.Suspended
+			u.WorkSeconds += work
 			switch e.Result {
 			case "partial":
 				u.Partial++
@@ -148,7 +155,7 @@ func MeasureFrom(r io.Reader, from string) (Metrics, error) {
 					m.Within30s++
 				}
 			}
-			m.WorkSeconds += e.At.Sub(start).Seconds()
+			m.WorkSeconds += work
 			end = e.At
 			active = ""
 			m.Open = 0

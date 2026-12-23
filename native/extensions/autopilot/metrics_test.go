@@ -43,3 +43,17 @@ func TestMeasure(t *testing.T) {
 		}
 	}
 }
+func TestSuspended(t *testing.T) {
+	a := `{"case":"x","at":"2026-01-01T00:00:00Z","event":"start","run_id":"a"}
+`
+	b := `{"case":"x","at":"2026-01-01T00:01:00Z","event":"end","run_id":"a","result":"partial","suspended_seconds":15}`
+	m, err := MeasureFrom(strings.NewReader(a+b), "a")
+	if err != nil || m.WorkSeconds != 45 || m.SuspendedSeconds != 15 || m.IdleSeconds != 0 || m.ElapsedSeconds != 60 || *m.Utilization != 0.75 || m.ByDay["2026-01-01"]["unknown"].WorkSeconds != 45 {
+		t.Fatal(m, err)
+	}
+	for _, input := range []string{a + strings.Replace(b, "15", "61", 1), a + strings.Replace(b, "15", "-1", 1), strings.Replace(a, "{", `{"suspended_seconds":1,`, 1) + b} {
+		if _, err := MeasureFrom(strings.NewReader(input), "a"); err == nil {
+			t.Fatal("invalid suspension")
+		}
+	}
+}
