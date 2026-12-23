@@ -26,12 +26,9 @@ func (w ResearchWorker) RunReportFixture(ctx context.Context, report FixtureRepo
 // Reserve SQLite before taking the case gate (same ordering as Pause). Keep
 // both through COMMIT. Uncommitted rows are rolled back on connection close.
 func (r *execution) publishReport(ctx context.Context, f *casestore.Store, task string, body []byte) error {
-	limit := casestore.MaxBytes
-	if r.pc != nil {
-		limit = maxArtifact
-	}
-	if len(body) == 0 || len(body) > limit || !utf8.Valid(body) || bytes.IndexByte(body, 0) >= 0 {
-		return ErrArguments
+	name, err := r.reportName(task, body)
+	if err != nil {
+		return err
 	}
 	s := r.worker.Queue.Service.DB
 	root, e := os.OpenRoot(filepath.Dir(s.Path))
@@ -47,10 +44,6 @@ func (r *execution) publishReport(ctx context.Context, f *casestore.Store, task 
 		current, e := r.readTask(db)
 		if e != nil || string(current) != task {
 			return ErrDenied
-		}
-		name := "research-" + j.ID + ".md"
-		if r.pc != nil {
-			name = r.pc.Request.Operation + "-" + j.ID + ".md"
 		}
 		if _, e := db.one(byFilename, j.Project, j.Case, name); e != ErrUnavailable {
 			return ErrStorage
@@ -91,4 +84,27 @@ func (r *execution) publishLocked(ctx context.Context, f *casestore.Store, db co
 		return ctx.Err()
 	}
 	return db.rows("COMMIT", nil)
+}
+
+func (r *execution) reportName(task string, body []byte) (string, error) {
+	if len(body) == 0 || len(body) > maxArtifact {
+		return "", ErrArguments
+	}
+	if r.pc != nil && r.pc.Request.Operation == "excel" {
+		expected, e := spreadsheet(task)
+		if e != nil || !bytes.Equal(expected, body) {
+			return "", ErrArguments
+		}
+		return "excel-" + r.job.ID + ".xlsx", nil
+	}
+	if !utf8.Valid(body) || bytes.IndexByte(body, 0) >= 0 {
+		return "", ErrArguments
+	}
+	if r.pc != nil {
+		return r.pc.Request.Operation + "-" + r.job.ID + ".md", nil
+	}
+	if len(body) > casestore.MaxBytes {
+		return "", ErrArguments
+	}
+	return "research-" + r.job.ID + ".md", nil
 }

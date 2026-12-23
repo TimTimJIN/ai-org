@@ -124,7 +124,7 @@ Go 1.25 以上の Windows で native から go build -o <一時フォルダー>\
 
 Windows で `go test -count=10 -run TestServeFixtures ./extensions/mcp` を実行し、同一キーの再要求、追加投入、起動前のキャンセルと再開を確認する。
 
-PC依頼の8操作を入力解析する。予約デバイス名やパスを含む添付名、重複キー、孤立サロゲート、指示文内のエスケープされたNULも拒否する。解析結果に実行権はない。文書のセルは文字列のまま保持し、出力時の数式対策は別途必要。
+PC依頼の8操作を入力解析する。予約デバイス名やパスを含む添付名、重複キー、孤立サロゲート、指示文内のエスケープされたNULも拒否する。解析結果に実行権はない。表のセルには文字列だけを受け付ける。
 
 - Go単独で `go test -run TestPC ./extensions/mcp` を実行する。
 - 比較試験ではリポジトリ直下から旧版のMCP用Pythonで `python -B tools/experiments/mcp_pc_fixture.py <使用版のextensions/mcp>` を実行する。合成408件の受理・拒否と変換内容を照合する。添付なしと空配列は同一とする。
@@ -142,6 +142,10 @@ Windows で `go test -v -run TestPCMaterial ./extensions/mcp` を実行する。
 開発依頼の合成試験では、生成器の代わりに固定応答を渡す。実装案とテストは自動実行・適用せず、最大10万文字の回答を `outputs/<codex または claude_code>-<受付番号>.md` に新規保存する。資料と依頼の確認後、登録直前にも依頼と承認を照合する。保存後に監査登録が失敗した場合はローカル証跡が残る。登録は失敗し、同名への再保存は拒否する。
 
 `go test -count=10 -run TestPCDevelopment ./extensions/mcp` で文字数上限、内容、出力先、競合、停止、承認取消、監査失敗を確認する。
+
+Excel 依頼は Go 標準ライブラリだけで `outputs/excel-<受付番号>.xlsx` を生成する。セルは全て文字列とし、数式や外部リンクを作らない。登録前に依頼から再生成した内容と照合する。
+
+`go test -run TestPCSpreadsheet ./extensions/mcp` で登録と改変拒否を確認する。比較時だけリポジトリ直下から旧版の MCP 用 Python で `python -B tools/experiments/mcp_sheet_fixture.py <使用版のextensions/mcp>` を実行する。比較対象は合成6冊のセル値、シート名、行高、列幅、固定行、グリッド線、フィルター範囲。Excel アプリでの描画は未確認。
 
 ## MCPのオフライン互換試験（P1-55）
 
