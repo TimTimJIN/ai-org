@@ -103,7 +103,7 @@ func MeasureFrom(r io.Reader, from string) (Metrics, error) {
 	for line := 1; scan.Scan(); line++ {
 		var e event
 		bad := fmt.Errorf("invalid ledger at line %d", line)
-		if json.Unmarshal(scan.Bytes(), &e) != nil || e.At.IsZero() || e.Run == "" || e.Case == "" {
+		if !uniqueObject(scan.Bytes()) || json.Unmarshal(scan.Bytes(), &e) != nil || e.At.IsZero() || e.Run == "" || e.Case == "" {
 			return Metrics{}, bad
 		}
 		if id == "" {

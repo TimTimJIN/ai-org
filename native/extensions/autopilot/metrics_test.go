@@ -5,6 +5,24 @@ import (
 	"testing"
 )
 
+func TestMeasureRejectsAmbiguousEvents(t *testing.T) {
+	const start = `{"case":"x","at":"2026-01-01T00:00:00Z","event":"start","run_id":"a"}` + "\n"
+	const end = `{"case":"x","at":"2026-01-01T00:01:00Z","event":"end","run_id":"a","result":"partial","tokens":0}` + "\n"
+	next := strings.NewReplacer("00:00:00", "00:02:00", "\"a\"", "\"b\"").Replace(start)
+	for _, field := range []string{
+		`"event":"start",`, `"RESULT":"failed",`, `"to\u006bens":55,`,
+		`"at":"2026-01-01T00:04:00Z",`, `"RUN_ID":"b",`, `"case":"y",`,
+		`"model":"first","Model":"second",`, `"note":"a","note":"b",`,
+	} {
+		bad := start + "{" + field + end[1:] + next
+		for _, anchor := range []string{"", "b"} {
+			if _, err := MeasureFrom(strings.NewReader(bad), anchor); err == nil || err.Error() != "invalid ledger at line 2" {
+				t.Fatalf("%s anchor %q: %v", field, anchor, err)
+			}
+		}
+	}
+}
+
 func TestMeasure(t *testing.T) {
 	a := `{"case":"x","at":"2026-01-01T00:00:00Z","event":"start","run_id":"a"}
 `
