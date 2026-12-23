@@ -39,6 +39,90 @@ type report struct {
 	Fresh, Observed12h, Observed24h                                   bool
 }
 
+func (m *report) incident(at time.Time) {
+	if m.UnresolvedSince == nil {
+		m.UnresolvedSince = &at
+		m.Incidents++
+	}
+}
+
+func (m *report) interrupt(first time.Time) time.Time {
+	if !first.IsZero() {
+		m.Breaks++
+		m.CurrentSeconds = 0
+		m.CurrentSamples = 0
+		m.CurrentMaxGapSeconds = 0
+	}
+	return time.Time{}
+}
+
+func (m *report) recordStatus(status string, at time.Time, n int) (bool, error) {
+	var dialogPending bool
+	// Count recorded alerts, not deliveries. A pause ends observation
+	// without proving that the preceding incident recovered.
+	switch status {
+	case "healthy":
+		if m.UnresolvedSince != nil {
+			seconds := at.Sub(*m.UnresolvedSince).Seconds()
+			m.LastRecoverySeconds = &seconds
+			m.Recovered++
+			m.UnresolvedSince = nil
+		}
+	case "watch_notify", "worker_notify", "invalid_clock_or_missing", "no_heartbeat", "missing_automation", "wrong_thread", "missing_case":
+		dialogPending = true
+		m.incident(at)
+		switch status {
+		case "watch_notify":
+			m.WatchAlerts++
+		case "worker_notify":
+			m.WorkerAlerts++
+		}
+	case "watch_suspect", "worker_suspect":
+		m.SuspectSamples++
+	case "watch_recovery_review", "worker_recovery_review":
+		m.ReviewSamples++
+	case "stopped", "paused", "held", "case_blocked", "ready":
+		m.UnresolvedSince = nil
+	case "testing":
+	default:
+		return false, fmt.Errorf("unknown status at %d", n)
+	}
+	return dialogPending, nil
+}
+
+func (m *report) observe(first, at time.Time, gap time.Duration, healthy bool) time.Time {
+	if !healthy || gap > time.Minute {
+		first = m.interrupt(first)
+	}
+	if healthy {
+
+		if first.IsZero() {
+			first = at
+		} else {
+			m.CurrentMaxGapSeconds = max(m.CurrentMaxGapSeconds, gap.Seconds())
+			m.MaxHealthyGapSeconds = max(m.MaxHealthyGapSeconds, gap.Seconds())
+		}
+		m.Samples++
+		m.CurrentSamples++
+		elapsed := at.Sub(first)
+		m.CurrentSeconds = elapsed.Seconds()
+		if elapsed >= 12*time.Hour && m.First12h == nil {
+			m.First12h = &milestone{first, at, m.CurrentSamples, m.CurrentMaxGapSeconds}
+		}
+		if elapsed >= 24*time.Hour && m.First24h == nil {
+			m.First24h = &milestone{first, at, m.CurrentSamples, m.CurrentMaxGapSeconds}
+		}
+		if m.LongestSince == nil || m.CurrentSeconds > m.LongestSeconds {
+			begin, finish := first, at
+			m.LongestSince, m.LongestUntil = &begin, &finish
+			m.LongestSeconds = m.CurrentSeconds
+			m.LongestSamples = m.CurrentSamples
+			m.LongestMaxGapSeconds = m.CurrentMaxGapSeconds
+		}
+	}
+	return first
+}
+
 func measure(r io.Reader, now time.Time) (report, error) {
 	var m report
 	var first, previous time.Time
@@ -73,18 +157,8 @@ func measure(r io.Reader, now time.Time) (report, error) {
 				return report{}, fmt.Errorf("orphan failure at %d", n)
 			}
 			m.DeliveryFailures++
-			if m.UnresolvedSince == nil {
-				began := at
-				m.UnresolvedSince = &began
-				m.Incidents++
-			}
-			if !first.IsZero() {
-				m.Breaks++
-				first = time.Time{}
-				m.CurrentSeconds = 0
-				m.CurrentSamples = 0
-				m.CurrentMaxGapSeconds = 0
-			}
+			m.incident(at)
+			first = m.interrupt(first)
 			m.LastStatus = "delivery_failed"
 			dialogPending = false
 			continue
@@ -97,71 +171,12 @@ func measure(r io.Reader, now time.Time) (report, error) {
 		if !m.LastSeen.IsZero() {
 			m.LongestObservationGapSeconds = max(m.LongestObservationGapSeconds, gap.Seconds())
 		}
-		// Count recorded alerts, not deliveries. A pause ends observation
-		// without proving that the preceding incident recovered.
-		switch fields[1] {
-		case "healthy":
-			if m.UnresolvedSince != nil {
-				seconds := at.Sub(*m.UnresolvedSince).Seconds()
-				m.LastRecoverySeconds = &seconds
-				m.Recovered++
-				m.UnresolvedSince = nil
-			}
-		case "watch_notify", "worker_notify", "invalid_clock_or_missing", "no_heartbeat", "missing_automation", "wrong_thread", "missing_case":
-			dialogPending = true
-			if m.UnresolvedSince == nil {
-				begin := at
-				m.UnresolvedSince = &begin
-				m.Incidents++
-			}
-			switch fields[1] {
-			case "watch_notify":
-				m.WatchAlerts++
-			case "worker_notify":
-				m.WorkerAlerts++
-			}
-		case "watch_suspect", "worker_suspect":
-			m.SuspectSamples++
-		case "watch_recovery_review", "worker_recovery_review":
-			m.ReviewSamples++
-		case "stopped", "paused", "held", "case_blocked", "ready":
-			m.UnresolvedSince = nil
-		case "testing":
-		default:
-			return report{}, fmt.Errorf("unknown status at %d", n)
+		var err error
+		dialogPending, err = m.recordStatus(fields[1], at, n)
+		if err != nil {
+			return report{}, err
 		}
-		if !first.IsZero() && (fields[1] != "healthy" || gap > time.Minute) {
-			m.Breaks++
-			first = time.Time{}
-			m.CurrentSeconds = 0
-			m.CurrentSamples = 0
-			m.CurrentMaxGapSeconds = 0
-		}
-		if fields[1] == "healthy" {
-			if first.IsZero() {
-				first = at
-			} else {
-				m.CurrentMaxGapSeconds = max(m.CurrentMaxGapSeconds, gap.Seconds())
-				m.MaxHealthyGapSeconds = max(m.MaxHealthyGapSeconds, gap.Seconds())
-			}
-			m.Samples++
-			m.CurrentSamples++
-			elapsed := at.Sub(first)
-			m.CurrentSeconds = elapsed.Seconds()
-			if elapsed >= 12*time.Hour && m.First12h == nil {
-				m.First12h = &milestone{first, at, m.CurrentSamples, m.CurrentMaxGapSeconds}
-			}
-			if elapsed >= 24*time.Hour && m.First24h == nil {
-				m.First24h = &milestone{first, at, m.CurrentSamples, m.CurrentMaxGapSeconds}
-			}
-			if m.LongestSince == nil || m.CurrentSeconds > m.LongestSeconds {
-				begin, finish := first, at
-				m.LongestSince, m.LongestUntil = &begin, &finish
-				m.LongestSeconds = m.CurrentSeconds
-				m.LongestSamples = m.CurrentSamples
-				m.LongestMaxGapSeconds = m.CurrentMaxGapSeconds
-			}
-		}
+		first = m.observe(first, at, gap, fields[1] == "healthy")
 		m.LastSeen = at
 		m.LastStatus = fields[1]
 	}
