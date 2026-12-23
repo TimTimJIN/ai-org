@@ -12,6 +12,9 @@ import (
 )
 
 type report struct {
+	DialogOK, DialogUnconfirmed   int
+	SuspectSamples, ReviewSamples int
+
 	CurrentSamples, LongestSamples                                    int
 	CurrentMaxGapSeconds, LongestMaxGapSeconds                        float64
 	Incidents, Recovered, WatchAlerts, WorkerAlerts, DeliveryFailures int
@@ -29,7 +32,8 @@ type report struct {
 
 func measure(r io.Reader, now time.Time) (report, error) {
 	var m report
-	var first time.Time
+	var first, previous time.Time
+	var dialogPending bool
 	s := bufio.NewScanner(r)
 	for n := 1; s.Scan(); n++ {
 		fields := strings.Fields(s.Text())
@@ -37,9 +41,49 @@ func measure(r io.Reader, now time.Time) (report, error) {
 			return report{}, fmt.Errorf("invalid observation %d", n)
 		}
 		at, e := time.Parse(time.RFC3339Nano, fields[0])
-		if e != nil || !at.After(m.LastSeen) || at.After(now) {
+		if e != nil || at.Before(previous) || at.After(now) {
 			return report{}, fmt.Errorf("invalid clock at %d", n)
 		}
+		previous = at
+		// Dialog outcomes can share a clock tick with the alert. They are
+		// metadata, never a heartbeat or evidence of a longer healthy streak.
+		if fields[1] == "dialog_ok" || fields[1] == "dialog_unconfirmed" {
+			if !dialogPending {
+				return report{}, fmt.Errorf("orphan dialog at %d", n)
+			}
+			if fields[1] == "dialog_ok" {
+				m.DialogOK++
+			} else {
+				m.DialogUnconfirmed++
+			}
+			dialogPending = false
+			continue
+		}
+		if fields[1] == "delivery_failed" {
+			if m.LastSeen.IsZero() {
+				return report{}, fmt.Errorf("orphan failure at %d", n)
+			}
+			m.DeliveryFailures++
+			if m.UnresolvedSince == nil {
+				began := at
+				m.UnresolvedSince = &began
+				m.Incidents++
+			}
+			if !first.IsZero() {
+				m.Breaks++
+				first = time.Time{}
+				m.CurrentSeconds = 0
+				m.CurrentSamples = 0
+				m.CurrentMaxGapSeconds = 0
+			}
+			m.LastStatus = "delivery_failed"
+			dialogPending = false
+			continue
+		}
+		if !at.After(m.LastSeen) {
+			return report{}, fmt.Errorf("duplicate observation %d", n)
+		}
+		dialogPending = false
 		gap := at.Sub(m.LastSeen)
 		if !m.LastSeen.IsZero() {
 			m.LongestObservationGapSeconds = max(m.LongestObservationGapSeconds, gap.Seconds())
@@ -54,7 +98,8 @@ func measure(r io.Reader, now time.Time) (report, error) {
 				m.Recovered++
 				m.UnresolvedSince = nil
 			}
-		case "watch_notify", "worker_notify", "delivery_failed", "invalid_clock_or_missing", "no_heartbeat", "missing_automation", "wrong_thread", "missing_case":
+		case "watch_notify", "worker_notify", "invalid_clock_or_missing", "no_heartbeat", "missing_automation", "wrong_thread", "missing_case":
+			dialogPending = true
 			if m.UnresolvedSince == nil {
 				begin := at
 				m.UnresolvedSince = &begin
@@ -65,11 +110,16 @@ func measure(r io.Reader, now time.Time) (report, error) {
 				m.WatchAlerts++
 			case "worker_notify":
 				m.WorkerAlerts++
-			case "delivery_failed":
-				m.DeliveryFailures++
 			}
+		case "watch_suspect", "worker_suspect":
+			m.SuspectSamples++
+		case "watch_recovery_review", "worker_recovery_review":
+			m.ReviewSamples++
 		case "stopped", "paused", "held", "case_blocked", "ready":
 			m.UnresolvedSince = nil
+		case "testing":
+		default:
+			return report{}, fmt.Errorf("unknown status at %d", n)
 		}
 		if !first.IsZero() && (fields[1] != "healthy" || gap > time.Minute) {
 			m.Breaks++

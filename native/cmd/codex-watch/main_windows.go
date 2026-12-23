@@ -93,21 +93,40 @@ func record(path, status string) error {
 	}
 	return e
 }
-func alert(status string) error {
+func alert(status string) (uintptr, error) {
 	proc := syscall.NewLazyDLL("user32.dll").NewProc("MessageBoxTimeoutW")
 	if e := proc.Find(); e != nil {
-		return e
+		return 0, e
 	}
 	msg, _ := syscall.UTF16PtrFromString("ai-org Codex: " + status + "\nCheck progress and holds before resuming.")
 	title, _ := syscall.UTF16PtrFromString("ai-org")
 	r, _, err := proc.Call(0, uintptr(unsafe.Pointer(msg)), uintptr(unsafe.Pointer(title)), 0x40030, 0, 15000)
 	if r == 0 {
-		return err
+		return 0, err
 	}
-	return nil
+	return r, nil
+}
+
+// The host result does not identify who saw the dialog. Only the OK
+// button code is distinguished. Timeouts and other returns are unconfirmed.
+func (m monitor) tickDialog(show func(string) (uintptr, error)) error {
+	return m.tickWith(func(s string) error {
+		code, e := show(s)
+		if e != nil {
+			return e
+		}
+		if code == 0 {
+			return fmt.Errorf("no dialog result")
+		}
+		event := "dialog_unconfirmed"
+		if code == 1 {
+			event = "dialog_ok"
+		}
+		return record(m.state+".events", event)
+	})
 }
 func (m monitor) tick() error {
-	return m.tickWith(alert)
+	return m.tickDialog(alert)
 }
 func (m monitor) tickWith(send func(string) error) error {
 	prior := stamp(m.state + ".watch")

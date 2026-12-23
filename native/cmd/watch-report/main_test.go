@@ -74,3 +74,33 @@ func TestContinuityThreshold(t *testing.T) {
 		}
 	}
 }
+
+func TestDialogIsNotObservation(t *testing.T) {
+	now := time.Date(2026, 1, 1, 0, 2, 0, 0, time.UTC)
+	raw := `2026-01-01T00:00:00Z worker_suspect
+2026-01-01T00:00:10Z worker_recovery_review
+2026-01-01T00:00:20Z worker_notify
+2026-01-01T00:00:20Z dialog_ok
+2026-01-01T00:00:55Z watch_notify
+`
+	m, e := measure(strings.NewReader(raw+"2026-01-01T00:01:10Z dialog_unconfirmed\n"), now)
+	if e != nil || m.Fresh || m.LastStatus != "watch_notify" || m.DialogOK != 1 || m.DialogUnconfirmed != 1 || m.Incidents != 1 || m.Samples != 0 || m.SuspectSamples != 1 || m.ReviewSamples != 1 {
+		t.Fatal(m, e)
+	}
+	for _, tail := range []string{"00:00:54Z dialog_ok", "00:00:56Z unknown", "00:00:56Z dialog_ok\n2026-01-01T00:01:00Z dialog_ok", "00:00:56Z healthy\n2026-01-01T00:01:00Z dialog_ok"} {
+		if _, e := measure(strings.NewReader(raw+"2026-01-01T"+tail+"\n"), now); e == nil {
+			t.Fatal(tail)
+		}
+	}
+}
+
+func TestFailureInterruptsHealthy(t *testing.T) {
+	raw := `2026-01-01T00:00:00Z healthy
+2026-01-01T00:00:30Z healthy
+2026-01-01T00:00:30Z delivery_failed
+`
+	m, e := measure(strings.NewReader(raw), time.Date(2026, 1, 1, 0, 1, 0, 0, time.UTC))
+	if e != nil || m.Breaks != 1 || m.CurrentSamples != 0 || m.LastStatus != "delivery_failed" || m.UnresolvedSince == nil || m.LongestSeconds != 30 {
+		t.Fatal(m, e)
+	}
+}

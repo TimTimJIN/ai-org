@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -115,5 +116,48 @@ func TestWatch(t *testing.T) {
 	}
 	if m.run("pulse") == nil || !stamp(m.state+".pulse").Before(time.Now().Add(-time.Minute)) {
 		t.Fatal("stop")
+	}
+}
+
+func TestDialogEvidence(t *testing.T) {
+	for _, tc := range []struct {
+		code uintptr
+		want string
+	}{{1, "dialog_ok"}, {32000, "dialog_unconfirmed"}, {7, "dialog_unconfirmed"}, {0, "delivery_failed"}} {
+		d := t.TempDir()
+		m := monitor{d, filepath.Join(d, "state"), filepath.Join(d, "cfg"), "case-test", "test"}
+		actual := 0
+		fake := func(s string) (uintptr, error) {
+			actual++
+			if s != "case_blocked" && s != "missing_automation" {
+				t.Fatal(s)
+			}
+			return tc.code, nil
+		}
+		if e := m.tickDialog(fake); e != nil || actual != 0 {
+			t.Fatal(e, actual)
+		}
+		dir := filepath.Join(d, "cases", m.id)
+		if e := os.MkdirAll(filepath.Join(dir, ".editing"), 0700); e != nil {
+			t.Fatal(e)
+		}
+		for name, body := range map[string]string{"TASK.json": "{}", ".editing/work-control.json": `{"state":"active","request_id":"a","confirmation":{"at":"2026-01-01T00:00:00Z"}}`} {
+			if e := os.WriteFile(filepath.Join(dir, name), []byte(body), 0600); e != nil {
+				t.Fatal(e)
+			}
+		}
+		for i := 0; i < 2; i++ {
+			if e := m.tickDialog(fake); (e != nil) != (tc.code == 0) {
+				t.Fatal(tc, e)
+			}
+		}
+		raw, e := os.ReadFile(m.state + ".events")
+		want := 1
+		if tc.code == 0 {
+			want = 2
+		}
+		if e != nil || actual != want || strings.Count(string(raw), " "+tc.want+"\n") != want || strings.Count(string(raw), " missing_automation\n") != 2 {
+			t.Fatal(string(raw), actual, e)
+		}
 	}
 }
