@@ -58,6 +58,7 @@ func TestHTTPProxy(t *testing.T) {
 			t.Fatal(e)
 		}
 		defer response.Body.Close()
+		checkResponseHeaders(t, response.Header)
 		b, e := io.ReadAll(response.Body)
 		if e != nil || response.StatusCode != want || response.Header.Get("Cache-Control") != "no-store" {
 			t.Fatal(response.StatusCode, e)
@@ -81,7 +82,7 @@ func TestHTTPProxy(t *testing.T) {
 	if post(callRPC, "invalid", 401) != "" {
 		t.Fatal("unverified")
 	}
-	assertSnapshot(t, q.Service.DB, 1, 0, 5)
+	assertSnapshot(t, q.Service.DB, 1, 0, 6)
 }
 func TestHTTPReject(t *testing.T) {
 	q := contractFixture(t)
@@ -114,7 +115,8 @@ func TestHTTPReject(t *testing.T) {
 			t.Fatal(w.Code, tc.code)
 		}
 	}
-	assertSnapshot(t, q.Service.DB, 0, 0, 0)
+	assertSnapshot(t, q.Service.DB, 0, 0, 8)
+	checkOutcomes(t, q.Service.DB, "http.auth:401=1,http.reject:400=1,http.reject:403=1,http.reject:404=1,http.reject:405=1,http.reject:406=1,http.reject:413=1,http.reject:415=1")
 }
 func TestHTTPQuota(t *testing.T) {
 	h := testHandler(t, contractFixture(t))

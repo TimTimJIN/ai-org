@@ -17,13 +17,14 @@ import (
 type OfflineVerifier func(context.Context, string) (Principal, bool)
 
 type offlineHTTP struct {
-	queue  ResearchQueue
-	origin string
-	host   string
-	verify OfflineVerifier
-	mu     sync.Mutex
-	lanes  map[string]*httpLane
-	now    func() time.Time
+	rejections rejectionSampler
+	queue      ResearchQueue
+	origin     string
+	host       string
+	verify     OfflineVerifier
+	mu         sync.Mutex
+	lanes      map[string]*httpLane
+	now        func() time.Time
 }
 type httpLane struct {
 	recent []time.Time
@@ -138,17 +139,20 @@ func mediaStatus(r *http.Request) int {
 }
 func (h *offlineHTTP) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("Referrer-Policy", "no-referrer")
+	w.Header().Set("Content-Security-Policy", "default-src 'none'; frame-ancestors 'none'")
 	if code := h.validate(r); code != 0 {
 		if code == 405 {
 			w.Header().Set("Allow", "POST")
 		}
-		w.WriteHeader(code)
+		h.reject(w, r, code)
 		return
 	}
 	p, ok := h.caller(r)
 	release, allowed := h.acquire(p.ClientID)
 	if !allowed {
-		w.WriteHeader(429)
+		h.reject(w, r, 429)
 		return
 	}
 	defer func() {
@@ -157,19 +161,22 @@ func (h *offlineHTTP) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	}()
 	if !ok {
-		w.Header().Set("WWW-Authenticate", "Bearer")
-		w.WriteHeader(401)
+		release()
+		release = nil
+		h.reject(w, r, 401)
 		return
 	}
 	if code := mediaStatus(r); code != 0 {
-		w.WriteHeader(code)
+		release()
+		release = nil
+		h.reject(w, r, code)
 		return
 	}
 	data, code := readBody(w, r)
 	release()
 	release = nil
 	if code != 0 {
-		w.WriteHeader(code)
+		h.reject(w, r, code)
 		return
 	}
 	s := h.queue.OfflineSession(p)
