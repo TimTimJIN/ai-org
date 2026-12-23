@@ -121,6 +121,7 @@ func isolatedRoutes() {
 	call("watch-report", time.Now().UTC().Format(time.RFC3339Nano)+" healthy", `"Samples":1`)
 	payload, _ := json.Marshal(map[string]any{"Updates": []map[string]any{{"ID": "a", "Case": id, "Page": strings.Repeat("a", 32), "Revision": 1, "Note": "synthetic"}}})
 	call("sync-plan", string(payload), `"Action":"refetch"`)
+	auditRoutes(id, call)
 	put("sample.go", "package sample\nimport _ \"io\"\n")
 	call("complexity", "", `"Imports":["io"]`)
 	fmt.Println("Isolated native checks passed", calls)
