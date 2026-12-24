@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"reflect"
 	"testing"
 	"time"
 )
@@ -106,6 +107,96 @@ func TestDrainCrash(t *testing.T) {
 	if err = c.Drain(ctx); err != nil || !checked || present(root, lock) {
 		t.Fatal(err, checked)
 	}
+}
+
+// A worker can exit after publishing acceptance but before releasing
+// ownership. The accepted work must survive and never be selected again.
+func TestDrainExitAfterAcceptance(t *testing.T) {
+	const id = "case-0123456789abcdef0123456789abcdef"
+	const lock = "continuous-" + id + ".lock"
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	if len(os.Args) > 2 && os.Args[len(os.Args)-2] == "--accepted-child" {
+		dir := os.Args[len(os.Args)-1]
+		root, err := os.OpenRoot(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer root.Close()
+		c := Continuous{Root: root, Case: id,
+			Next: func(context.Context) (string, error) { return "accept", nil },
+			Run: func(context.Context, string) error {
+				b, err := LoadBoard(dir, 1)
+				if err != nil {
+					return err
+				}
+				b.Revision++
+				b.Items[0].Accepted = true
+				if err := SaveBoard(dir, b.Owner, b); err != nil {
+					return err
+				}
+				os.Exit(72)
+				return nil
+			}}
+		t.Fatal(c.Drain(ctx))
+	}
+	dir := t.TempDir()
+	b := Board{Owner: "worker", Revision: 1, Items: []Work{
+		{ID: "first", Commit: "abc1234", Criteria: true, Tests: true, Claude: true, Gemini: true, Released: true},
+		{ID: "second", Requires: []string{"first"}},
+	}}
+	if err := SaveBoard(dir, b.Owner, b); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestDrainExitAfterAcceptance$", "--", "--accepted-child", dir)
+	out, err := cmd.CombinedOutput()
+	if err == nil || cmd.ProcessState == nil || cmd.ProcessState.ExitCode() != 72 {
+		t.Fatalf("child %v: %s", err, out)
+	}
+	start := time.Now()
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	c := Continuous{Root: root, Case: id,
+		Next: func(context.Context) (string, error) { t.Fatal("unexpected selection"); return "", nil },
+		Run:  func(context.Context, string) error { t.Fatal("unexpected execution"); return nil }}
+	if !errors.Is(c.Drain(ctx), ErrBlocked) || !present(root, lock) {
+		t.Fatal("stale lock not retained")
+	}
+	for rev := 1; rev <= 2; rev++ {
+		saved, err := LoadBoard(dir, rev)
+		b.Revision = rev
+		b.Items[0].Accepted = rev == 2
+		if err != nil || !reflect.DeepEqual(saved, b) {
+			t.Fatal(rev, saved, err)
+		}
+	}
+	// Simulated operator clearance in the private test directory only.
+	if err := root.Remove(lock); err != nil {
+		t.Fatal(err)
+	}
+	var ran []string
+	c.Next = func(context.Context) (string, error) {
+		if len(ran) != 0 {
+			return "", nil
+		}
+		saved, err := LoadBoard(dir, 2)
+		if err != nil {
+			return "", err
+		}
+		next, err := saved.Select(b.Owner, time.Now())
+		return next.ID, err
+	}
+	c.Run = func(_ context.Context, step string) error {
+		ran = append(ran, step)
+		return nil
+	}
+	if err := c.Drain(ctx); err != nil || len(ran) != 1 || ran[0] != "second" || present(root, lock) {
+		t.Fatal(err, ran)
+	}
+	t.Logf("checked resume us %d", time.Since(start).Microseconds())
 }
 
 func TestDrain(t *testing.T) {
