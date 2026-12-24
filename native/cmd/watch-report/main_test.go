@@ -49,6 +49,20 @@ func TestIncident(t *testing.T) {
 	}
 }
 
+func TestMissingWatcherBreaksMeasurement(t *testing.T) {
+	start := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	var b strings.Builder
+	for i, s := range []string{"healthy", "healthy", "invalid_clock_or_missing", "delivery_failed", "invalid_clock_or_missing", "dialog_ok", "healthy", "healthy"} {
+		fmt.Fprintln(&b, start.Add(time.Duration(i)*10*time.Second).Format(time.RFC3339), s)
+	}
+	m, err := measure(strings.NewReader(b.String()), start.Add(70*time.Second))
+	if err != nil || m.Breaks != 1 || m.Incidents != 1 || m.Recovered != 1 ||
+		m.CurrentSamples != 2 || m.CurrentSeconds != 10 || m.LongestSeconds != 10 ||
+		m.DeliveryFailures != 1 || m.DialogOK != 1 || m.LastRecoverySeconds == nil || *m.LastRecoverySeconds != 40 {
+		t.Fatal(m, err)
+	}
+}
+
 func TestDuration(t *testing.T) {
 	start := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	var b strings.Builder

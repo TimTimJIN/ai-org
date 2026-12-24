@@ -131,9 +131,7 @@ func (m monitor) tick() error {
 func (m monitor) tickWith(send func(string) error) error {
 	prior := stamp(m.state + ".watch")
 	now := time.Now()
-	if prior.IsZero() {
-		prior = now
-	}
+	// Preserve a missing observation so tick and check agree.
 	s := m.sample(now, prior)
 	if e := record(m.state+".events", s); e != nil {
 		return e

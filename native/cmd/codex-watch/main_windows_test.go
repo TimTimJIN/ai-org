@@ -78,6 +78,41 @@ func TestWatch(t *testing.T) {
 	if m.sample(time.Now(), stamp(m.state+".watch")) != "healthy" {
 		t.Fatal("pulse")
 	}
+	// Losing the watcher file must not fabricate a healthy observation,
+	// even while the worker's pulse is still fresh.
+	if err := os.Remove(m.state + ".watch"); err != nil {
+		t.Fatal(err)
+	}
+	beforeLoss := stamp(m.state + ".pulse")
+	missing := errors.New("synthetic alert failure")
+	var notices []string
+	for attempt := 0; attempt < 3; attempt++ {
+		err := m.tickWith(func(s string) error {
+			notices = append(notices, s)
+			if attempt == 0 {
+				return missing
+			}
+			return nil
+		})
+		if attempt == 0 {
+			if !errors.Is(err, missing) || exists(m.state+".watch") || m.run("pulse") == nil {
+				t.Fatal("lost observation masked after failed alert", err)
+			}
+		} else if err != nil {
+			t.Fatal(err)
+		}
+		if !stamp(m.state + ".pulse").Equal(beforeLoss) {
+			t.Fatal("watcher changed worker pulse")
+		}
+	}
+	if strings.Join(notices, ",") != "invalid_clock_or_missing,invalid_clock_or_missing" {
+		t.Fatal("missing observation not retried", notices)
+	}
+	events, err := os.ReadFile(m.state + ".events")
+	if err != nil || strings.Count(string(events), " invalid_clock_or_missing\n") != 2 ||
+		!strings.HasSuffix(string(events), " healthy\n") {
+		t.Fatal("incorrect observation history", err)
+	}
 	// An earlier healthy observation does not authorize a later pulse.
 	for _, tc := range []struct{ name, marker, reason string }{
 		{"stop", "autopilot/STOP", "stopped"},
