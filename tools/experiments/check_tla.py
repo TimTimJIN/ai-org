@@ -12,6 +12,7 @@ def verify(jar):
     for mutant, code, message in [
         ("none", 0, "No error has been found"),
         ("race", 12, "Invariant Exclusive is violated"),
+        ("early", 12, "Invariant Rotation is violated"),
         ("pause", 13, "Action property NoNew is violated"),
     ]:
         with tempfile.TemporaryDirectory() as tmp:
@@ -32,6 +33,9 @@ def verify(jar):
                     raise RuntimeError(log)
                 last = states[-1]
                 if mutant == "race" and not re.search(r'owners = \{"A", "B"\}|owners = \{"B", "A"\}', last):
+                    raise RuntimeError(log)
+                if mutant == "early" and not all(value in last for value in (
+                        'owners = {}', 'turn = "B"', 'expected = "A"')):
                     raise RuntimeError(log)
                 if mutant == "pause" and ('phase = "held"' not in last or 'owners = {}' in last):
                     raise RuntimeError(log)

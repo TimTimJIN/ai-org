@@ -65,6 +65,10 @@ func model(jar, defect, msg string, code int) {
 		if defect == "race" && !strings.Contains(last, `owners = {"A", "B"}`) && !strings.Contains(last, `owners = {"B", "A"}`) {
 			panic(out)
 		}
+		if defect == "early" && (!strings.Contains(last, "owners = {}") ||
+			!strings.Contains(last, `turn = "B"`) || !strings.Contains(last, `expected = "A"`)) {
+			panic(out)
+		}
 		if defect == "pause" && (!strings.Contains(last, `phase = "held"`) || strings.Contains(last, "owners = {}")) {
 			panic(out)
 		}
@@ -99,6 +103,7 @@ func main() {
 	isolatedRoutes()
 	model(os.Getenv("TLA_JAR"), "none", "No error has been found", 0)
 	model(os.Getenv("TLA_JAR"), "race", "Invariant Exclusive is violated", 12)
+	model(os.Getenv("TLA_JAR"), "early", "Invariant Rotation is violated", 12)
 	model(os.Getenv("TLA_JAR"), "pause", "Action property NoNew is violated", 13)
 	continuousModels(os.Getenv("TLA_JAR"))
 	out := run("", string(read("cmd/check/claims.smt2")), 0, "z3", "-in")
