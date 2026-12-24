@@ -12,3 +12,13 @@ P1-93〜100。自動推進の起動や設定の変更は行わない。開発リ
 release-history.jsonl で経緯を確認する。release.lock または release-pending.json が残る場合は再試行せず、保持者、現在の参照、release-previous.txt、切替前の控え、履歴を照合する。人の確認後に旧版を復元し、状態確認を終えてから残存ロックを扱う。手動の切り戻しでは新旧の版名・ハッシュを入れ替え、戻り先の Revision として旧版のコミットを指定する。
 
 排他はこのツールと同じロックを使う処理、既存案件の編集ゲートが対象。外部からの直接書込み、同時の新規案件作成、既に起動しているサービスの切替、電源断からの自動復旧は保証しない。更新中の外部操作を避ける。共通設定や別配布のサービスは個別承認で管理する。
+
+## 通常更新の申請と自動反映
+
+Windows では %LOCALAPPDATA%/ai-org/current に固定の入口を置く。dev.py は extensions/dev/current.py の配置コピーで、同じ場所の location.json に data と project の絶対パスを設定する。Git の各フックはこの入口の --git-dir から使用版のフックを解決し、同名の処理に引数と標準入力を渡す。Claude Code の claude-guard と両担当の finish は同じ入口を使う。参照の確認は python dev.py --home で行う。
+
+対象タグの確認を得た担当者が、試験とレビュー後に current/ready.json を一時ファイルから置換して登録する。更新処理はこのファイルを自動生成しない。Release には前節のマニフェストをオブジェクトとして格納する。AuthorizedTag に確認済みの To、Tested・ClaudeReviewed・GeminiReviewed にそれぞれ確認した完全なコミット ID、OpenMajor に残件数、RoutineOnly に通常更新かどうかを指定する。これらはローカルな申告。確認が取れない場合は登録しない。
+
+対象は README、STATUS、docs の Markdown、native/cmd 内の phase-report、runstats、watch-report、complexity、impact の Go ファイルに限定する。使用版から候補までの差分に対象外の変更が混じる場合は個別の反映手順に戻す。既存の main と HEAD、タグのコミットが一致することも必要。自動でタグ作成・push・使用版以外の設定変更はしない。
+
+ai-org 本体で --project を明示した通常の finish 成功後だけ routine が動く。対象版を隔離配置し Python 全体試験、Go vet と Go 全体試験を実行する。ロック取得後に申請内容・差分と編集状況を再確認する。成功時は申請をコミット別の .applied に変更する。失敗時は履歴・現在版・申請を照合してから次の処理を判断する。編集権返却済みの finish をやり直さない。Git の操作や commit 単独では動かない。

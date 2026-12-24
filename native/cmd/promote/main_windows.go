@@ -190,6 +190,13 @@ func execute(mode string, r release) error {
 	})
 }
 func main() {
+	if len(os.Args) == 5 && os.Args[1] == "routine" {
+		if e := routine(os.Args[2], os.Args[3], os.Args[4]); e != nil {
+			fmt.Fprintln(os.Stderr, e)
+			os.Exit(1)
+		}
+		return
+	}
 	if len(os.Args) == 5 && (os.Args[1] == "tick" || os.Args[1] == "resolve") {
 		if e := dispatch(os.Args[2], os.Args[3], os.Args[4], os.Args[1] == "tick"); e != nil {
 			fmt.Fprintln(os.Stderr, e)
