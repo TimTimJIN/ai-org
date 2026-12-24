@@ -135,6 +135,16 @@ func isolatedRoutes() {
 	auditRoutes(id, call, rejectCLI)
 	put("sample.go", "package sample\nimport _ \"io\"\n")
 	call("complexity", "", `"Imports":["io"]`)
+	put("sample.go", "package sample;func f(x string){if len(x)>3{return}}")
+	const tests = "package sample;func TestOne(t *testing.T){t.Log(1)};func TestTwo(t *testing.T){t.Log(1)}"
+	put("sample_test.go", tests)
+	call("complexity", "", `"AdvisoryOnly":true,"TestBodies":2,"Matches":[["sample_test.go#TestOne","sample_test.go#TestTwo"]]`, "-test-plan")
+	call("complexity", "", `"Sizes":[2,3,4]`, "-test-plan")
+	put("sample.go", "broken")
+	rejectCLI("complexity", "", 2, "-test-plan")
+	if string(read(path("sample_test.go"))) != tests {
+		panic("test plan changed input")
+	}
 	fmt.Println("Isolated native checks passed", calls)
 	hostTest := path("queue-host.test.exe")
 	run("", "", 0, "go", "test", "-c", "-o", hostTest, "./extensions/autopilot")
