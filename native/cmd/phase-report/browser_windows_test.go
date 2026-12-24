@@ -15,10 +15,30 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
+
+func systemDPI(t *testing.T) uintptr {
+	t.Helper()
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	user := syscall.NewLazyDLL("user32.dll")
+	set := user.NewProc("SetThreadDpiAwarenessContext")
+	old, _, _ := set.Call(^uintptr(1))
+	if old == 0 {
+		t.Fatal("system DPI context")
+	}
+	defer set.Call(old)
+	dpi, _, _ := user.NewProc("GetDpiForSystem").Call()
+	if dpi == 0 {
+		t.Fatal("system DPI unavailable")
+	}
+	return dpi
+}
 
 func TestDashboardBrowser(t *testing.T) {
 	driver, browser := os.Getenv("PHASE_TEST_DRIVER"), os.Getenv("PHASE_TEST_CHROME")
@@ -72,6 +92,12 @@ func TestDashboardBrowser(t *testing.T) {
 		return v.Value
 	}
 	args := []string{"--headless=new", "--user-data-dir=" + t.TempDir(), "--no-first-run", "--disable-sync", "--disable-background-networking", "--disable-extensions", "--host-resolver-rules=MAP * ~NOTFOUND", "--remote-debugging-pipe"}
+	nativeScale := os.Getenv("PHASE_TEST_SYSTEM_SCALE") == "1"
+	if nativeScale {
+		// Headless Chrome defaults to scale 1 even on high-DPI Windows.
+		// Opt in to a disposable offscreen regular window for system scaling.
+		args = append(args[1:], "--window-position=-25000,0", "--window-size=980,800", "--no-default-browser-check", "--disable-component-update")
+	}
 	options := map[string]any{"binary": browser, "args": args}
 	var session struct{ SessionID string }
 	raw := post("", map[string]any{"capabilities": map[string]any{"alwaysMatch": map[string]any{"goog:chromeOptions": options}}})
@@ -108,6 +134,18 @@ func TestDashboardBrowser(t *testing.T) {
 			t.Fatal(e)
 		}
 		post("/url", map[string]any{"url": "data:text/html;charset=utf-8;base64," + base64.StdEncoding.EncodeToString(b.Bytes())})
+		if nativeScale {
+			cdp("Emulation.clearDeviceMetricsOverride", map[string]any{})
+			dpi := systemDPI(t)
+			scale := float64(dpi) / 96
+			for _, target := range []int{980, 640} {
+				post("/window/rect", map[string]any{"x": -25000, "y": 0, "width": target, "height": 800})
+				t.Log("system DPI", dpi, "browser scale", js("devicePixelRatio"), "width", js("innerWidth"))
+				if js(fmt.Sprintf("devicePixelRatio===%g && innerWidth>=320 && Math.abs(innerWidth-%d)<40 && document.documentElement.scrollWidth<=innerWidth && document.querySelectorAll('li').length===20 && [...document.querySelectorAll('main *')].every(e=>e.getBoundingClientRect().right<=innerWidth+1)", scale, target)) != "true" {
+					t.Fatal("unmodified browser scale or layout mismatch", monitor)
+				}
+			}
+		}
 		// CSS zoom is a reflow stress test, not OS scaling or a screen reader.
 		for _, zoom := range []float64{1, 1.25, 1.5, 2} {
 			js(fmt.Sprintf("(document.body.style.zoom='%g')", zoom))
@@ -122,6 +160,12 @@ func TestDashboardBrowser(t *testing.T) {
 			}
 		}
 		js("document.body.style.zoom='1'")
+		if nativeScale {
+			cdp("Emulation.clearDeviceMetricsOverride", map[string]any{})
+			if js(fmt.Sprintf("devicePixelRatio===%g", float64(systemDPI(t))/96)) != "true" {
+				t.Fatal("system scale was not restored")
+			}
+		}
 		accessible := func() string {
 			raw := cdp("Accessibility.getFullAXTree", map[string]any{})
 			var tree struct {
