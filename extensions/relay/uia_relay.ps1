@@ -858,8 +858,8 @@ public static int Verify(string path) {
     $script:writeAttempted = $true
     $boxValue.SetValue([string]$req.text)
     $written = $false
-    for ($i = 0; $i -lt 75; $i++) {
-        Start-Sleep -Milliseconds 200
+    for ($i = 0; $i -le 75; $i++) {
+        if ($i) { Start-Sleep -Milliseconds 200 }
         if (Test-Written) { $written = $true; break }
         if ([AiOrg.Win]::LastInputTick() -ne $script:sendInputTick -and -not ([string]$boxValue.Current.Value).Trim()) {
             throw '書き込みの途中で利用者の入力があり、入力欄が空です（手動の送信の可能性）。中継からは送信・再送しません。入力欄と会話を確認してください。'
@@ -887,8 +887,8 @@ public static int Verify(string path) {
     $send[1].Invoke()
     $sent = $false
     # 後ろにある窓は、入力欄が空になったことの反映も遅れる。15秒まで待つ（再送はしない）。
-    for ($i = 0; $i -lt 50; $i++) {
-        Start-Sleep -Milliseconds 300
+    for ($i = 0; $i -le 50; $i++) {
+        if ($i) { Start-Sleep -Milliseconds 300 }
         if (-not ([string]$boxValue.Current.Value).Contains($nonce)) { $sent = $true; break }
     }
     if (-not $sent) { throw '送信後も入力欄に文が残っています。再送せず、画面で送信結果を確認してください。' }
