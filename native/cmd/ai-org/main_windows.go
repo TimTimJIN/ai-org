@@ -223,6 +223,9 @@ func sessionCommand(args []string, out io.Writer) error {
 		if e != nil {
 			return e
 		}
+		if s.Mine && s.State == "paused" && s.Phase == "pending" {
+			return errors.New("編集権を保持したまま停止要求を受けました。編集せず、同じトークンファイルで status を確認し、停止要求中なら pause-ack で停止を報告してください。")
+		}
 		if !s.Mine || s.State != "active" {
 			return errors.New("編集権または停止状態が変わりました。")
 		}

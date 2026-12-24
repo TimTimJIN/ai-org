@@ -155,3 +155,71 @@ func TestPause(t *testing.T) {
 	command(t, "guard", id)
 	command(t, "finish", id, "--status-unchanged")
 }
+
+// A pause can arrive between committing ownership and rechecking the case.
+// Use the first output write after acquisition as a deterministic barrier.
+type pauseOnGrant struct {
+	bytes.Buffer
+	pause func()
+}
+
+func (w *pauseOnGrant) Write(b []byte) (int, error) {
+	n, err := w.Buffer.Write(b)
+	if w.pause != nil && strings.Contains(w.String(), "編集権を取得しました") {
+		pause := w.pause
+		w.pause = nil
+		pause()
+	}
+	return n, err
+}
+
+func TestPauseDuringStart(t *testing.T) {
+	id, _ := setup(t)
+	store, err := casestore.Open(filepath.Join(os.Getenv("AI_ORG_DATA"), "cases"), id)
+	check(t, err)
+	defer store.Close()
+	m := editing.New(store)
+	path := filepath.Join(t.TempDir(), "session.token")
+	out := &pauseOnGrant{pause: func() {
+		_, err := m.RequestPause()
+		check(t, err)
+	}}
+	err = run([]string{"start", "--case", id, "--agent", "Codex fixture", "--token-file", path}, out)
+	if err == nil || out.pause != nil || !strings.Contains(out.String(), path) || strings.Contains(out.String(), "方針（direction）") {
+		t.Fatal("start must stop with the grant path available")
+	}
+	if !strings.Contains(err.Error(), "pause-ack") || !strings.Contains(err.Error(), "編集権を保持") {
+		t.Fatal("missing stop instructions")
+	}
+	other := filepath.Join(t.TempDir(), "unrelated.token")
+	err = run([]string{"start", "--case", id, "--agent", "Codex other", "--token-file", other}, new(bytes.Buffer))
+	if err == nil || strings.Contains(err.Error(), "pause-ack") {
+		t.Fatal("nonowner must not be asked to acknowledge")
+	}
+	if _, err := os.Lstat(other); !os.IsNotExist(err) {
+		t.Fatal("unexpected second grant")
+	}
+	t.Setenv("AI_ORG_TOKEN_FILE", path)
+	if run([]string{"guard", "--case", id}, new(bytes.Buffer)) == nil {
+		t.Fatal("write allowed while paused")
+	}
+	command(t, "pause-ack", id)
+	s, err := m.Status("")
+	check(t, err)
+	if s.Phase != "acknowledged" || s.RequestID == nil {
+		t.Fatal("no acknowledgement")
+	}
+	_, err = m.Resume(*s.RequestID, "合成方針")
+	check(t, err)
+	if run([]string{"guard", "--case", id}, new(bytes.Buffer)) == nil {
+		t.Fatal("unconfirmed write")
+	}
+	if !strings.Contains(command(t, "start", id, "--agent", "Codex fixture"), "合成方針") {
+		t.Fatal("missing direction")
+	}
+	command(t, "guard", id)
+	command(t, "finish", id, "--status-unchanged")
+	if _, err := os.Lstat(path); !os.IsNotExist(err) {
+		t.Fatal("grant not cleared")
+	}
+}
