@@ -253,19 +253,20 @@ public static int Verify(string path) {
     }
     # 会話（RootWebArea）ごとに、それを表示している窓を覚える。
     # 画面の読み上げ用の木が育っていないと要素が少ない。2回目の問い合わせで育つことが多い。
+    # Recheck in the background before borrowing a window, including at 4s.
     $found = @()
-    foreach ($attempt in 1..2) {
+    foreach ($delay in 0,250,750,1000,2000) {
+        if ($delay) { Start-Sleep -Milliseconds $delay }
         foreach ($w in $windows) { foreach ($d in (Get-Docs $w)) { $found += , @($d, $w) } }
         if ($found.Count -gt 0) { break }
-        Start-Sleep -Seconds 2
     }
     if ($found.Count -eq 0 -and ($req.action -eq 'send' -or $req.switch)) {
         # アプリを起動してから一度も前面にしていない窓は、読み上げ用の木が作られない（Electron の作り）。
         # 利用者が触っていないときだけ窓を借りて木を作らせ、すぐ戻す。
         Enter-Foreground ([IntPtr]$windows[0].Current.NativeWindowHandle)
         try {
-            foreach ($attempt in 1..5) {
-                Start-Sleep -Seconds 1
+            foreach ($delay in 0,250,750,1000,1000,1000,1000) {
+                if ($delay) { Start-Sleep -Milliseconds $delay }
                 foreach ($w in $windows) { foreach ($d in (Get-Docs $w)) { $found += , @($d, $w) } }
                 if ($found.Count -gt 0) { break }
             }
