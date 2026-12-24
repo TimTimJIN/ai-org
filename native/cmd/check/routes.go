@@ -16,6 +16,9 @@ import (
 // The build uses the development toolchain. Each launched program receives
 // only the disposable data root and a PATH containing the compiled tools.
 func isolatedRoutes() {
+	if err := auditLaunches(routeTools); err != nil {
+		panic(err)
+	}
 	dir, e := os.MkdirTemp("", "native-routes")
 	if e != nil {
 		panic(e)

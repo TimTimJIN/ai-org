@@ -76,9 +76,6 @@ func main() {
 		os.Exit(preflight(os.Stdout, exec.LookPath))
 	}
 	if runtime.GOOS == "windows" && len(os.Args) == 2 && os.Args[1] == "-routes" {
-		if err := auditLaunches(routeTools); err != nil {
-			panic(err)
-		}
 		isolatedRoutes()
 		return
 	}
