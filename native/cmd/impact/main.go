@@ -116,6 +116,16 @@ func main() {
 		}
 	}
 	files := os.Args[1:]
+	if len(files) > 0 && files[0] == "-review" {
+		files = files[1:]
+		if len(files) == 1 && files[0] == "-changed" {
+			files = changedFiles()
+		}
+		if json.NewEncoder(os.Stdout).Encode(reviewTargets(selectTests(pkgs, files))) != nil {
+			os.Exit(1)
+		}
+		return
+	}
 	if len(files) == 1 && files[0] == "-cohort" {
 		if !printCohort(pkgs) {
 			os.Exit(1)
