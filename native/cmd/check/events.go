@@ -1,0 +1,94 @@
+package main
+
+import (
+	"encoding/json"
+	"fmt"
+	"io"
+	"os"
+	"strings"
+)
+
+// Match terminal events, never text emitted by a test or its children.
+func standalonePlan(env func(string) string) map[string]string {
+	plan := map[string]string{
+		"TestBoundaries":                                      "pass",
+		"internal/policy/TestContracts":                       "pass",
+		"internal/editing/TestCorpus":                         "pass",
+		"internal/editing/TestCorpusParallel":                 "pass",
+		"internal/editing/TestDeathUnderGate":                 "pass",
+		"internal/editing/TestProcessClaim":                   "pass",
+		"extensions/desktop/TestDesktopInterruptedOwnerChild": "skip",
+		"extensions/mcp/TestMCPPipeChild":                     "skip",
+		"internal/casestore/TestWithLockExcludesPythonHub":    "skip",
+		"internal/catalog/TestLegacyCatalog":                  "skip",
+		"internal/editing/TestLegacyAuditInterop":             "skip",
+		"internal/editing/TestLegacyRoundTrip":                "skip",
+	}
+	for _, name := range strings.Fields("AccessFixture Audit Confirm Control Evidence CodeExchange Job Pending Publish Register Report Research ReadService Worker") {
+		plan["extensions/mcp/TestLegacy"+name] = "skip"
+	}
+	for key, enabled := range map[string]bool{
+		"cmd/forward/TestVersionRoundTrip":       env("AI_ORG_TEST_UPGRADE") == "1",
+		"extensions/desktop/TestNativeEditNames": env("AI_ORG_TEST_UIA") == "1",
+		"cmd/phase-report/TestDashboardBrowser":  env("PHASE_TEST_DRIVER") != "" || env("PHASE_TEST_CHROME") != "",
+	} {
+		plan[key] = "skip"
+		if enabled {
+			plan[key] = "pass"
+		}
+	}
+	return plan
+}
+
+func checkEvents(raw io.Reader, out io.Writer, plan map[string]string) error {
+	d := json.NewDecoder(raw)
+	seen := map[string]bool{}
+	skips := 0
+	for {
+		var e struct{ Action, Package, Test, Output string }
+		err := d.Decode(&e)
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			return err
+		}
+		if e.Action == "output" {
+			fmt.Fprint(out, e.Output)
+		}
+		if e.Action == "fail" || e.Action == "build-fail" {
+			return fmt.Errorf("failure in %s %s", e.Package, e.Test)
+		}
+		if e.Test == "" || (e.Action != "skip" && e.Action != "pass") {
+			continue
+		}
+		key, ok := strings.CutPrefix(e.Package+"/"+e.Test, "ai-org/native/")
+		if !ok {
+			return fmt.Errorf("unexpected package: %s", e.Package)
+		}
+		if seen[key] {
+			return fmt.Errorf("duplicate result: %s", key)
+		}
+		seen[key] = true
+		if want := plan[key]; (want != "" && want != e.Action) || (want == "" && e.Action == "skip") {
+			return fmt.Errorf("unexpected %s: %s", e.Action, key)
+		}
+		if e.Action == "skip" {
+			skips++
+		}
+	}
+	for key := range plan {
+		if !seen[key] {
+			return fmt.Errorf("missing result: %s", key)
+		}
+	}
+	fmt.Fprintln(out, "Skipped test records:", skips)
+	return nil
+}
+
+func standaloneTests() {
+	raw := run("", "", 0, "go", "test", "-json", "-count=1", "-timeout=5m", "./...")
+	if err := checkEvents(strings.NewReader(raw), os.Stdout, standalonePlan(os.Getenv)); err != nil {
+		panic(err)
+	}
+}

@@ -107,6 +107,10 @@ func main() {
 	}
 	fmt.Println("Z3 6/6")
 	mutations()
+	if len(os.Args) == 2 {
+		standaloneTests()
+		return
+	}
 	out = run("", "", 0, "go", "test", "-v", "-count=1", "-timeout=5m", "./...")
 	fmt.Print(out)
 	fmt.Println("Skipped test records:", strings.Count(out, "--- SKIP: "))

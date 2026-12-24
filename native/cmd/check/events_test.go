@@ -1,0 +1,95 @@
+package main
+
+import (
+	"fmt"
+	"io"
+	"strings"
+	"testing"
+)
+
+func TestStandaloneResults(t *testing.T) {
+	const pass = `{"Action":"pass","Package":"ai-org/native/cmd/forward","Test":"TestVersionRoundTrip"}`
+	skip := strings.Replace(pass, "pass", "skip", 1)
+	plan := map[string]string{"cmd/forward/TestVersionRoundTrip": "pass"}
+	for _, raw := range []string{"", pass + pass, skip, pass + strings.Replace(skip, "forward", "other", 1), pass + "{", strings.Replace(pass, "forward", "other", 1), `{"Action":"output","Output":"--- PASS: TestVersionRoundTrip (1s)"}`} {
+		if checkEvents(strings.NewReader(raw), io.Discard, plan) == nil {
+			t.Fatal(raw)
+		}
+	}
+	if err := checkEvents(strings.NewReader(pass), io.Discard, plan); err != nil {
+		t.Fatal(err)
+	}
+	for _, value := range []string{"", "1"} {
+		p := standalonePlan(func(string) string { return value })
+		count := 0
+		for _, v := range p {
+			if v == "skip" {
+				count++
+			}
+		}
+		if len(p) != 29 || (value == "" && count != 23) || (value == "1" && count != 20) {
+			t.Fatal(value, count)
+		}
+	}
+}
+
+func TestOptionalPlans(t *testing.T) {
+	for mask := 0; mask < 8; mask++ {
+		env := map[string]string{}
+		for bit, name := range []string{"AI_ORG_TEST_UPGRADE", "AI_ORG_TEST_UIA", "PHASE_TEST_DRIVER"} {
+			if mask&(1<<bit) != 0 {
+				env[name] = "1"
+			}
+		}
+		p := standalonePlan(func(name string) string { return env[name] })
+		for bit, key := range []string{"cmd/forward/TestVersionRoundTrip", "extensions/desktop/TestNativeEditNames", "cmd/phase-report/TestDashboardBrowser"} {
+			want := "skip"
+			if mask&(1<<bit) != 0 {
+				want = "pass"
+			}
+			if p[key] != want {
+				t.Fatal(mask, key)
+			}
+		}
+	}
+}
+
+func TestEachExpectedResult(t *testing.T) {
+	for _, value := range []string{"", "1"} {
+		plan := standalonePlan(func(string) string { return value })
+		for target := range plan {
+			for _, change := range []string{"normal", "omit", "fail", "invert", "rename"} {
+				var raw strings.Builder
+				for key, action := range plan {
+					i := strings.LastIndex(key, "/")
+					pkg, name := "ai-org/native", key
+					if i >= 0 {
+						pkg += "/" + key[:i]
+						name = key[i+1:]
+					}
+					if key == target {
+						switch change {
+						case "omit":
+							continue
+						case "fail":
+							action = "fail"
+						case "invert":
+							if action == "pass" {
+								action = "skip"
+							} else {
+								action = "pass"
+							}
+						case "rename":
+							name += "Other"
+						}
+					}
+					fmt.Fprintf(&raw, `{"Package":%q,"Test":%q,"Action":%q}`, pkg, name, action)
+				}
+				err := checkEvents(strings.NewReader(raw.String()), io.Discard, plan)
+				if (err == nil) != (change == "normal") {
+					t.Fatal(target, change, err)
+				}
+			}
+		}
+	}
+}
