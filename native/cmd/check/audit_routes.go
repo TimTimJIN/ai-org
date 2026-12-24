@@ -45,5 +45,15 @@ func auditRoutes(id string, call func(string, string, string, ...string), reject
 	reject("runstats", strings.Replace(batch, "two", "ONE", 1), 1, "-review-batch")
 	reject("runstats", batch, 2, "-review-batch", "-review-pair")
 	reject("runstats", batch, 2, "-review-batch", "-from-run", "one")
+	const request = `{"ID":"P1-1","Revision":3,"Author":"Codex","Priority":1,"Age":0,"Blocked":false,"Claude":"sent","Gemini":"unsent"}`
+	queue := "[" + request + "]"
+	call("runstats", queue, `[{"ID":"P1-1","Revision":3}]`, "-review-queue", "Gemini")
+	call("runstats", queue, "[]", "-review-queue", "Claude")
+	reject("runstats", "["+request+","+request+"]", 1, "-review-queue", "Gemini")
+	reject("runstats", queue, 2, "-review-queue=")
+	reject("runstats", queue, 2, "-review-queue", "unknown")
+	reject("runstats", queue, 2, "-review-queue", "Gemini", "-review-queue", "Claude")
+	reject("runstats", queue, 2, "-review-queue", "Gemini", "-from-run=")
+	reject("runstats", queue, 2, "-review-queue", "Gemini", "-review-pair=false")
 	reject("runstats", `{"event":"end","Event":"start","case":"one","run_id":"one","at":"2026-01-01T00:00:00Z"}`, 1)
 }

@@ -14,22 +14,26 @@ func main() {
 	from := flag.String("from-run", "", "first run after resuming")
 	pair := flag.Bool("review-pair", false, "compare two sanitized reviews without adding work time")
 	batch := flag.Bool("review-batch", false, "aggregate named review pairs for one item and model")
-	queue := flag.String("review-queue", "", "list unsent independent review candidates for Claude or Gemini")
+	var queue string
+	flag.Func("review-queue", "list unsent independent review candidates for Claude or Gemini", func(value string) error {
+		if queue != "" || (value != "Claude" && value != "Gemini") {
+			return fmt.Errorf("specify exactly one reviewer")
+		}
+		queue = value
+		return nil
+	})
 	flag.Parse()
-	if flag.NArg() != 0 {
+	if flag.NArg() != 0 || queue != "" && flag.NFlag() != 1 {
 		os.Exit(2)
 	}
 	var m any
 	var err error
-	if *queue != "" {
-		if *pair || *batch || *from != "" || (*queue != "Claude" && *queue != "Gemini") {
-			os.Exit(2)
-		}
+	if queue != "" {
 		raw, e := io.ReadAll(io.LimitReader(os.Stdin, (1<<20)+1))
 		if e != nil || len(raw) > 1<<20 {
 			os.Exit(1)
 		}
-		m, err = autopilot.ReviewQueue(raw, *queue)
+		m, err = autopilot.ReviewQueue(raw, queue)
 	} else if *pair || *batch {
 		if *from != "" || *pair && *batch {
 			os.Exit(2)
