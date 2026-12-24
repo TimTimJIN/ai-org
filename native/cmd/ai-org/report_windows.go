@@ -99,7 +99,7 @@ func reportCommand(args []string, out io.Writer) error {
 	path := f.String("out", "", "")
 	include := f.Bool("include-status", false, "")
 	if f.Parse(args[1:]) != nil || f.NArg() != 0 {
-		return errors.New("引数を確認してください。")
+		return errArguments
 	}
 	root, e := dataRoot()
 	if e != nil {

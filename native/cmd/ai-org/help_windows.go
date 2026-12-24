@@ -1,0 +1,49 @@
+package main
+
+import (
+	"errors"
+	"slices"
+)
+
+var errArguments = errors.New("引数を確認してください。使い方は ai-org --help で確認できます。")
+
+// Accept a standalone help request only. In particular, a stray help flag
+// appended to a real guard command must never make an ownership check pass.
+func commandHelp(args []string) (string, bool) {
+	if len(args) < 1 || len(args) > 2 {
+		return "", false
+	}
+	flag := args[len(args)-1]
+	if flag != "-h" && flag != "--help" {
+		return "", false
+	}
+	if len(args) == 1 {
+		return "使い方: ai-org <コマンド> [引数]\n案件操作: start / status / guard / pause-ack / finish / report\n上記の詳細は ai-org <コマンド> --help\nその他: create / queue-draft / draft-status / confirm-draft / search / details / comment / acknowledge / handoff / snapshot / review-note / recover / work-state / confirm-direction / history / knowledge / desktop / autopilot / relay / dev", true
+	}
+	const shared = " --case <案件ID> [--token-file <ファイル>]"
+	prefix := "使い方: ai-org " + args[0]
+	switch args[0] {
+	case "start":
+		return prefix + shared + " --agent <担当名>", true
+	case "status":
+		return prefix + shared + " [--json]", true
+	case "finish":
+		return prefix + shared + " [--status-unchanged] [--turn-done]", true
+	case "pause-ack", "guard":
+		return prefix + shared, true
+	case "report":
+		return prefix + " [--out <ファイル>] [--include-status]", true
+	}
+	return "", false
+}
+
+func mixedHelp(args []string) bool {
+	if len(args) < 2 {
+		return false
+	}
+	switch args[0] {
+	case "start", "status", "guard", "pause-ack", "finish", "report":
+		return slices.Contains(args[1:], "--help") || slices.Contains(args[1:], "-h")
+	}
+	return false
+}

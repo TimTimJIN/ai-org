@@ -24,7 +24,7 @@ import (
 func main() {
 	if err := run(os.Args[1:], os.Stdout); err != nil {
 		fmt.Fprintln(os.Stderr, "[ai-org] 中止：", err)
-		if len(os.Args) > 2 && os.Args[1] == "dev" && os.Args[2] == "claude-guard" {
+		if errors.Is(err, errArguments) || (len(os.Args) > 2 && os.Args[1] == "dev" && os.Args[2] == "claude-guard") {
 			os.Exit(2)
 		}
 		os.Exit(1)
@@ -78,12 +78,19 @@ func current(store *casestore.Store) bool {
 }
 
 func run(args []string, out io.Writer) error {
+	if usage, ok := commandHelp(args); ok {
+		_, err := fmt.Fprintln(out, usage)
+		return err
+	}
+	if mixedHelp(args) {
+		return errArguments
+	}
 	return dispatch(args, out, desktop.Run)
 }
 
 func dispatch(args []string, out io.Writer, openDesktop func(catalog.Catalog) error) error {
 	if len(args) == 0 {
-		return errors.New("start / status / guard / pause-ack / finish を指定してください。")
+		return errArguments
 	}
 	cmd := args[0]
 	switch cmd {
@@ -135,10 +142,10 @@ func sessionCommand(args []string, out io.Writer) error {
 		fs.BoolVar(&turn, "turn-done", false, "")
 	case "guard", "pause-ack":
 	default:
-		return errors.New("未対応のコマンドです。")
+		return errArguments
 	}
 	if fs.Parse(args[1:]) != nil || fs.NArg() != 0 || *id == "" || (cmd == "start" && strings.TrimSpace(agent) == "") {
-		return errors.New("引数を確認してください。")
+		return errArguments
 	}
 	root, e := dataRoot()
 	if e != nil {
