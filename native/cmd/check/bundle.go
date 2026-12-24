@@ -11,7 +11,7 @@ import (
 	"path/filepath"
 )
 
-var routeTools = []string{"ai-org", "phase-next", "phase-report", "runstats", "watch-report", "sync-plan", "codex-watch", "complexity"}
+var routeTools = []string{"ai-org", "phase-next", "phase-report", "runstats", "watch-report", "sync-plan", "codex-watch", "complexity", "forward"}
 
 type routeFile struct {
 	name string
@@ -98,7 +98,11 @@ func offlineRoutes(parent string) string {
 	}
 	run("", "", 0, "go", args...)
 	raw, expected := assembleRoutes(build)
-	dest := filepath.Join(parent, "offline v1")
+	version := filepath.Join(parent, "配布 v1")
+	if err := os.Mkdir(version, 0700); err != nil {
+		panic(err)
+	}
+	dest := filepath.Join(version, "native")
 	if err := unpackRoutes(raw, expected, dest); err != nil {
 		panic(err)
 	}

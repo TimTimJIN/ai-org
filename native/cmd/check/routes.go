@@ -56,6 +56,14 @@ func isolatedRoutes() {
 		calls++
 	}
 	call := func(name, input, want string, args ...string) { execute(bin(name), input, want, args...) }
+	put("ai-org-home.txt", filepath.Base(filepath.Dir(tools)))
+	for _, name := range []string{"ai_org.exe", "workspace_hub.exe"} {
+		if err := os.Link(bin("forward"), path(name)); err != nil {
+			panic(err)
+		}
+	}
+	execute(path("ai_org.exe"), "", `"phase":"active"`, "status", "--case", id, "--json")
+	execute(path("workspace_hub.exe"), "", `"phase":"active"`, "work-state", "--case", id)
 	token := path("session.token")
 	call("ai-org", "", `"case_unavailable":false`, "autopilot", "status", id)
 	digest, day := reserveQueue(dir, tools, id, put)
