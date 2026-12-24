@@ -26,7 +26,7 @@ func TestDashboard(t *testing.T) {
 	if err := dashboard(&b, r); err != nil {
 		t.Fatal(err)
 	}
-	for _, s := range []string{"75.0%", "1 / 20", "Geminiの確認", "監視正常", "未送信 2 件", "開発版のみ 4 件", "記録を確認"} {
+	for _, s := range []string{"75.0%", "1 / 20", "Geminiの確認", "監視正常", "未送信 2 件", "開発版のみ 4 件", "記録を確認", "GitHubへの送信には毎回確認", "差分全体が承認済みの通常更新", "検証に合格した場合だけ", "対象外の変更がある場合や判断できない場合は確認"} {
 		if !strings.Contains(b.String(), s) {
 			t.Fatal(s)
 		}

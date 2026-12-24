@@ -157,6 +157,15 @@ func TestDashboardBrowser(t *testing.T) {
 				if js(fmt.Sprintf("innerWidth===%d && document.documentElement.scrollWidth<=innerWidth && document.querySelectorAll('li').length===20 && [...document.querySelectorAll('main *')].every(e=>e.getBoundingClientRect().right<=innerWidth+1)", width)) != "true" {
 					t.Fatal("layout", monitor, width, zoom)
 				}
+				if js(`(() => {
+					const f = document.querySelector("footer");
+					f.scrollIntoView({block:"end"});
+					const rect = f.getBoundingClientRect();
+					return rect.height > 0 && rect.top >= -1 && rect.bottom <= innerHeight + 1 &&
+						f.scrollHeight <= f.clientHeight + 1 && f.innerText.includes("判断できない場合");
+				})()`) != "true" {
+					t.Fatal("approval guidance clipped", monitor, width, zoom)
+				}
 			}
 		}
 		js("document.body.style.zoom='1'")

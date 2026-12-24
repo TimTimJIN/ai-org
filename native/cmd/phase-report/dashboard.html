@@ -31,5 +31,5 @@ li{padding:8px 0;border-top:1px solid #d7e1ed}footer{margin-top:16px}
 <section><h2>使用版との差</h2><b>開発版のみ {{.Local}} 件</b><small>使用版のみ {{.Older}} 件<br>使用版 {{.Version}}</small></section>
 </div>
 <details open><summary>案件ごとの状況（{{.Total}} 件）</summary><ul>{{range .Rows}}<li>{{.Name}}<span class="badge {{.Tone}}">{{.State}}</span></li>{{end}}</ul></details>
-<footer>公開と使用版の切替には個別の承認が必要です。</footer>
+<footer>GitHubへの送信には毎回確認が必要です。使用版の切り替えは、差分全体が承認済みの通常更新に該当し、検証に合格した場合だけ個別確認を省けます。対象外の変更がある場合や判断できない場合は確認が必要です。</footer>
 </main></body></html>
