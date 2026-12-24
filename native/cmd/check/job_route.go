@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 )
 
 // Run only a synthetic validator built in this temporary workspace. Nothing
@@ -49,7 +50,10 @@ func checkJobRoute(dir, tools, git string, put func(string, string), invoke func
 		panic("next owner cleanup")
 	}
 	// The CLI only searches this process's disposable LOCALAPPDATA.
-	// The fixtures accept --version, never a prompt.
+	// Reject wildcard roots before client discovery can look outside the fixture.
+	if !filepath.IsAbs(dir) || strings.ContainsAny(dir, "*?[") {
+		panic("invalid probe root")
+	}
 	for _, rel := range []string{"OpenAI/Codex/bin/test/codex.exe", "Claude-Data/test/claude-code/test/test/claude.exe"} {
 		dest := filepath.Join(dir, rel)
 		if err := os.MkdirAll(filepath.Dir(dest), 0700); err != nil {
@@ -64,5 +68,39 @@ func checkJobRoute(dir, tools, git string, put func(string, string), invoke func
 		panic("isolated version diagnostics")
 	}
 	fmt.Println("Isolated version diagnostics passed with two local fixtures")
+	checkReadRoutes(dir, ai, put, invoke)
 	fmt.Println("Isolated validation job passed: failed check retained ownership, successful check released it")
+}
+
+// Only run through the caller's isolated environment. Real clients must never
+// appear in this temporary LOCALAPPDATA tree.
+func checkReadRoutes(dir, ai string, put func(string, string), invoke func(string, bool, ...string) []byte) {
+	for _, tc := range []struct {
+		mode          string
+		claude, codex bool
+	}{
+		{"none", true, true},
+		{"claude.exe", false, true},
+		{"codex.exe", true, false},
+		{"both", false, false},
+		{"exit", false, false},
+	} {
+		mode := tc.mode
+		put("reply-mode", mode)
+		raw := invoke(ai, mode == "none", "autopilot", "doctor", "--live")
+		want := fmt.Sprintf(`[{"client":"claude","installed":true,"read":%t},{"client":"codex","installed":true,"read":%t}]`, tc.claude, tc.codex)
+		if string(raw) != want {
+			panic("unexpected synthetic read report: " + mode)
+		}
+		for _, client := range []string{"claude.exe", "codex.exe"} {
+			if string(read(filepath.Join(dir, "receipt-"+mode+"-"+client+".txt"))) != "sent" {
+				panic("missing diagnostic receipt")
+			}
+		}
+		left, err := filepath.Glob(filepath.Join(dir, "ai-org-probe-*"))
+		if err != nil || len(left) != 0 {
+			panic("probe cleanup")
+		}
+	}
+	fmt.Println("Isolated CLI read diagnostics passed: 5 scenarios, 10 fixture receipts")
 }

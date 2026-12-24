@@ -38,7 +38,8 @@ func reserveQueue(dir, tools, id string, put func(string, string)) (string, stri
 		}
 		cmd.Env = []string{"WINDIR=" + os.Getenv("SYSTEMROOT"), "SYSTEMROOT=" + os.Getenv("SYSTEMROOT"), "TEMP=" + dir, "TMP=" + dir, "USERPROFILE=" + dir, "HOME=" + dir, "LOCALAPPDATA=" + dir, "PATHEXT=.EXE", "PATH=" + tools + string(os.PathListSeparator) + gitDir, "AI_ORG_DATA=" + dir, "GIT_CONFIG_NOSYSTEM=1"}
 		raw, e := cmd.Output()
-		if ctx.Err() != nil || cmd.ProcessState == nil || (e == nil) != ok || (!ok && (cmd.ProcessState.ExitCode() != 1 || len(raw) != 0)) {
+		diagnostic := filepath.Base(program) == "ai-org.exe" && len(args) == 3 && args[0] == "autopilot" && args[1] == "doctor" && args[2] == "--live"
+		if ctx.Err() != nil || cmd.ProcessState == nil || (e == nil) != ok || (!ok && (cmd.ProcessState.ExitCode() != 1 || (!diagnostic && len(raw) != 0))) {
 			panic(fmt.Sprintf("isolated %s %s failed: %v", filepath.Base(program), args[0], e))
 		}
 		if !ok && filepath.Base(program) == "phase-report.exe" {
