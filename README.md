@@ -3,6 +3,8 @@
 Claude・Codex・ChatGPT などのAIが、役割を分けて同じ仕事を進めるための基盤（旧称 app-relay／AI Workspace Hub）。
 案件ごとに目的と受け入れ条件を決め、編集権で同時編集を防ぎ、停止・再開、独立レビュー、引き継ぎを記録する。
 
+設計や開発方針を決めるときは、長期方針 [docs/VISION.md](docs/VISION.md) を先に読んでください。技術・組織構造・学習方法・`AGENTS.md` 自体も、AIの進化に応じて見直します。見直しが正式に反映されるまでは、現行の権限と停止手順を守ります。
+
 ## 構成
 
 ChatGPT向けMCP拡張を `extensions/mcp/` に追加しました。OAuth/PKCE、プロジェクトごとの権限、案件登録・非同期調査・進捗・成果物・停止再開・監査を専用Python環境で提供します。[接続・運用ガイド](docs/MCP.md) と [検証記録](docs/MCP_VERIFICATION.md) を参照してください。公開HTTPS接続とモデル実行の準備が残る検証版です。
