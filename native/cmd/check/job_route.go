@@ -33,12 +33,12 @@ func checkJobRoute(dir, tools, git string, put func(string, string), invoke func
 	invoke(ai, true, "start", "--case", id, "--agent", "Codex synthetic", "--token-file", token)
 	finish := []string{"dev", "finish", "--project", project, "--token-file", token, "--status-unchanged", "--case-status-unchanged"}
 	invoke(ai, false, finish...)
-	if string(read(marker)) != "failed" {
+	if string(read(marker)) != "child failed" {
 		panic("validator did not report failure")
 	}
 	invoke(ai, true, "guard", "--case", id, "--token-file", token)
 	invoke(ai, true, finish...)
-	if _, e := os.Lstat(token); !os.IsNotExist(e) || string(read(marker)) != "passed" {
+	if _, e := os.Lstat(token); !os.IsNotExist(e) || string(read(marker)) != "child passed" {
 		panic("validation cleanup")
 	}
 	// A missing token alone does not prove that another session can start.
@@ -69,7 +69,7 @@ func checkJobRoute(dir, tools, git string, put func(string, string), invoke func
 	}
 	fmt.Println("Isolated version diagnostics passed with two local fixtures")
 	checkReadRoutes(dir, ai, put, invoke)
-	fmt.Println("Isolated validation job passed: failed check retained ownership, successful check released it")
+	fmt.Println("Isolated validation job and child passed: failed check retained ownership, successful check released it")
 }
 
 // Only run through the caller's isolated environment. Real clients must never

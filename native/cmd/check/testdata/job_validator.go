@@ -29,21 +29,37 @@ func main() {
 		reply(name)
 		return
 	}
-	if len(os.Args) != 3 || os.Args[1] != "two words" {
+	if len(os.Args) != 3 || (os.Args[1] != "two words" && os.Args[1] != "--fixture-child") {
 		os.Exit(2)
 	}
 	if _, err := os.Stat(".ai-org.json"); err != nil {
 		os.Exit(3)
 	}
+	// Exercise one more generation under the same Windows job. Both
+	// processes must pass the environment and working directory checks.
+	if os.Args[1] == "two words" {
+		self, err := os.Executable()
+		if err != nil {
+			os.Exit(17)
+		}
+		cmd := exec.Command(self, "--fixture-child", os.Args[2])
+		if err := cmd.Run(); err != nil {
+			if cmd.ProcessState != nil && cmd.ProcessState.ExitCode() == 7 {
+				os.Exit(7)
+			}
+			os.Exit(18)
+		}
+		return
+	}
 	p := os.Args[2]
 	data, err := os.ReadFile(p)
 	if os.IsNotExist(err) {
-		if os.WriteFile(p, []byte("failed"), 0600) != nil {
+		if os.WriteFile(p, []byte("child failed"), 0600) != nil {
 			os.Exit(5)
 		}
 		os.Exit(7)
 	}
-	if err != nil || string(data) != "failed" || os.WriteFile(p, []byte("passed"), 0600) != nil {
+	if err != nil || string(data) != "child failed" || os.WriteFile(p, []byte("child passed"), 0600) != nil {
 		os.Exit(6)
 	}
 }
