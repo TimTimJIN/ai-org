@@ -115,3 +115,83 @@ func TestUsage(t *testing.T) {
 		}
 	}
 }
+
+// Reopen the receipt directory to model a separate attempt during delivery
+// and after a failed review. No real transport or shared relay state is used.
+func TestPendingReviewReceipt(t *testing.T) {
+	for _, impl := range []string{"codex", "claude-code"} {
+		for _, mode := range []string{"stale", "cancel", "error", "trailing"} {
+			t.Run(impl+"/"+mode, func(t *testing.T) {
+				path := t.TempDir()
+				dir, err := os.OpenRoot(path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer dir.Close()
+				o := Options{Implementer: impl, MaxReviews: 2, MaxInputChars: 5000}
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				blocked := func() {
+					t.Helper()
+					other, err := os.OpenRoot(path)
+					if err != nil {
+						t.Fatal(err)
+					}
+					defer other.Close()
+					unexpected := func(context.Context, Target, string) (string, error) {
+						t.Fatal("sent despite pending receipt")
+						return "", ErrStopped
+					}
+					r, err := Run(t.Context(), other, o, "別の合成依頼", map[string]Send{"codex": unexpected, "claude-code": unexpected})
+					if err != ErrPending || r != (Result{}) {
+						t.Fatal("retry did not stop before delivery")
+					}
+				}
+				var first, receipt string
+				calls := 0
+				send := func(_ context.Context, target Target, prompt string) (string, error) {
+					calls++
+					id := strings.Fields(prompt)[3]
+					receipt = fmt.Sprintln(target.Step, target.Endpoint, id)
+					data, err := dir.ReadFile(pending)
+					if err != nil || string(data) != receipt {
+						t.Fatal("unexpected receipt before delivery")
+					}
+					blocked()
+					if calls == 1 && target == (Target{"implement", impl}) {
+						first = id
+						return "合成応答\nRELAY: READY_FOR_REVIEW " + id, nil
+					}
+					if calls != 2 || target.Step != "review" || target.Endpoint == impl || id == first {
+						t.Fatal("unexpected review routing")
+					}
+					reply := "合成確認\nRELAY: APPROVED " + id
+					switch mode {
+					case "stale":
+						return "合成確認\nRELAY: APPROVED " + first, nil
+					case "error":
+						return reply, errors.New("synthetic transport detail")
+					case "cancel":
+						cancel()
+					case "trailing":
+						reply += "\nextra"
+					}
+					return reply, nil
+				}
+				result, err := Run(ctx, dir, o, "合成依頼", map[string]Send{"codex": send, "claude-code": send})
+				if err == nil || result.Approved || calls != 2 || result.Sent != 2 || strings.Contains(err.Error(), "synthetic transport detail") {
+					t.Fatal("invalid review accepted, retried or disclosed")
+				}
+				if (mode == "cancel" && err != context.Canceled) ||
+					((mode == "trailing" || mode == "stale") && err != ErrStopped) {
+					t.Fatal("incorrect stop reason")
+				}
+				blocked()
+				data, err := dir.ReadFile(pending)
+				if err != nil || string(data) != receipt {
+					t.Fatal("review receipt changed")
+				}
+			})
+		}
+	}
+}

@@ -1,6 +1,8 @@
 package main
 
 import (
+	"ai-org/native/internal/casestore"
+	"ai-org/native/internal/editing"
 	"bytes"
 	"encoding/json"
 	"os"
@@ -16,7 +18,7 @@ func TestDevLifecycle(t *testing.T) {
 	if _, e := exec.LookPath("git"); e != nil {
 		t.Skip("Git required for project integration")
 	}
-	id, _ := setup(t)
+	id, other := setup(t)
 	dir := t.TempDir()
 	exe := filepath.Join(t.TempDir(), "ai-org.exe")
 	if b, e := exec.Command("go", "build", "-o", exe, ".").CombinedOutput(); e != nil {
@@ -48,7 +50,13 @@ func TestDevLifecycle(t *testing.T) {
 	git(true, "config", "--local", "core.hooksPath", hooks)
 	check(t, os.WriteFile("STATUS.md", []byte("更新: "+time.Now().Format("2006-01-02")), 0600))
 	git(true, "add", "STATUS.md")
+	// Run the real pre-push hook without configuring a remote or sending data.
+	prePush := func(want bool) {
+		t.Helper()
+		git(want, "hook", "run", "pre-push", "--", "fixture", "local")
+	}
 	git(false, "commit", "-m", "unregistered")
+	prePush(false)
 	dev := func(want bool, args ...string) {
 		t.Helper()
 		var b bytes.Buffer
@@ -67,7 +75,34 @@ func TestDevLifecycle(t *testing.T) {
 	git(true, "add", ".ai-org.json")
 	t.Setenv("AI_ORG_TOKEN_FILE", "")
 	git(false, "commit", "-m", "missing token")
+	prePush(false)
+	foreign := filepath.Join(t.TempDir(), "other.token")
+	command(t, "start", other, "--agent", "Codex", "--token-file", foreign)
+	t.Setenv("AI_ORG_TOKEN_FILE", foreign)
+	command(t, "guard", other)
+	git(false, "commit", "-m", "other case")
+	prePush(false)
+	command(t, "finish", other, "--status-unchanged")
 	t.Setenv("AI_ORG_TOKEN_FILE", token)
+	prePush(true)
+	store, err := casestore.Open(filepath.Join(os.Getenv("AI_ORG_DATA"), "cases"), id)
+	check(t, err)
+	defer store.Close()
+	m := editing.New(store)
+	_, err = m.RequestPause()
+	check(t, err)
+	git(false, "commit", "-m", "paused")
+	prePush(false)
+	command(t, "pause-ack", id)
+	prePush(false)
+	status, err := m.Status("")
+	check(t, err)
+	_, err = m.Resume(*status.RequestID, "再開")
+	check(t, err)
+	git(false, "commit", "-m", "confirmation pending")
+	prePush(false)
+	command(t, "start", id, "--agent", "Codex")
+	prePush(true)
 	git(true, "commit", "-m", "test")
 	dev(true, "git-guard", "push")
 	dev(false, "finish", "--case-status-unchanged")
@@ -79,6 +114,7 @@ func TestDevLifecycle(t *testing.T) {
 	dev(false, "finish")
 	dev(true, "finish", "--case-status-unchanged")
 	dev(false, "git-guard", "commit")
+	prePush(false)
 	if _, e := os.Stat(token); !os.IsNotExist(e) {
 		t.Fatal("missing cleanup")
 	}
