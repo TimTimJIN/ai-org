@@ -12,7 +12,7 @@ import (
 // Limit executable discovery for this test process and its children only.
 // This is not a sandbox against absolute paths or an inventory of installed software.
 func standalone() {
-	tools := []string{"go.exe", "git.exe", "java.exe", "z3.exe"}
+	tools := standaloneTools()
 	var dirs []string
 	for _, tool := range tools {
 		path, err := exec.LookPath(tool)

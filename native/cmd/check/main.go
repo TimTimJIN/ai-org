@@ -72,6 +72,9 @@ func model(jar, defect, msg string, code int) {
 	fmt.Println(defect, msg)
 }
 func main() {
+	if len(os.Args) == 2 && os.Args[1] == "-preflight" {
+		os.Exit(preflight(os.Stdout, exec.LookPath))
+	}
 	if runtime.GOOS == "windows" && len(os.Args) == 2 && os.Args[1] == "-routes" {
 		isolatedRoutes()
 		return
