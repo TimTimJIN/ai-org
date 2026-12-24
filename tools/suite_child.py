@@ -36,10 +36,62 @@ def join_job():
     # Only this process owns the non-inheritable handle. The OS closes it at exit.
 
 
+def run_dev_part(index):
+    """Discover in each isolated child. Split only independent Dev test methods."""
+    import json
+    import unittest
+
+    def methods(suite):
+        if type(suite) is not unittest.TestSuite:
+            raise SystemExit("custom Dev suites require serial verification")
+        for case in suite:
+            if isinstance(case, unittest.TestSuite):
+                yield from methods(case)
+            else:
+                yield case
+
+    tests = list(methods(unittest.defaultTestLoader.discover(".", pattern="test_*.py")))
+    names = [case.id() for case in tests]
+    if not names or len(set(names)) != len(names):
+        raise SystemExit("empty or duplicate Dev test inventory")
+    selected = []
+    position = 0
+    for case in tests:
+        part = 0
+        if case.id().startswith("test_dev.DevExtensionTests."):
+            part = position % 2
+            position += 1
+        if part == index:
+            selected.append(case)
+    ran, finished = [], []
+
+    class Record(unittest.TextTestResult):
+        def startTest(self, test):
+            ran.append(test.id())
+            super().startTest(test)
+
+        def stopTest(self, test):
+            super().stopTest(test)
+            finished.append(test.id())
+
+    expected = [test.id() for test in selected]
+    result = unittest.TextTestRunner(resultclass=Record).run(unittest.TestSuite(selected))
+    if ran != expected or finished != expected or result.testsRun != len(expected):
+        raise SystemExit("incomplete Dev test execution")
+    for case, _ in result.skipped:
+        print("Dev skipped", case.id())
+    if not result.wasSuccessful():
+        return 1
+    print("\nDEV-INVENTORY " + json.dumps([names, ran]), flush=True)
+    return 0
+
+
 if __name__ == "__main__":
     if os.name == "nt":
         join_job()
     sys.path[0] = str(Path.cwd())
+    if sys.argv[1:] in (["--dev-part", "0"], ["--dev-part", "1"]):
+        raise SystemExit(run_dev_part(int(sys.argv[2])))
     if sys.argv[1:3] == ["-m", "unittest"]:
         sys.argv = sys.argv[2:]
         runpy.run_module("unittest", run_name="__main__", alter_sys=True)

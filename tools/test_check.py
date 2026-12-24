@@ -30,7 +30,7 @@ class CheckTests(unittest.TestCase):
                 run.return_value.stdout = b"sample"
                 run.return_value.returncode = int(failure)
                 status = check.main()
-                self.assertEqual(run.call_count, len(check.SUITES) - 1)
+                self.assertEqual(run.call_count, len(check.SUITES) - 1 + int(jobs == 3))
             self.assertNotIn("すべて成功", output.getvalue())
             data = json.loads(report.read_text())
             self.assertEqual(data["jobs"], jobs)
@@ -53,6 +53,52 @@ class CheckTests(unittest.TestCase):
         status, missed = self.simulate(failure=True, jobs=3)
         self.assertEqual(status, 1)
         self.assertIn("hub", missed)
+
+    def test_dev_inventory(self):
+        def part(names, ran):
+            return "passed", 1, "\nDEV-INVENTORY " + json.dumps([names, ran])
+
+        names = ["a", "b", "c"]
+        first = part(names, ["a", "c"])
+        other = part(names, ["b"])
+        self.assertEqual(check.merge_dev([first, other])[0], "passed")
+        for bad in (part(names, []), part(names, ["b", "a"]), part(names, ["d"]),
+                    part(names[::-1], ["b"]), ("passed", 2, "no receipt"),
+                    ("failed", 1, other[2]), ("passed", 1, "\nDEV-INVENTORY [[],1]")):
+            self.assertEqual(check.merge_dev([first, bad])[0], "failed")
+        self.assertEqual(check.merge_dev([part([], []), part([], [])])[0], "failed")
+
+    def test_dev_parts_in_isolated_processes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            def run_parts():
+                parts = []
+                for i in range(2):
+                    child = check.run_suite([check.sys.executable, "--dev-part", str(i)], tmp)
+                    parts.append(("failed" if child.returncode else "passed", 1, child.stdout.decode()))
+                return check.merge_dev(parts)
+
+            fixture = Path(tmp) / "test_dev.py"
+            fixture.write_text("import unittest\nclass DevExtensionTests(unittest.TestCase):\n"
+                               "    def test_one(self): pass\n    def test_two(self): pass\n")
+            Path(tmp, "test_extra.py").write_text("import unittest\nclass Extra(unittest.TestCase):\n"
+                                                  "    def test_extra(self): pass\n")
+            state, _, log = run_parts()
+            self.assertEqual(state, "passed", log)
+            self.assertIn("Dev verified 3 tests", log)
+            with fixture.open("a") as f:
+                f.write("    def test_z(self): self.fail('fixture')\n")
+            self.assertEqual(run_parts()[0], "failed")
+            fixture.write_text("import unittest\nclass DevExtensionTests(unittest.TestCase):\n"
+                               "    def test_one(self): self.skipTest('fixture')\n")
+            state, _, log = run_parts()
+            self.assertEqual(state, "passed", log)
+            self.assertIn("Dev skipped test_dev.DevExtensionTests.test_one", log)
+            fixture.write_text("import unittest\nclass DevExtensionTests(unittest.TestCase):\n"
+                               "    def run(self, result): result.startTest(self)\n"
+                               "    def test_one(self): pass\n")
+            self.assertEqual(run_parts()[0], "failed")
+            fixture.write_text("invalid syntax !")
+            self.assertEqual(run_parts()[0], "failed")
 
     def test_report_collision_before_tests(self):
         with patch.object(check.sys, "argv", ["check", "--report", __file__]), \

@@ -87,7 +87,7 @@ def run_suite(cmd, cwd, timeout=480):
         return subprocess.CompletedProcess(cmd, code, output.read())
 
 
-def execute(folder, mcp):
+def execute(folder, mcp, part=None):
     log = ""
     start = time.monotonic()
     state = "failed"
@@ -98,6 +98,8 @@ def execute(folder, mcp):
         exe = mcp if folder == MCP and mcp else sys.executable
         try:
             cmd = [exe, "-m", "unittest", "discover", "-p", "test_*.py"]
+            if part is not None:
+                cmd = [exe, "--dev-part", str(part)]
             child = run_suite(cmd, ROOT / folder)
             log = child.stdout.decode("utf-8", errors="replace").replace("\r\n", "\n")
             if child.returncode == 0:
@@ -106,6 +108,34 @@ def execute(folder, mcp):
             log = f"{error}\n"
     seconds = round(time.monotonic() - start, 3)
     return state, seconds, log
+
+
+def merge_dev(parts):
+    # Both children must discover the same tests. Every ID must start exactly once.
+    seconds = max(duration for _, duration, _ in parts)
+    logs = "".join(log for _, _, log in parts)
+    if any(state != "passed" for state, _, _ in parts):
+        return "failed", seconds, logs
+    try:
+        receipts = []
+        clean = []
+        for _, _, log in parts:
+            text, marker, data = log.rpartition("\nDEV-INVENTORY ")
+            if not marker:
+                raise ValueError
+            inventory, ran = json.loads(data)
+            if not isinstance(inventory, list) or not isinstance(ran, list):
+                raise ValueError
+            if not all(isinstance(name, str) and name for name in inventory + ran):
+                raise ValueError
+            receipts.append((inventory, ran))
+            clean.append(text)
+        (names, first), (other, second) = receipts
+        if not names or names != other or len(set(names)) != len(names) or sorted(first + second) != sorted(names):
+            raise ValueError
+    except (ValueError, TypeError):
+        return "failed", seconds, logs + "\nDev test inventory mismatch\n"
+    return "passed", seconds, "".join(clean) + f"Dev verified {len(names)} tests\n"
 
 
 def main():
@@ -134,10 +164,16 @@ def run(args, out):
     results = []
     mcp = os.environ.get("AI_ORG_MCP_PYTHON")
     order = sorted(SUITES, key=lambda f: f not in ("extensions/dev", MCP, "hub")) if args.jobs > 1 else SUITES
+    split = args.jobs == 3
     with ThreadPoolExecutor(max_workers=args.jobs) as pool:
-        futures = {f: pool.submit(execute, f, mcp) for f in order}
+        if split:
+            dev = [pool.submit(execute, "extensions/dev", mcp, i) for i in range(2)]
+        futures = {f: pool.submit(execute, f, mcp) for f in order if not split or f != "extensions/dev"}
         for folder in SUITES:
-            state, seconds, log = futures[folder].result()
+            if split and folder == "extensions/dev":
+                state, seconds, log = merge_dev([job.result() for job in dev])
+            else:
+                state, seconds, log = futures[folder].result()
             print(f"=== {folder}", flush=True)
             if log:
                 print(log, end="")
