@@ -123,7 +123,9 @@ func (m *report) observe(first, at time.Time, gap time.Duration, healthy bool) t
 	return first
 }
 
-func measure(r io.Reader, now time.Time) (report, error) {
+// A live producer can append during the read. Validate against the clock
+// after receiving each row and assess freshness again at EOF.
+func measureStream(r io.Reader, clock func() time.Time) (report, error) {
 	var m report
 	var first, previous time.Time
 	var dialogPending bool
@@ -134,7 +136,7 @@ func measure(r io.Reader, now time.Time) (report, error) {
 			return report{}, fmt.Errorf("invalid observation %d", n)
 		}
 		at, e := time.Parse(time.RFC3339Nano, fields[0])
-		if e != nil || at.Before(previous) || at.After(now) {
+		if e != nil || at.Before(previous) || at.After(clock()) {
 			return report{}, fmt.Errorf("invalid clock at %d", n)
 		}
 		previous = at
@@ -186,6 +188,10 @@ func measure(r io.Reader, now time.Time) (report, error) {
 	if m.LastSeen.IsZero() {
 		return report{}, fmt.Errorf("no observations")
 	}
+	now := clock()
+	if previous.After(now) {
+		return report{}, fmt.Errorf("invalid clock at end of input")
+	}
 	m.Fresh = now.Sub(m.LastSeen) <= time.Minute
 	if !m.Fresh {
 		m.CurrentSeconds = 0
@@ -201,7 +207,7 @@ func measure(r io.Reader, now time.Time) (report, error) {
 	return m, nil
 }
 func main() {
-	m, e := measure(os.Stdin, time.Now())
+	m, e := measureStream(os.Stdin, time.Now)
 	if e == nil {
 		e = json.NewEncoder(os.Stdout).Encode(m)
 	}

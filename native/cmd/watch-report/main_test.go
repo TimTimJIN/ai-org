@@ -2,10 +2,39 @@ package main
 
 import (
 	"fmt"
+	"io"
 	"strings"
 	"testing"
 	"time"
 )
+
+func measure(r io.Reader, now time.Time) (report, error) {
+	return measureStream(r, func() time.Time { return now })
+}
+
+func TestLiveClock(t *testing.T) {
+	const raw = "2026-01-01T00:00:00Z healthy\n2026-01-01T00:00:30Z healthy\n"
+	start := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	for _, tc := range []struct {
+		times     []int
+		ok, fresh bool
+	}{
+		{[]int{0, 30, 30}, true, true},
+		{[]int{0, 30, 91}, true, false},
+		{[]int{0, 29, 31}, false, false},
+		{[]int{0, 30, 29}, false, false},
+	} {
+		i := 0
+		r, err := measureStream(strings.NewReader(raw), func() time.Time {
+			v := start.Add(time.Duration(tc.times[i]) * time.Second)
+			i++
+			return v
+		})
+		if (err == nil) != tc.ok || r.Fresh != tc.fresh || tc.ok && r.LongestSeconds != 30 {
+			t.Fatal(tc, r, err)
+		}
+	}
+}
 
 func TestIncident(t *testing.T) {
 	start := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
