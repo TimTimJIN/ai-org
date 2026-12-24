@@ -42,7 +42,34 @@ func TestWatch(t *testing.T) {
 	if m.run("pulse") == nil {
 		t.Fatal("missing watch")
 	}
-	if e := m.tick(); e != nil {
+	if exists(m.state + ".pulse") {
+		t.Fatal("rejected pulse created a heartbeat")
+	}
+	put(m.state+".pulse", "prior")
+	put(m.state+".watch", "healthy")
+	now := time.Now()
+	for _, tc := range []struct{ watch, worker time.Time }{
+		{now.Add(-3 * time.Minute), now},
+		{now.Add(time.Minute), now},
+		{now, now.Add(time.Minute)},
+	} {
+		if err := os.Chtimes(m.state+".watch", tc.watch, tc.watch); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chtimes(m.state+".pulse", tc.worker, tc.worker); err != nil {
+			t.Fatal(err)
+		}
+		before := stamp(m.state + ".pulse")
+		if m.run("pulse") == nil {
+			t.Fatal("invalid clock accepted")
+		}
+		data, err := os.ReadFile(m.state + ".pulse")
+		if err != nil || string(data) != "prior" || !stamp(m.state+".pulse").Equal(before) {
+			t.Fatal("prior pulse overwritten")
+		}
+	}
+	put(m.state+".pulse", "valid")
+	if e := m.tickWith(func(s string) error { return errors.New(s) }); e != nil {
 		t.Fatal(e)
 	}
 	if e := m.run("pulse"); e != nil {

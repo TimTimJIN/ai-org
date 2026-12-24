@@ -176,14 +176,13 @@ func (m monitor) run(mode string) error {
 		if s := m.gate(); s != "" {
 			return fmt.Errorf("blocked: %s", s)
 		}
-		if e := os.WriteFile(m.state+".pulse", []byte(time.Now().UTC().Format(time.RFC3339Nano)), 0600); e != nil {
-			return e
-		}
 		last := stamp(m.state + ".watch")
-		if last.IsZero() || time.Since(last) > 3*time.Minute || time.Since(last) < 0 {
-			return fmt.Errorf("watch stale or missing")
+		worker := stamp(m.state + ".pulse")
+		now := time.Now()
+		if last.IsZero() || last.After(now) || now.Sub(last) >= 3*time.Minute || worker.After(now) {
+			return fmt.Errorf("watch stale or missing, or clock invalid")
 		}
-		return nil
+		return os.WriteFile(m.state+".pulse", []byte(now.UTC().Format(time.RFC3339Nano)), 0600)
 	case "watch":
 		runtime.LockOSThread()
 		defer runtime.UnlockOSThread()
