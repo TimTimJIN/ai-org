@@ -78,6 +78,36 @@ func TestWatch(t *testing.T) {
 	if m.sample(time.Now(), stamp(m.state+".watch")) != "healthy" {
 		t.Fatal("pulse")
 	}
+	// An earlier healthy observation does not authorize a later pulse.
+	for _, tc := range []struct{ name, marker, reason string }{
+		{"stop", "autopilot/STOP", "stopped"},
+		{"relay", "cases/case-test/relay/STOP", "stopped"},
+		{"hold", "autopilot/holds/case-test.json", "held"},
+	} {
+
+		root := t.TempDir()
+		x := monitor{root, filepath.Join(root, "test"), m.config, m.id, m.thread}
+		if err := os.CopyFS(filepath.Join(root, "cases"), os.DirFS(filepath.Join(d, "cases"))); err != nil {
+			t.Fatal(tc.name, err)
+		}
+		put(x.state+".watch", "healthy")
+		put(x.state+".pulse", "before")
+		before := stamp(x.state + ".pulse")
+		if x.sample(time.Now(), stamp(x.state+".watch")) != "healthy" {
+			t.Fatal(tc.name, "expected healthy observation")
+		}
+		marker := filepath.Join(root, tc.marker)
+		put(marker, "stop")
+		for i := 0; i < 2; i++ {
+			if err := x.run("pulse"); err == nil || err.Error() != "blocked: "+tc.reason {
+				t.Fatal(tc.name, "pulse after state change", err)
+			}
+			raw, err := os.ReadFile(x.state + ".pulse")
+			if err != nil || string(raw) != "before" || !stamp(x.state+".pulse").Equal(before) || !exists(marker) {
+				t.Fatal(tc.name, "prior pulse or stop changed")
+			}
+		}
+	}
 	old := time.Now().Add(-10 * time.Minute)
 	if m.sample(time.Now(), old) != "watch_notify" {
 		t.Fatal("resume")

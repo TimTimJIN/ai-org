@@ -114,6 +114,7 @@ func isolatedRoutes() {
 	}
 	watch("pulse", "")
 	watch("check", "healthy")
+	calls += checkWatchRoutes(dir, bin("codex-watch"), id, thread, put, invoke)
 	put("autopilot/STOP", "")
 	watch("check", "stopped")
 	call("ai-org", "", `"stopped":true`, "autopilot", "status", id)
