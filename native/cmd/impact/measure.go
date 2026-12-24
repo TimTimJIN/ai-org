@@ -138,7 +138,7 @@ func timeTests(targets []string, allowCache bool) sample {
 		args = append(args, "-count=1")
 	}
 	start := time.Now()
-	raw, err := exec.Command("go", append(args, targets...)...).Output()
+	raw, err := testCommand(append(args, targets...)).Output()
 	elapsed := time.Since(start).Milliseconds()
 	r := parseResults(raw, err == nil)
 	r.Milliseconds = elapsed

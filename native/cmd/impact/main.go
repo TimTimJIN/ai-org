@@ -139,7 +139,7 @@ func main() {
 	}
 	fmt.Println("packages", strings.Join(targets, " "))
 	if !exercise(targets, mode.iterate, os.Getenv("AI_ORG_LAST_FAILURE"), func(args []string) bool {
-		cmd := exec.Command("go", args...)
+		cmd := testCommand(args)
 		cmd.Stdout = os.Stdout
 		cmd.Stderr = os.Stderr
 		return cmd.Run() == nil
@@ -159,7 +159,11 @@ func exercise(targets []string, iterate bool, last string, run func([]string) bo
 	if last != "" && slices.Contains(targets, last) {
 		ok = run(append(fresh, last))
 	}
-	if !run(append([]string{"test", "-timeout=5m"}, targets...)) {
+	required, optional := partitions(targets)
+	if len(required) > 0 && !run(append(fresh, required...)) {
+		ok = false
+	}
+	if len(optional) > 0 && !run(append([]string{"test", "-timeout=5m"}, optional...)) {
 		ok = false
 	}
 	if !ok && run(append(fresh, targets...)) {

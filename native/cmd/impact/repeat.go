@@ -55,6 +55,6 @@ func printRepeat(targets []string, pkgs []pkg, reuse bool) bool {
 	for _, p := range pkgs {
 		all = append(all, p.ImportPath)
 	}
-	r := repeatPair(targets, all, reuse, timeTests)
+	r := repeatPair(targets, all, reuse && slices.Contains(targets, reusable), timedReuse)
 	return json.NewEncoder(os.Stdout).Encode(r) == nil && r.passed()
 }
