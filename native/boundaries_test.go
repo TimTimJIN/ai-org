@@ -13,38 +13,50 @@ import (
 	"testing"
 )
 
-func allowed(layer, dep string) bool {
-	if layer == "knowledge" {
-		// Keep filesystem operations behind casestore.
-		switch dep {
-		case "ai-org/native/internal/casestore", "time", "ai-org/native/internal/catalog", "bytes", "crypto/sha256", "encoding/json", "errors", "fmt", "regexp", "slices", "strings", "unicode", "unicode/utf8":
-			return true
-		}
-		return false
-	}
-	if layer == "policy" {
-		switch dep {
-		case "strings", "time", "unicode", "math", "errors", "fmt", "bytes":
-			return true
-		}
-		return false
-	}
-	if layer == "casestore" {
-		return !strings.HasPrefix(dep, "ai-org/")
-	}
-	if layer == "catalog" {
-		return dep == "ai-org/native/internal/casestore" || dep == "ai-org/native/internal/editing" || (!strings.HasPrefix(dep, "ai-org/") && dep != "syscall" && dep != "unsafe" && dep != "os/exec")
-	}
-	if layer == "editing" {
-		switch dep {
-		case "ai-org/native/internal/policy", "ai-org/native/internal/casestore":
-			return true
-		case "os", "unsafe", "syscall", "path/filepath":
+// Resolve a layer before reading imports so a file without imports still
+// requires an explicit dependency policy.
+type importRule func(string) bool
+type layerPolicy func(string) importRule
+
+func internalPolicy(layer string) importRule {
+	switch layer {
+	case "knowledge":
+		return func(dep string) bool {
+			// Keep filesystem operations behind casestore.
+			switch dep {
+			case "ai-org/native/internal/casestore", "time", "ai-org/native/internal/catalog", "bytes", "crypto/sha256", "encoding/json", "errors", "fmt", "regexp", "slices", "strings", "unicode", "unicode/utf8":
+				return true
+			}
 			return false
 		}
-		return !strings.HasPrefix(dep, "ai-org/") && !strings.HasPrefix(dep, "os/") && !strings.HasPrefix(dep, "net")
+	case "policy":
+		return func(dep string) bool {
+			switch dep {
+			case "strings", "time", "unicode", "math", "errors", "fmt", "bytes":
+				return true
+			}
+			return false
+		}
+	case "casestore":
+		return func(dep string) bool {
+			return !strings.HasPrefix(dep, "ai-org/")
+		}
+	case "catalog":
+		return func(dep string) bool {
+			return dep == "ai-org/native/internal/casestore" || dep == "ai-org/native/internal/editing" || (!strings.HasPrefix(dep, "ai-org/") && dep != "syscall" && dep != "unsafe" && dep != "os/exec")
+		}
+	case "editing":
+		return func(dep string) bool {
+			switch dep {
+			case "ai-org/native/internal/policy", "ai-org/native/internal/casestore":
+				return true
+			case "os", "unsafe", "syscall", "path/filepath":
+				return false
+			}
+			return !strings.HasPrefix(dep, "ai-org/") && !strings.HasPrefix(dep, "os/") && !strings.HasPrefix(dep, "net")
+		}
 	}
-	return false
+	return nil
 }
 
 // The CLI composes extensions. Only the queue host uses development
@@ -57,19 +69,21 @@ var extensionImports = map[string][]string{
 	"relay":     {"internal/casestore", "internal/editing"},
 }
 
-func extensionAllowed(layer, dep string) bool {
+func extensionPolicy(layer string) importRule {
 	imports, ok := extensionImports[layer]
 	if !ok {
-		return false
+		return nil
 	}
-	if !strings.HasPrefix(dep, "ai-org/") {
-		return true
+	return func(dep string) bool {
+		if !strings.HasPrefix(dep, "ai-org/") {
+			return true
+		}
+		path, ok := strings.CutPrefix(dep, "ai-org/native/")
+		return ok && slices.Contains(imports, path)
 	}
-	path, ok := strings.CutPrefix(dep, "ai-org/native/")
-	return ok && slices.Contains(imports, path)
 }
 
-func inspectLayers(dir string, allow func(string, string) bool) error {
+func inspectLayers(dir string, policy layerPolicy) error {
 	return filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
@@ -82,10 +96,9 @@ func inspectLayers(dir string, allow func(string, string) bool) error {
 			return e
 		}
 		layer := strings.Split(filepath.ToSlash(rel), "/")[0]
-		if filepath.Base(dir) == "extensions" {
-			if _, ok := extensionImports[layer]; !ok {
-				return fmt.Errorf("unclassified extension %s", layer)
-			}
+		allow := policy(layer)
+		if allow == nil {
+			return fmt.Errorf("unclassified layer in %s", path)
 		}
 		f, err := parser.ParseFile(token.NewFileSet(), path, nil, parser.ImportsOnly)
 		if err != nil {
@@ -96,7 +109,7 @@ func inspectLayers(dir string, allow func(string, string) bool) error {
 			if err != nil {
 				return err
 			}
-			if !allow(layer, dep) {
+			if !allow(dep) {
 				return fmt.Errorf("%s imports %s", path, dep)
 			}
 		}
@@ -105,41 +118,63 @@ func inspectLayers(dir string, allow func(string, string) bool) error {
 }
 
 func TestBoundaries(t *testing.T) {
-	if err := inspectLayers("internal", allowed); err != nil {
+	if err := inspectLayers("internal", internalPolicy); err != nil {
 		t.Fatal(err)
 	}
-	if err := inspectLayers("extensions", extensionAllowed); err != nil {
+	if err := inspectLayers("extensions", extensionPolicy); err != nil {
 		t.Fatal(err)
 	}
 	for _, m := range [][2]string{{"dev", "extensions/autopilot"}, {"relay", "extensions/dev"}, {"desktop", "extensions/mcp"}, {"mcp", "extensions/relay"}, {"autopilot", "internal/editing"}, {"dev", "cmd/ai-org"}, {"unknown", "internal/casestore"}} {
-		if extensionAllowed(m[0], "ai-org/native/"+m[1]) {
+		if allow := extensionPolicy(m[0]); allow != nil && allow("ai-org/native/"+m[1]) {
 			t.Fatal("forbidden extension dependency", m)
 		}
 	}
-	if !extensionAllowed("autopilot", "ai-org/native/extensions/dev") {
+	if !extensionPolicy("autopilot")("ai-org/native/extensions/dev") {
 		t.Fatal("preflight missing")
 	}
 	for _, m := range [][2]string{{"knowledge", "os"}, {"knowledge", "net/http"}, {"knowledge", "ai-org/native/extensions/dev"}, {"policy", "os"}, {"policy", "ai-org/native/internal/editing"}, {"casestore", "ai-org/native/internal/editing"}, {"editing", "ai-org/native/extensions/dev"}, {"editing", "syscall"}} {
-		if allowed(m[0], m[1]) {
+		if allow := internalPolicy(m[0]); allow != nil && allow(m[1]) {
 			t.Fatal("reverse dependency accepted", m)
 		}
 	}
 }
 
+func TestInternalFiles(t *testing.T) {
+	checkLayerFiles(t, "internal", internalPolicy, []layerFixture{
+		{"policy/empty.go", "", true},
+		{"catalog/ok.go", `import "ai-org/native/internal/editing"`, true},
+		{"unknown/empty.go", "", false},
+		{"unknown/nested/empty_linux.go", "", false},
+		{"root.go", "", false},
+		{"unknown/fixture_test.go", "", true},
+		{"editing/nested/bad_linux.go", `import x "ai-org/native/extensions/dev"`, false},
+		{"casestore/bad.go", `import _ "ai-org/native/internal/editing"`, false},
+		{"knowledge/bad.go", `import . "os"`, false},
+		{"policy/bad.go", `import "net/http"`, false},
+		{"catalog/bad.go", `import "os/exec"`, false},
+	})
+}
+
+type layerFixture struct {
+	file, src string
+	allowed   bool
+}
+
 func TestExtensionFiles(t *testing.T) {
-	for _, tc := range []struct {
-		file, src string
-		allowed   bool
-	}{
+	checkLayerFiles(t, "extensions", extensionPolicy, []layerFixture{
 		{"dev/ok.go", "import \"ai-org/native/internal/editing\"", true},
 		{"dev/child/bad_linux.go", "import alias \"ai-org/native/extensions/autopilot\"", false},
 		{"desktop/bad.go", "import _ \"ai-org/native/extensions/mcp\"", false},
 		{"relay/bad.go", "import . \"ai-org/native/cmd/ai-org\"", false},
 		{"unknown/empty.go", "", false},
 		{"dev/fixture_test.go", "import \"ai-org/native/extensions/autopilot\"", true},
-	} {
+	})
+}
+func checkLayerFiles(t *testing.T, base string, rule layerPolicy, fixtures []layerFixture) {
+	t.Helper()
+	for _, tc := range fixtures {
 		t.Run(tc.file, func(t *testing.T) {
-			dir := filepath.Join(t.TempDir(), "extensions")
+			dir := filepath.Join(t.TempDir(), base)
 			file := filepath.Join(dir, tc.file)
 			if err := os.MkdirAll(filepath.Dir(file), 0700); err != nil {
 				t.Fatal(err)
@@ -147,7 +182,7 @@ func TestExtensionFiles(t *testing.T) {
 			if err := os.WriteFile(file, []byte("package sample\n"+tc.src+"\n"), 0600); err != nil {
 				t.Fatal(err)
 			}
-			if err := inspectLayers(dir, extensionAllowed); (err == nil) != tc.allowed {
+			if err := inspectLayers(dir, rule); (err == nil) != tc.allowed {
 				t.Fatal(tc, err)
 			}
 		})
