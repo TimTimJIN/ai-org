@@ -133,3 +133,44 @@ func TestFailureInterruptsHealthy(t *testing.T) {
 		t.Fatal(m, e)
 	}
 }
+
+func TestAlertTrace(t *testing.T) {
+	now := time.Date(2026, 1, 1, 0, 1, 0, 0, time.UTC)
+	const alert = "2026-01-01T00:00:00Z watch_notify\n"
+	const ok = "2026-01-01T00:00:04.25Z dialog_ok\n"
+	const next = "2026-01-01T00:00:20Z worker_notify\n"
+	const healthy = "2026-01-01T00:00:30Z healthy\n"
+	for _, tc := range []struct {
+		raw, status, outcome string
+		missing              int
+		delay                float64
+	}{
+		{alert, "watch_notify", "no_dialog_record", 1, 0},
+		{alert + "2026-01-01T00:01:00Z dialog_ok\n", "watch_notify", "dialog_ok", 0, 60},
+		{alert + healthy + "2026-01-01T00:00:31Z delivery_failed\n", "watch_notify", "no_dialog_record", 1, 0},
+		{alert + ok + "2026-01-01T00:00:05Z delivery_failed\n", "watch_notify", "dialog_ok", 0, 4.25},
+		{alert + ok + healthy, "watch_notify", "dialog_ok", 0, 4.25},
+		{alert + ok + next + healthy, "worker_notify", "no_dialog_record", 1, 0},
+		{alert + next + "2026-01-01T00:00:20Z dialog_unconfirmed\n", "worker_notify", "dialog_unconfirmed", 1, 0},
+		{alert + next + "2026-01-01T00:00:21Z delivery_failed\n", "worker_notify", "delivery_failed", 2, 0},
+	} {
+		m, e := measure(strings.NewReader(tc.raw), now)
+		a := m.LastAlert
+		if e != nil || a == nil || a.Status != tc.status || a.Outcome != tc.outcome || m.AlertsWithoutDialog != tc.missing {
+			t.Fatal(tc, m, e)
+		}
+		if (a.DeliveryFailedAt != nil) != (tc.outcome == "delivery_failed") {
+			t.Fatal(a)
+		}
+		if tc.outcome == "no_dialog_record" || tc.outcome == "delivery_failed" {
+			if a.ResultAt != nil || a.ResultSeconds != nil {
+				t.Fatal(a)
+			}
+		} else if a.ResultAt == nil || a.ResultSeconds == nil || *a.ResultSeconds != tc.delay || a.ResultAt.Sub(a.At).Seconds() != tc.delay {
+			t.Fatal(a)
+		}
+	}
+	if m, e := measure(strings.NewReader(healthy), now); e != nil || m.LastAlert != nil || m.AlertsWithoutDialog != 0 {
+		t.Fatal(m, e)
+	}
+}

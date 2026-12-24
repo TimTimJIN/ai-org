@@ -19,7 +19,34 @@ type milestone struct {
 	MaxGapSeconds float64
 }
 
+// An alert can be rate-limited. An absent outcome is not a delivery failure.
+// Duration measures the time between recorded events, not time to visibility.
+// Only the next log row can supply a result. Adjacency implies no time limit.
+type alertTrace struct {
+	DeliveryFailedAt *time.Time
+	Status           string
+	At               time.Time
+	Outcome          string
+	ResultAt         *time.Time
+	ResultSeconds    *float64
+}
+
+func (m *report) recordDialog(at time.Time, result string) {
+	seconds := at.Sub(m.LastAlert.At).Seconds()
+	m.LastAlert.Outcome = result
+	m.LastAlert.ResultAt = &at
+	m.LastAlert.ResultSeconds = &seconds
+	m.AlertsWithoutDialog--
+	if result == "dialog_ok" {
+		m.DialogOK++
+	} else {
+		m.DialogUnconfirmed++
+	}
+}
+
 type report struct {
+	LastAlert                     *alertTrace
+	AlertsWithoutDialog           int
 	First12h, First24h            *milestone
 	DialogOK, DialogUnconfirmed   int
 	SuspectSamples, ReviewSamples int
@@ -70,6 +97,8 @@ func (m *report) recordStatus(status string, at time.Time, n int) (bool, error) 
 		}
 	case "watch_notify", "worker_notify", "invalid_clock_or_missing", "no_heartbeat", "missing_automation", "wrong_thread", "missing_case":
 		dialogPending = true
+		m.LastAlert = &alertTrace{Status: status, At: at, Outcome: "no_dialog_record"}
+		m.AlertsWithoutDialog++
 		m.incident(at)
 		switch status {
 		case "watch_notify":
@@ -146,17 +175,17 @@ func measureStream(r io.Reader, clock func() time.Time) (report, error) {
 			if !dialogPending {
 				return report{}, fmt.Errorf("orphan dialog at %d", n)
 			}
-			if fields[1] == "dialog_ok" {
-				m.DialogOK++
-			} else {
-				m.DialogUnconfirmed++
-			}
+			m.recordDialog(at, fields[1])
 			dialogPending = false
 			continue
 		}
 		if fields[1] == "delivery_failed" {
 			if m.LastSeen.IsZero() {
 				return report{}, fmt.Errorf("orphan failure at %d", n)
+			}
+			if dialogPending {
+				m.LastAlert.DeliveryFailedAt = &at
+				m.LastAlert.Outcome = "delivery_failed"
 			}
 			m.DeliveryFailures++
 			m.incident(at)
