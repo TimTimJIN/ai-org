@@ -192,7 +192,12 @@ func sessionCommand(args []string, out io.Writer) error {
 		if s.State == "paused" && s.RequestID != nil {
 			fmt.Fprintln(out, "停止要求ID："+*s.RequestID)
 		}
-		fmt.Fprintf(out, "方針（direction）：%s\n方針確認が必要：%t\n編集権の保持者：%s\nこの会話のトークン：%s\n", s.Direction, s.Needs, owner, valid)
+		// Match the Python CLI's text spelling without changing the JSON boolean.
+		needs := "False"
+		if s.Needs {
+			needs = "True"
+		}
+		fmt.Fprintf(out, "方針（direction）：%s\n方針確認が必要：%s\n編集権の保持者：%s\nこの会話のトークン：%s\n", s.Direction, needs, owner, valid)
 		return nil
 	case "start":
 		if s.State != "active" {

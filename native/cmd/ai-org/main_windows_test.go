@@ -106,6 +106,24 @@ func TestConcurrentPaths(t *testing.T) {
 		t.Fatal("owner count", count)
 	}
 }
+func checkDirectionStatus(t *testing.T, id string, need bool) {
+	t.Helper()
+	want := "False"
+	if need {
+		want = "True"
+	}
+	if !strings.Contains(command(t, "status", id), "\n方針確認が必要："+want+"\n") {
+		t.Fatal("unexpected direction confirmation text")
+	}
+	var status struct {
+		Need *bool `json:"needs_direction_confirmation"`
+	}
+	check(t, json.Unmarshal([]byte(command(t, "status", id, "--json")), &status))
+	if status.Need == nil || *status.Need != need {
+		t.Fatal("unexpected direction confirmation JSON")
+	}
+}
+
 func TestPause(t *testing.T) {
 	id, _ := setup(t)
 	p := filepath.Join(t.TempDir(), "a.token")
@@ -123,14 +141,17 @@ func TestPause(t *testing.T) {
 	command(t, "pause-ack", id)
 	s, e := m.Status("")
 	check(t, e)
+	checkDirectionStatus(t, id, false)
 	_, e = m.Resume(*s.RequestID, "再開")
 	check(t, e)
 	if run([]string{"guard", "--case", id}, new(bytes.Buffer)) == nil {
 		t.Fatal("unconfirmed write")
 	}
+	checkDirectionStatus(t, id, true)
 	if !strings.Contains(command(t, "start", id, "--agent", "Codex"), "再開") {
 		t.Fatal("direction")
 	}
+	checkDirectionStatus(t, id, false)
 	command(t, "guard", id)
 	command(t, "finish", id, "--status-unchanged")
 }
