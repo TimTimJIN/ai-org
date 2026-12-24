@@ -37,6 +37,9 @@ func isolatedRoutes() {
 	put("cases/"+id+"/TASK.json", `{"id":"`+id+`","title":"sample","created_at":"t","objective":"o","acceptance":"a","schema_version":1}`)
 	put("autopilot/schedule.json", `{"entries":[]}`)
 	tools := offlineRoutes(dir)
+	if !cleanRouteDir(tools) {
+		panic("invalid isolated tools path")
+	}
 	bin := func(name string) string { return filepath.Join(tools, name+".exe") }
 	calls := 0
 	invoke := func(program, input string, args ...string) ([]byte, error) {

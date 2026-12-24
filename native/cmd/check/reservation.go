@@ -21,10 +21,8 @@ func reserveQueue(dir, tools, id string, put func(string, string)) (string, stri
 		panic("Git required for queue reservation")
 	}
 	gitDir := filepath.Dir(git)
-	for _, name := range []string{"python.exe", "python3.exe", "py.exe", "pythonw.exe"} {
-		if _, e := os.Lstat(filepath.Join(gitDir, name)); !os.IsNotExist(e) {
-			panic("Git path contains Python or cannot be checked")
-		}
+	if !cleanRouteDir(gitDir) {
+		panic("Git path contains Python or cannot be checked")
 	}
 	project := filepath.Join(dir, "sample project")
 	put("sample project/.ai-org.json", `{"case":"`+id+`"}`)

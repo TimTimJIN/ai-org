@@ -54,3 +54,44 @@ func TestInventory(t *testing.T) {
 	}
 	check(1, []string{"go.exe", "git.exe", "java.exe", "TLA_JAR", "CORPUS/files.json"})
 }
+
+// Exercise every nonempty combination, independent of the production list.
+func TestRouteDirectory(t *testing.T) {
+	root := t.TempDir()
+	for _, dir := range []string{"", ".", filepath.Join(root, "missing"), filepath.Join(root, "left;right")} {
+		if dir == filepath.Join(root, "left;right") {
+			if e := os.Mkdir(dir, 0700); e != nil {
+				t.Fatal(e)
+			}
+		}
+		if cleanRouteDir(dir) {
+			t.Fatal("ambiguous or missing path", dir)
+		}
+	}
+	names := []string{"python.exe", "python3.exe", "pythonw.exe", "py.exe", "pyw.exe", "pypy.exe", "pypy3.exe"}
+	if !cleanRouteDir(root) {
+		t.Fatal("clean fixture rejected")
+	}
+	for mask := 1; mask < 1<<len(names); mask++ {
+		for i, name := range names {
+			if mask&(1<<i) != 0 {
+				if e := os.WriteFile(filepath.Join(root, name), nil, 0600); e != nil {
+					t.Fatal(e)
+				}
+			}
+		}
+		if cleanRouteDir(root) {
+			t.Fatal("launcher combination accepted", mask)
+		}
+		for i, name := range names {
+			if mask&(1<<i) != 0 {
+				if e := os.Remove(filepath.Join(root, name)); e != nil {
+					t.Fatal(e)
+				}
+			}
+		}
+	}
+	if !cleanRouteDir(root) {
+		t.Fatal("clean fixture rejected after removal")
+	}
+}

@@ -9,6 +9,28 @@ import (
 	"strings"
 )
 
+func pythonLaunchers() []string {
+	return []string{"python", "python3", "pythonw", "py", "pyw", "pypy", "pypy3"}
+}
+
+// Route children receive PATHEXT=.EXE. Reject ambiguous PATH entries
+// and check every exposed directory before starting a fixture.
+func cleanRouteDir(dir string) bool {
+	if !filepath.IsAbs(dir) || strings.ContainsAny(dir, ";\"") {
+		return false
+	}
+	info, err := os.Stat(dir)
+	if err != nil || !info.IsDir() {
+		return false
+	}
+	for _, name := range pythonLaunchers() {
+		if _, e := os.Lstat(filepath.Join(dir, name+".exe")); !os.IsNotExist(e) {
+			return false
+		}
+	}
+	return true
+}
+
 // Limit executable discovery for this test process and its children only.
 // This is not a sandbox against absolute paths or an inventory of installed software.
 func standalone() {
@@ -39,7 +61,7 @@ func standalone() {
 			panic(err)
 		}
 	}
-	for _, name := range []string{"python", "python3", "pythonw", "py", "pyw", "pypy", "pypy3"} {
+	for _, name := range pythonLaunchers() {
 		if _, err := exec.LookPath(name); !errors.Is(err, exec.ErrNotFound) {
 			panic("unexpected Python launcher: " + name)
 		}
