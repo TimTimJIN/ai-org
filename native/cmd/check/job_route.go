@@ -83,6 +83,8 @@ func checkReadRoutes(dir, ai string, put func(string, string), invoke func(strin
 		{"claude.exe", false, true},
 		{"codex.exe", true, false},
 		{"both", false, false},
+		{"exit-claude.exe", false, true},
+		{"exit-codex.exe", true, false},
 		{"exit", false, false},
 	} {
 		mode := tc.mode
@@ -102,5 +104,5 @@ func checkReadRoutes(dir, ai string, put func(string, string), invoke func(strin
 			panic("probe cleanup")
 		}
 	}
-	fmt.Println("Isolated CLI read diagnostics passed: 5 scenarios, 10 fixture receipts")
+	fmt.Println("Isolated CLI read diagnostics passed: 7 scenarios, 14 fixture receipts")
 }

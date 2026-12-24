@@ -68,7 +68,7 @@ func reply(name string) {
 	flags := args[:len(args)-1]
 	root := os.Getenv("LOCALAPPDATA")
 	mode, err := os.ReadFile(filepath.Join(root, "reply-mode"))
-	if err != nil || !slices.Contains([]string{"none", "claude.exe", "codex.exe", "both", "exit"}, string(mode)) {
+	if err != nil || !slices.Contains([]string{"none", "claude.exe", "codex.exe", "both", "exit-claude.exe", "exit-codex.exe", "exit"}, string(mode)) {
 		os.Exit(11)
 	}
 	faulty := string(mode) == name || string(mode) == "both"
@@ -98,7 +98,7 @@ func reply(name string) {
 		os.Exit(15)
 	}
 	// Valid-looking output must not override an unsuccessful process exit.
-	if string(mode) == "exit" {
+	if string(mode) == "exit" || string(mode) == "exit-"+name {
 		os.Exit(16)
 	}
 }
