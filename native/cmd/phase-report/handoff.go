@@ -70,6 +70,16 @@ func split(w autopilot.Work, a audit) []string {
 		return []string{"verify_commit"}
 	}
 	var result []string
+	if a.Development != nil {
+		for _, kind := range a.Development.MajorOpen {
+			result = append(result, "resolve_major_"+kind)
+		}
+	}
+	// Corrections may invalidate other results. Re-audit before planning
+	// further actions instead of carrying stale checks across revisions.
+	if len(result) > 0 {
+		return append(result, "reaudit")
+	}
 	if w.Commit == "" {
 		result = append(result, "implement")
 	}

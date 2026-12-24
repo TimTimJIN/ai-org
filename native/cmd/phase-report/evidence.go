@@ -16,6 +16,7 @@ import (
 // Records are local attestations. Checking the scope and immutable git
 // revision does not authenticate their author or enact a release.
 type evidence struct {
+	NextCandidates                      *int `json:",omitempty"`
 	MajorAt, CorrectedAt, RecheckedAt   *time.Time
 	Item, Commit, Kind, Result, Summary string
 	Recorded                            time.Time
@@ -33,6 +34,8 @@ func (r evidence) resolved() bool {
 // Development evidence is keyed to the audited commit, even for deferred
 // work. The lists do not authorize execution, publication or acceptance.
 type developmentChecks struct {
+	MajorOpen             []string       `json:",omitempty"`
+	NextCandidates        map[string]int `json:",omitempty"`
 	Commit                string
 	Verified, Outstanding []string
 }
@@ -89,7 +92,18 @@ func validateRecord(root *os.Root, item, commit, kind string, at time.Time, late
 	}
 	d := json.NewDecoder(bytes.NewReader(raw))
 	d.DisallowUnknownFields()
-	if d.Decode(&r) != nil || d.Decode(new(any)) != io.EOF || r.Item != item || r.Commit != commit || r.Kind != kind || r.Result != "pass" || r.Recorded.IsZero() || r.Recorded.After(at) || strings.TrimSpace(r.Summary) == "" || !r.resolved() {
+	if d.Decode(&r) != nil || d.Decode(new(any)) != io.EOF || r.Item != item || r.Commit != commit || r.Kind != kind || r.Recorded.IsZero() || r.Recorded.After(at) || strings.TrimSpace(r.Summary) == "" {
+		return evidence{}, false
+	}
+	review := kind == "claude" || kind == "gemini"
+	if review && (r.Result == "major" || r.MajorAt != nil && (r.Result != "pass" || !r.resolved())) {
+		// Keep the unresolved observation in the end-of-report drift check.
+		return r, false
+	}
+	if r.NextCandidates != nil && (!review || *r.NextCandidates < 0) {
+		return evidence{}, false
+	}
+	if r.Result != "pass" || !r.resolved() {
 		return evidence{}, false
 	}
 	if (kind == "release" || kind == "acceptance") && r.Recorded.Before(*latest) {
@@ -139,10 +153,19 @@ func readEvidence(root *os.Root, w autopilot.Work, commit string, at time.Time) 
 		{"criteria", &w.Criteria}, {"tests", &w.Tests}, {"claude", &w.Claude}, {"gemini", &w.Gemini}, {"release", &w.Released}, {"acceptance", &w.Accepted},
 	}
 	for _, check := range checks {
-		if *check.claim {
-			if record, ok := validateRecord(root, w.ID, commit, check.kind, at, &latest); ok {
-				records[check.kind] = record
-			}
+		review := check.kind == "claude" || check.kind == "gemini"
+		if !*check.claim && !review {
+			continue
+		}
+		limit := latest
+		record, ok := validateRecord(root, w.ID, commit, check.kind, at, &limit)
+		if !ok && record.Kind != "" {
+			records["major_"+check.kind] = record
+			continue
+		}
+		if ok && *check.claim {
+			records[check.kind] = record
+			latest = limit
 		}
 	}
 	for _, check := range checks {
@@ -161,6 +184,20 @@ func readEvidence(root *os.Root, w autopilot.Work, commit string, at time.Time) 
 				dest = &a.Development.Verified
 			}
 			*dest = append(*dest, check.kind)
+		}
+	}
+	for _, kind := range []string{"claude", "gemini"} {
+		r, major := records["major_"+kind]
+		if major {
+			a.Development.MajorOpen = append(a.Development.MajorOpen, kind)
+		} else {
+			r = records[kind]
+		}
+		if r.NextCandidates != nil && *r.NextCandidates >= 0 && (major || !outdated(records, kind)) {
+			if a.Development.NextCandidates == nil {
+				a.Development.NextCandidates = map[string]int{}
+			}
+			a.Development.NextCandidates[kind] = *r.NextCandidates
 		}
 	}
 	a.Stage = w.Stage(at)
