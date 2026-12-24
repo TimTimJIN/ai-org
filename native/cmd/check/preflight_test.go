@@ -33,6 +33,52 @@ func TestInventory(t *testing.T) {
 			t.Fatal(buf.String())
 		}
 	}
+	t.Setenv("PHASE_TEST_DRIVER", "")
+	t.Setenv("PHASE_TEST_CHROME", "")
+	check(0, []string{})
+	t.Setenv("PHASE_TEST_DRIVER", jar)
+	check(1, []string{"PHASE_TEST_CHROME"})
+	t.Setenv("PHASE_TEST_CHROME", jar)
+	check(0, []string{})
+	t.Setenv("PHASE_TEST_DRIVER", "")
+	check(1, []string{"PHASE_TEST_DRIVER"})
+	t.Setenv("PHASE_TEST_DRIVER", "relative.exe")
+	t.Setenv("PHASE_TEST_CHROME", root)
+	check(1, []string{"PHASE_TEST_DRIVER", "PHASE_TEST_CHROME"})
+	t.Setenv("PHASE_TEST_DRIVER", "")
+	t.Setenv("PHASE_TEST_CHROME", "")
+	// The preflight runs before any model, mutation or isolated route.
+	// Exercise missing, empty and restored inputs in a disposable checkout.
+	scratch := filepath.Join(root, "native")
+	required := []string{
+		"go.mod", "cmd/check/claims.smt2", "cmd/complexity/baseline.json",
+		"../tools/experiments/Claims.cfg", "../tools/experiments/Claims.tla",
+		"../tools/experiments/Continuous.cfg", "../tools/experiments/Continuous.tla",
+		"internal/policy/contracts.json", "internal/policy/policy.go",
+		"cmd/check/testdata/job_validator.go", "../extensions/autopilot/test-queue-service.ps1",
+	}
+	if err := os.Mkdir(scratch, 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(scratch)
+	check(1, required)
+	for _, name := range required {
+		if err := os.MkdirAll(filepath.Dir(name), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(name, []byte("fixture"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, name := range required {
+		if err := os.Truncate(name, 0); err != nil {
+			t.Fatal(err)
+		}
+		check(1, []string{name})
+		if err := os.WriteFile(name, []byte("restored"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
 	check(0, []string{})
 	if preflight(failReport{}, lookup) != 2 {
 		t.Fatal("write")
