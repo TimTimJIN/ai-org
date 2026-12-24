@@ -196,6 +196,17 @@ func compare(report map[string]score, path string, review bool) int {
 
 func main() {
 	args := os.Args[1:]
+	if len(args) == 1 && args[0] == "-test-plan" {
+		plan, err := planTests(".")
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(2)
+		}
+		if json.NewEncoder(os.Stdout).Encode(plan) != nil {
+			os.Exit(2)
+		}
+		return
+	}
 	review := len(args) == 2 && args[0] == "-review"
 	if len(args) > 1 && !review {
 		os.Exit(2)
