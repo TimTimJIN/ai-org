@@ -17,6 +17,25 @@ func (u *DailyUsage) record(e event, work float64, estimate int, defects map[str
 	if e.Suspended < 0 || work < 0 || (e.Rework != nil && (*e.Rework < 0 || *e.Rework > work)) {
 		return false
 	}
+	if e.Tests != nil && (*e.Tests < 0 || *e.Tests > work) {
+		return false
+	}
+	if e.Reviews != nil {
+		if u.ObservedReviews == nil {
+			u.ObservedReviews = new(int64)
+		}
+		if !accumulate(&u.ObservedReviews, e.Reviews) {
+			return false
+		}
+		u.ReviewRuns++
+	}
+	if e.Tests != nil {
+		if u.ObservedTestSeconds == nil {
+			u.ObservedTestSeconds = new(float64)
+		}
+		*u.ObservedTestSeconds += *e.Tests
+		u.TestRuns++
+	}
 	u.Runs++
 	if e.Tokens != nil {
 		u.TokenRuns++

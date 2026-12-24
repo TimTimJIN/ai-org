@@ -31,6 +31,9 @@ type Metrics struct {
 
 // DailyUsage assigns each completed run to its end date in the recorded timezone.
 type DailyUsage struct {
+	TestRuns, ReviewRuns int
+	ObservedTestSeconds  *float64
+	ObservedReviews      *int64
 	// Coverage counts include measured zeroes, never missing values.
 	TokenRuns, CostRuns int
 	// Charge the gap to the following run, using its end date and model.
@@ -47,8 +50,10 @@ type DailyUsage struct {
 }
 
 type event struct {
-	Pair      string `json:"usage_pair"`
-	InputMode string `json:"input_mode"`
+	Tests     *float64 `json:"test_seconds"`
+	Reviews   *int64   `json:"review_count"`
+	Pair      string   `json:"usage_pair"`
+	InputMode string   `json:"input_mode"`
 
 	ContinuedFrom              string `json:"continued_from"`
 	Item                       string
@@ -122,7 +127,7 @@ func MeasureFrom(r io.Reader, from string) (Metrics, error) {
 				return Metrics{}, bad
 			}
 
-			if e.Rework != nil || e.Defect != "" || (e.Estimate != nil && *e.Estimate < 0) {
+			if e.Tests != nil || e.Reviews != nil || e.Rework != nil || e.Defect != "" || (e.Estimate != nil && *e.Estimate < 0) {
 				return Metrics{}, bad
 			}
 			if e.Suspended != 0 || begin.Run != "" || seen[e.Run] {
