@@ -17,8 +17,8 @@ release-history.jsonl で経緯を確認する。release.lock または release-
 
 Windows では %LOCALAPPDATA%/ai-org/current に固定の入口を置く。dev.py は extensions/dev/current.py の配置コピーで、同じ場所の location.json に data と project の絶対パスを設定する。Git の各フックはこの入口の --git-dir から使用版のフックを解決し、同名の処理に引数と標準入力を渡す。Claude Code の claude-guard と両担当の finish は同じ入口を使う。参照の確認は python dev.py --home で行う。
 
-対象タグの確認を得た担当者が、試験とレビュー後に current/ready.json を一時ファイルから置換して登録する。更新処理はこのファイルを自動生成しない。Release には前節のマニフェストをオブジェクトとして格納する。AuthorizedTag に確認済みの To、Tested・ClaudeReviewed・GeminiReviewed にそれぞれ確認した完全なコミット ID、OpenMajor に残件数、RoutineOnly に通常更新かどうかを指定する。これらはローカルな申告。確認が取れない場合は登録しない。
+通常の改善は包括承認の対象で、タグごとに利用者の確認を求めない。担当AIが使用版から候補までの差分全体を確認し、下記の対象に限って、試験とレビュー後に current/ready.json を一時ファイルから置換して登録する。更新処理はこのファイルを自動生成しない。Release には前節のマニフェストをオブジェクトとして格納する。AuthorizedTag に担当AIが包括承認の対象と判定したタグ名（To と一致必須）、Tested・ClaudeReviewed・GeminiReviewed にそれぞれ確認した完全なコミット ID、OpenMajor に残件数、RoutineOnly に通常更新かどうかを指定する。これらはローカルな申告。範囲や検証結果が不明な場合は登録しない。
 
-対象は README、STATUS、docs の Markdown、native/cmd 内の phase-report、runstats、watch-report、complexity、impact の Go ファイルに限定する。使用版から候補までの差分に対象外の変更が混じる場合は個別の反映手順に戻す。既存の main と HEAD、タグのコミットが一致することも必要。自動でタグ作成・push・使用版以外の設定変更はしない。
+対象は README、STATUS、docs の Markdown、native/cmd 内の phase-report、runstats、watch-report、complexity、impact の Go ファイルに限定する。使用版から候補までの差分に対象外の変更が混じる場合は個別の反映手順に戻す。既存の main と HEAD、タグのコミットが一致することも必要。必要なローカルタグは担当AIが事前に作成する。GitHub への push はタグも含めて別途利用者の承認が必要。
 
 ai-org 本体で --project を明示した通常の finish 成功後だけ routine が動く。対象版を隔離配置し Python 全体試験、Go vet と Go 全体試験を実行する。ロック取得後に申請内容・差分と編集状況を再確認する。成功時は申請をコミット別の .applied に変更する。失敗時は履歴・現在版・申請を照合してから次の処理を判断する。編集権返却済みの finish をやり直さない。Git の操作や commit 単独では動かない。

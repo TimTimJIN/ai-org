@@ -1,5 +1,9 @@
 # ai-org 開発状況
 
+更新: 2026-12-24（Codex ai-org 通常改善の包括承認）
+
+- 承認対象の0fb2a13のみGitHub mainにpushし照合。通常改善は担当AIが差分全体を判定し、対象内ならタグごとの利用者確認を省略。対象タグの照合と試験、レビュー、停止、対象外やpushの個別確認を維持。TestRoutineScope・TestRoutineEvidence成功、Claude Code・Gemini合成結果レビューで重大矛盾なし。使用版rc.12、自動推進停止継続。
+
 更新: 2026-12-24（Codex ai-org 通常更新統合）
 
 - 003c115 と rc.12 タグを GitHub で照合済み。Git・Claude Code・Codex の参照を current 経由で使用版へ統一。通常更新の申請がある場合、finish 成功後に対象タグ・コミット・試験・両レビュー・重大ゼロ・変更範囲を照合し再試験後に反映。合成環境で成功時のみ申請消費、失敗時の旧版保持と拒否を確認。Claude Code・Gemini 合成結果再確認で重大矛盾なし。自動推進停止継続。
