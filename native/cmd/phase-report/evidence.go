@@ -30,9 +30,17 @@ func (r evidence) resolved() bool {
 	return (r.Kind == "claude" || r.Kind == "gemini") && r.MajorAt != nil && r.CorrectedAt != nil && r.RecheckedAt != nil && !r.MajorAt.IsZero() && r.MajorAt.Before(*r.CorrectedAt) && r.CorrectedAt.Before(*r.RecheckedAt) && !r.RecheckedAt.After(r.Recorded)
 }
 
+// Development evidence is keyed to the audited commit, even for deferred
+// work. The lists do not authorize execution, publication or acceptance.
+type developmentChecks struct {
+	Commit                string
+	Verified, Outstanding []string
+}
+
 type audit struct {
-	Stage   string
-	Missing []string
+	Development *developmentChecks `json:",omitempty"`
+	Stage       string
+	Missing     []string
 }
 
 // A second result or timestamp must not replace the first one during decoding.
@@ -120,7 +128,7 @@ func checkEvidence(root *os.Root, w autopilot.Work, commit string, at time.Time)
 func readEvidence(root *os.Root, w autopilot.Work, commit string, at time.Time) (audit, map[string]evidence) {
 	a := audit{}
 	if !regexp.MustCompile("^[0-9a-f]{40}$").MatchString(commit) || w.Commit == "" || !strings.HasPrefix(commit, w.Commit) {
-		return audit{"unverified_commit", []string{"commit"}}, nil
+		return audit{Stage: "unverified_commit", Missing: []string{"commit"}}, nil
 	}
 	var latest time.Time
 	records := map[string]evidence{}
@@ -142,6 +150,17 @@ func readEvidence(root *os.Root, w autopilot.Work, commit string, at time.Time) 
 		if *check.claim && (!valid || outdated(records, check.kind)) {
 			*check.claim = false
 			a.Missing = append(a.Missing, check.kind)
+		}
+	}
+	a.Development = &developmentChecks{Commit: commit}
+	for _, check := range checks {
+		switch check.kind {
+		case "criteria", "tests", "claude", "gemini":
+			dest := &a.Development.Outstanding
+			if *check.claim {
+				dest = &a.Development.Verified
+			}
+			*dest = append(*dest, check.kind)
 		}
 	}
 	a.Stage = w.Stage(at)
