@@ -4,8 +4,28 @@ import (
 	"bytes"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 )
+
+func TestWatchRejectsNonGUI(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "bad.exe")
+	if err := os.WriteFile(path, []byte("invalid"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if verifyWatchGUI(path) == nil {
+		t.Fatal("accepted malformed executable")
+	}
+	if runtime.GOOS == "windows" {
+		self, err := os.Executable()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if verifyWatchGUI(self) == nil {
+			t.Fatal("accepted console test binary")
+		}
+	}
+}
 
 func TestRouteBundle(t *testing.T) {
 	build := t.TempDir()

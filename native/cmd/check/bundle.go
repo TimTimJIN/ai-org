@@ -4,6 +4,7 @@ import (
 	"archive/zip"
 	"bytes"
 	"crypto/sha256"
+	"debug/pe"
 	"errors"
 	"fmt"
 	"io"
@@ -87,6 +88,25 @@ func unpackRoutes(raw []byte, expected []routeFile, dest string) error {
 	return nil
 }
 
+func verifyWatchGUI(path string) error {
+	f, err := pe.Open(path)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	switch h := f.OptionalHeader.(type) {
+	case *pe.OptionalHeader64:
+		if h.Subsystem == pe.IMAGE_SUBSYSTEM_WINDOWS_GUI {
+			return nil
+		}
+	case *pe.OptionalHeader32:
+		if h.Subsystem == pe.IMAGE_SUBSYSTEM_WINDOWS_GUI {
+			return nil
+		}
+	}
+	return errors.New("watcher must use the Windows GUI subsystem")
+}
+
 func offlineRoutes(parent string) string {
 	build := filepath.Join(parent, "build")
 	if err := os.Mkdir(build, 0700); err != nil {
@@ -94,9 +114,17 @@ func offlineRoutes(parent string) string {
 	}
 	args := []string{"build", "-trimpath", "-o", build}
 	for _, name := range routeTools {
+		if name == "codex-watch" {
+			continue
+		}
 		args = append(args, "./cmd/"+name)
 	}
 	run("", "", 0, "go", args...)
+	watch := filepath.Join(build, "codex-watch.exe")
+	run("", "", 0, "go", "build", "-trimpath", "-ldflags=-H=windowsgui", "-o", watch, "./cmd/codex-watch")
+	if err := verifyWatchGUI(watch); err != nil {
+		panic(err)
+	}
 	raw, expected := assembleRoutes(build)
 	version := filepath.Join(parent, "配布 v1")
 	if err := os.Mkdir(version, 0700); err != nil {
