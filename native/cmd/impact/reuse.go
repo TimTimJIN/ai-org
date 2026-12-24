@@ -58,11 +58,19 @@ func timedReuse(targets []string, allow bool) sample {
 	if len(fresh) == 0 {
 		return timeTests(cached, true)
 	}
-	a := timed(fresh)
+	return runPartitions(fresh, cached, timeTests)
+}
+
+func runPartitions(fresh, cached []string, run func([]string, bool) sample) sample {
+	start := time.Now()
+	done := make(chan sample, 1)
+	go func() { done <- run(cached, true) }()
+	a := run(fresh, false)
+	b := <-done
+	elapsed := time.Since(start).Milliseconds()
 	if !a.Valid || !a.covers(fresh) || a.Cached != 0 {
 		return sample{}
 	}
-	b := timeTests(cached, true)
 	if !b.Valid || !b.covers(cached) {
 		return sample{}
 	}
@@ -72,6 +80,6 @@ func timedReuse(targets []string, allow bool) sample {
 	a.Passed += b.Passed
 	a.Skipped += b.Skipped
 	a.Failed = append(a.Failed, b.Failed...)
-	a.Milliseconds += b.Milliseconds
+	a.Milliseconds = elapsed
 	return a
 }
