@@ -1,0 +1,191 @@
+package main
+
+import (
+	"ai-org/native/internal/casestore"
+	"bytes"
+	"encoding/json"
+	"errors"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strings"
+	"time"
+)
+
+var invalid = errors.New("release checks failed")
+var busy = errors.New("busy or uncertain; release blocked")
+var tagRE = regexp.MustCompile(`^v[0-9]+\.[0-9]+\.[0-9]+(-rc\.[0-9]+)?$`)
+var caseRE = regexp.MustCompile(`^case-[a-f0-9]{32}$`)
+
+type release struct {
+	Data, Base, From, To, Revision, Binary, PriorBinary string
+	Tests, Claude, Gemini                               bool
+	Preserve                                            []string
+}
+
+func plain(p string, dir bool) bool {
+	s, e := os.Lstat(p)
+	return e == nil && (dir && s.IsDir() || !dir && s.Mode().IsRegular())
+}
+func (r release) pointer() string { return filepath.Join(r.Data, "ai-org-home.txt") }
+func (r release) current() (string, error) {
+	if !plain(r.pointer(), false) {
+		return "", invalid
+	}
+	b, e := os.ReadFile(r.pointer())
+	v := strings.TrimSpace(string(b))
+	t := filepath.Base(v)
+	if e != nil || !tagRE.MatchString(t) || filepath.Join(r.Base, t) != v || !plain(v, true) {
+		return "", invalid
+	}
+	return t, nil
+}
+func replace(path string, b []byte) error {
+	f, e := os.CreateTemp(filepath.Dir(path), ".switch-*")
+	if e != nil {
+		return e
+	}
+	defer os.Remove(f.Name())
+	_, e = f.Write(b)
+	if e == nil {
+		e = f.Sync()
+	}
+	ce := f.Close()
+	if e != nil || ce != nil {
+		return invalid
+	}
+	return os.Rename(f.Name(), path)
+}
+func cases(root string) ([]string, error) {
+	list, e := os.ReadDir(root)
+	if e != nil {
+		return nil, e
+	}
+	var names []string
+	for _, d := range list {
+		if !strings.HasPrefix(d.Name(), "case-") {
+			continue
+		}
+		if !caseRE.MatchString(d.Name()) || !d.IsDir() {
+			return nil, invalid
+		}
+		names = append(names, d.Name())
+	}
+	if len(names) == 0 {
+		return nil, invalid
+	}
+	return names, nil
+}
+func gate(root string, names []string, fn func() error) error {
+	if len(names) == 0 {
+		return fn()
+	}
+	s, e := casestore.Open(root, names[0])
+	if e != nil {
+		return e
+	}
+	defer s.Close()
+	return s.WithLock(func() error {
+		if _, e := s.Read("owner.json"); !errors.Is(e, fs.ErrNotExist) {
+			return busy
+		}
+		return gate(root, names[1:], fn)
+	})
+}
+func exclusive(path string, fn func() error) error {
+	f, e := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+	if e != nil {
+		return busy
+	}
+	defer func() { f.Close(); os.Remove(path) }()
+	return fn()
+}
+func (r release) idle(fn func() error) error {
+	root := filepath.Join(r.Data, "cases")
+	names, e := cases(root)
+	if e != nil {
+		return e
+	}
+	return gate(root, names, func() error {
+		again, e := cases(root)
+		if e != nil || !slices.Equal(names, again) {
+			return busy
+		}
+		for _, p := range []string{"autopilot/LOCK", "relay/LOCK"} {
+			if _, e := os.Lstat(filepath.Join(r.Data, p)); !errors.Is(e, fs.ErrNotExist) {
+				return busy
+			}
+		}
+		return fn()
+	})
+}
+
+type entry struct {
+	At                                  time.Time
+	From, To, Revision, Result, Changes string
+}
+
+func (r release) record(result, changes string) error {
+	f, e := os.OpenFile(filepath.Join(r.Base, "release-history.jsonl"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0600)
+	if e != nil {
+		return e
+	}
+	defer f.Close()
+	if e = json.NewEncoder(f).Encode(entry{time.Now().UTC(), r.From, r.To, r.Revision, result, changes}); e != nil {
+		return e
+	}
+	return f.Sync()
+}
+func (r release) switchVersion(check func(string) error, changes string) error {
+	old, e := os.ReadFile(r.pointer())
+	if e != nil {
+		return e
+	}
+	version, e := r.current()
+	if e != nil || version != r.From || r.To == r.From || !tagRE.MatchString(r.To) {
+		return invalid
+	}
+	if check(r.From) != nil || check(r.To) != nil {
+		return invalid
+	}
+	pending := filepath.Join(r.Base, "release-pending.json")
+	f, e := os.OpenFile(pending, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+	if e != nil {
+		return busy
+	}
+	e = json.NewEncoder(f).Encode(entry{time.Now().UTC(), r.From, r.To, r.Revision, "pending", changes})
+	if e == nil {
+		e = f.Sync()
+	}
+	ce := f.Close()
+	if e != nil || ce != nil {
+		return invalid
+	}
+	if e = r.record("begin", changes); e != nil {
+		return e
+	}
+	newBytes := []byte(filepath.Join(r.Base, r.To) + "\r\n")
+	same := func(b []byte) bool { v, e := os.ReadFile(r.pointer()); return e == nil && bytes.Equal(v, b) }
+	if replace(filepath.Join(r.Base, "release-previous.txt"), []byte(r.From)) != nil {
+		return invalid
+	}
+	if !same(old) || replace(r.pointer(), newBytes) != nil {
+		return invalid
+	}
+	if same(newBytes) && check(r.To) == nil && same(newBytes) && r.record("activated", changes) == nil {
+		return os.Remove(pending)
+	}
+	if !same(newBytes) || replace(r.pointer(), old) != nil || !same(old) || check(r.From) != nil {
+		r.record("manual-intervention", changes)
+		return errors.New("rollback unconfirmed; inspect pointer")
+	}
+	if r.record("restored", changes) != nil {
+		return errors.New("restored but audit failed")
+	}
+	if e = os.Remove(pending); e != nil {
+		return e
+	}
+	return errors.New("post-check failed; previous release restored")
+}
