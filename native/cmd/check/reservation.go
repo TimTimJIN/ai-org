@@ -46,6 +46,7 @@ func reserveQueue(dir, tools, id string, put func(string, string)) (string, stri
 		}
 		return bytes.TrimSpace(raw)
 	}
+	checkJobRoute(dir, tools, git, put, run)
 	repo := func(args ...string) { run(git, true, append([]string{"-C", project}, args...)...) }
 	repo("init", "-q")
 	repo("add", ".ai-org.json")
