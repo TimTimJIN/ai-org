@@ -25,6 +25,13 @@ func standalonePlan(env func(string) string) map[string]string {
 		"internal/editing/TestLegacyRoundTrip":                "skip",
 	}
 	plan["cmd/ai-org/TestQueueSyntheticChild"] = "skip"
+	for _, mode := range strings.Fields("retasked advanced second stale no-selection pending-selection") {
+		plan["cmd/ai-org/TestAutopilotDryRun/BoundRelay/"+mode] = "pass"
+	}
+	plan["cmd/ai-org/TestDevLifecycle/StableGuards"] = "pass"
+	plan["cmd/forward/TestStableLookup"] = "pass"
+	plan["cmd/forward/TestForward/Autopilot"] = "pass"
+	plan["cmd/forward/TestAutopilotDenied"] = "pass"
 	for _, mode := range strings.Fields("busy-relay pin-impl pin-review reader-remains") {
 		plan["cmd/ai-org/TestQueueRelayStep/"+mode] = "pass"
 	}

@@ -27,7 +27,7 @@ func TestStandaloneResults(t *testing.T) {
 				count++
 			}
 		}
-		if len(p) != 46 || (value == "" && count != 24) || (value == "1" && count != 21) {
+		if len(p) != 56 || (value == "" && count != 24) || (value == "1" && count != 21) {
 			t.Fatal(value, count)
 		}
 	}
@@ -94,11 +94,14 @@ func TestEachExpectedResult(t *testing.T) {
 	}
 }
 
-func TestRelayEvidence(t *testing.T) {
+func TestRelayAndLauncherEvidence(t *testing.T) {
 	for _, group := range []struct{ prefix, tests string }{
 		{"cmd/ai-org/TestQueueRelayStep/", "busy-relay pin-impl pin-review reader-remains"},
 		{"extensions/autopilot/TestPinRejectsStaleRelay/", "missing replaced edited writer"},
 		{"extensions/autopilot/", "TestReleaseRelay TestRelayCheckedHandleBlocksReplacement"},
+		{"cmd/ai-org/TestAutopilotDryRun/BoundRelay/", "retasked advanced second stale no-selection pending-selection"},
+		{"cmd/ai-org/", "TestDevLifecycle/StableGuards"},
+		{"cmd/forward/", "TestStableLookup TestForward/Autopilot TestAutopilotDenied"},
 	} {
 		for _, name := range strings.Fields(group.tests) {
 			key := group.prefix + name
