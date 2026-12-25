@@ -1,0 +1,484 @@
+package relay
+
+import (
+	"ai-org/native/internal/casestore"
+	"ai-org/native/internal/editing"
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strings"
+	"time"
+	"unicode/utf8"
+)
+
+const maxHops = 20 // Messages in one round, whatever the rules decide.
+
+const NextTask = "案件の STATUS.md の「次の作業」から、いちばん優先度の高い1件を選んで進めてください。選んだ作業を返答の冒頭に書いてください。"
+
+var agentNames = map[string]string{claudeSide: "Claude Code", codexSide: "Codex"}
+
+// Program relays between Claude Code and Codex: one implements, the other
+// reviews, and an approval swaps the two. There is no chat to plan with or to
+// ask, so such proposals are declined. It is used once.
+type Program struct {
+	Cases, Case, Project string
+	Sides                map[string]*CLI
+	Rounds, MaxReviews   int
+	MaxInputChars        int
+	Limit, Turn          time.Duration
+	// Tool is how the named agent calls ai-org, Finish how it returns the claim,
+	// up to the token file.
+	Tool, Finish func(agent string) string
+	Head         func() string // The commit the reviewer compares with.
+	Out          io.Writer
+	Started      func(run, dir string) // Called once, before anything is sent.
+
+	poll       time.Duration
+	run        string
+	started    time.Time
+	store      *casestore.Store
+	claims     *editing.Manager
+	dir        *os.Root // The relay folder of the case.
+	folder     string
+	count, sum int
+	logged     error
+}
+
+// stopped is a stop with its own words that Classify knows by kind.
+type stopped struct {
+	text string
+	kind error
+}
+
+func (s stopped) Error() string { return s.text }
+func (s stopped) Unwrap() error { return s.kind }
+
+// Run relays the task. The error says why it stopped.
+func (p *Program) Run(ctx context.Context, task string) (err error) {
+	if p.run != "" || p.Sides[claudeSide] == nil || p.Sides[codexSide] == nil || p.Tool == nil || p.Finish == nil || p.Head == nil || p.Out == nil ||
+		p.Rounds < 1 || p.Rounds > 20 || p.MaxReviews < 1 || p.MaxReviews > 10 || p.MaxInputChars < 1 || p.Limit <= 0 || p.Turn <= 0 || !utf8.ValidString(task) {
+		return errors.New("中継の設定が不正です。")
+	}
+	if task = strings.TrimSpace(task); task == "" {
+		return errors.New("依頼が空です。")
+	}
+	if p.poll == 0 {
+		p.poll = time.Second
+	}
+	p.started = time.Now()
+	if p.store, err = casestore.Open(p.Cases, p.Case); err != nil {
+		return err
+	}
+	defer p.store.Close()
+	p.claims = editing.New(p.store)
+	folder, err := os.OpenRoot(filepath.Join(p.Cases, p.Case))
+	if err != nil {
+		return err
+	}
+	defer folder.Close()
+	if err = folder.MkdirAll("relay", 0700); err != nil {
+		return err
+	}
+	if p.dir, err = folder.OpenRoot("relay"); err != nil {
+		return err
+	}
+	defer p.dir.Close()
+	for name, text := range map[string]string{
+		"PENDING": "前の中継の送信結果が未確認です。相手の実行状況を確認してください。",
+		"STOP":    "停止ファイルがあります。再開してよければ、利用者が中継の停止を解除してください。",
+	} {
+		if _, err = p.dir.Lstat(name); err == nil {
+			return stopped{text, ErrUserStop}
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+	}
+	run := time.Now().Format("20060102-150405") + "-" + randomHex(2)
+	mark, _ := json.Marshal(map[string]any{"run": run, "pid": os.Getpid(), "at": isoNow()})
+	if err = p.store.Create("relay/RUNNING", mark); errors.Is(err, os.ErrExist) {
+		return errors.New("この案件では別の中継が動いています（relay\\RUNNING）。止まっていることを確かめてから消してください。")
+	} else if err != nil {
+		return err
+	}
+	defer func() {
+		// Never remove the mark of someone else.
+		if now, e := p.store.Read("relay/RUNNING"); e == nil && string(now) == string(mark) {
+			err = errors.Join(err, p.store.Remove("relay/RUNNING"))
+		}
+	}()
+	p.run, p.folder = run, filepath.Join(p.Cases, p.Case, "relay", run)
+	if err = p.dir.Mkdir(run, 0700); err != nil {
+		return err
+	}
+	if p.Started != nil {
+		p.Started(run, p.folder)
+	}
+	defer func() {
+		if err != nil {
+			p.log("stop", map[string]any{"reason": err.Error()})
+		}
+	}()
+	p.log("start", map[string]any{"text": fmt.Sprintf("依頼：%s\n回数：%d\nつなぎ方：%s、%s", task, p.Rounds, p.Sides[claudeSide].describe(), p.Sides[codexSide].describe())})
+	previous := ""
+	for n := 1; n <= p.Rounds; n++ {
+		if n > 1 {
+			task = NextTask
+		}
+		plan, err := p.round(ctx, n, task, previous)
+		if err != nil {
+			return err
+		}
+		previous = fmt.Sprintf("ラウンド %d：%s が実装し、%s がレビューで承認した", n, plan.Implementer, plan.Reviewer)
+		p.log("done", map[string]any{"text": previous + "。"})
+	}
+	return p.logged
+}
+
+func (c *CLI) describe() string {
+	if c.Unattended {
+		return agentNames[c.Side] + "（CLI・無人モード）"
+	}
+	return agentNames[c.Side] + "（CLI）"
+}
+
+func (p *Program) round(ctx context.Context, n int, task, previous string) (editing.Plan, error) {
+	plan, err := p.claims.Plan()
+	if err != nil {
+		return plan, err
+	}
+	if plan.Warning != "" {
+		return plan, errors.New(plan.Warning)
+	}
+	r := round{Options: Options{MaxReviews: p.MaxReviews}}
+	for side, name := range agentNames {
+		if name == plan.Implementer {
+			r.Implementer = side
+		}
+	}
+	base := p.Head()
+	p.log("round", map[string]any{"round": n, "implementer": plan.Implementer, "reviewer": plan.Reviewer, "base": base})
+	target, why := r.first(), "チャットの AI が用意されていないので、計画を省いて実装から始める。"
+	report, review, note := "", "", ""
+	for hops := 0; ; hops++ {
+		p.route(target, why)
+		switch target.Step {
+		case "stop":
+			return plan, errors.New(why)
+		case "done":
+			swap, err := p.claims.CompleteTurn(p.agent(plan.Implementer), plan.Revision)
+			if err != nil {
+				return plan, err
+			}
+			if swap == "" {
+				swap = "交互ではないため、担当予定はそのまま。"
+			}
+			p.log("turn", map[string]any{"text": swap})
+			return plan, nil
+		}
+		if hops == maxHops {
+			return plan, fmt.Errorf("1ラウンドの送信が上限（%d 通）に達しました。人の判断を待ちます。", maxHops)
+		}
+		prompt := ""
+		switch {
+		case target.Step == "review":
+			prompt = p.reviewPrompt(plan, n, report, base, note)
+		case review != "":
+			prompt = p.fixPrompt(plan, n, review, note)
+		default:
+			prompt = p.implementPrompt(plan, n, task, previous, note)
+		}
+		note = ""
+		reply, marker, err := p.ask(ctx, target, prompt)
+		if err != nil {
+			return plan, err
+		}
+		if target.Step == "review" {
+			review = reply
+		} else {
+			// Only the first request of a round tells about the one before.
+			report, previous = reply, ""
+		}
+		next := r.next(target, marker)
+		why = r.why(target, marker, next)
+		if next == target {
+			note = "相談の提案は、中継の規則で断られました（" + why + "）。自分の判断で進めてください。"
+		}
+		target = next
+	}
+}
+
+// why explains what next decided.
+func (r *round) why(from Target, marker string, to Target) string {
+	who, impl, rev := agentNames[from.Endpoint], agentNames[r.impl.Endpoint], agentNames[r.rev.Endpoint]
+	switch {
+	case marker == "BLOCKED":
+		return who + "が「進められない」（RELAY: BLOCKED）と返した。人の判断を待つ。"
+	case to == from:
+		return "相談先のチャットの AI が用意されていないので断り、自分の判断で進めてもらう。"
+	case marker == "REPLAN":
+		return who + "が計画のやり直しを提案したが、チャットの AI が用意されていないので、人の判断を待つ。"
+	case to == r.rev:
+		return "実装が終わったので、担当予定のレビュー担当 " + rev + " が確かめる。"
+	case to == r.impl:
+		return rev + "が直してほしい点を挙げたので、" + impl + "に戻す。"
+	case to.Step == "done":
+		return rev + "が承認した。担当を入れ替えてラウンドを終える。"
+	case marker == "CHANGES_REQUESTED" && from == r.rev:
+		return fmt.Sprintf("レビューの往復が上限（%d 回）に達した。人の判断を待つ。", r.MaxReviews)
+	case from == r.rev:
+		return "レビューの返答の印が想定外（" + marker + "）。"
+	}
+	return "実装の返答の印が想定外（" + marker + "）。"
+}
+
+func (p *Program) route(t Target, why string) {
+	step := map[string]string{"implement": "実装", "review": "コードレビュー", "done": "承認・ラウンド終了", "stop": "停止"}[t.Step]
+	who, where := agentNames[t.Endpoint], ""
+	if who != "" {
+		where = who + "で"
+	}
+	text := "次は" + where + "「" + step + "」：" + why
+	p.log("route", map[string]any{"step": t.Step, "to": who, "text": text})
+	fmt.Fprintln(p.Out, "[ai-org relay] "+text)
+}
+
+// stop reports whether a person or the time limit ends the relay.
+func (p *Program) stop(waiting bool) error {
+	status, err := p.claims.Observe()
+	if err != nil {
+		return err
+	}
+	if status.State != "active" {
+		text := "案件画面で一時停止が要求されました。"
+		if waiting {
+			text += "相手の返答を待つのをやめました。"
+		}
+		return stopped{text, ErrUserStop}
+	}
+	if _, err = p.dir.Lstat("STOP"); err == nil {
+		return stopped{"停止ファイル（relay stop）が置かれました。", ErrUserStop}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	if time.Since(p.started) > p.Limit {
+		return stopped{fmt.Sprintf("時間の上限（%d 分）に達しました。", int(p.Limit/time.Minute)), ErrTimeLimit}
+	}
+	return nil
+}
+
+// ask sends one message and returns the reply without its closing mark.
+func (p *Program) ask(ctx context.Context, t Target, prompt string) (string, string, error) {
+	if ctx.Err() != nil {
+		return "", "", ErrUserStop
+	}
+	if err := p.stop(false); err != nil {
+		return "", "", err
+	}
+	p.count++
+	// Random, so that no text passed on can hold the mark of a later request.
+	id := fmt.Sprintf("%s-%d-%s", p.run, p.count, randomHex(3))
+	text := "relay-id: " + id + "\n" + strings.TrimRight(prompt, " \t\r\n") +
+		"\n\n（返答の最後の行は、印のあとに空白と relay-id を付けて `RELAY: <印> " + id + "` の形にしてください。）" +
+		" 重複する背景説明は省き、結果・根拠・未解決点を原則500字以内で。必要な指摘は省略しない。" +
+		"\n\nrelay-id: " + id
+	name, role := agentNames[t.Endpoint], map[string]string{"implement": "implementer", "review": "reviewer"}[t.Step]
+	n := utf8.RuneCountInString(text)
+	if n > p.MaxInputChars-p.sum {
+		p.log("input_limit", map[string]any{"to": name, "used": p.sum, "requested": n, "limit": p.MaxInputChars})
+		return "", "", errors.New("累積入力文字数の上限に達するため送信前に停止しました。")
+	}
+	p.sum += n
+	p.log("send", map[string]any{"to": name, "role": role, "text": text, "input_chars": n, "total_input_chars": p.sum})
+	if p.logged != nil {
+		return "", "", p.logged // Nothing is sent without a record.
+	}
+	cli := p.Sides[t.Endpoint]
+	reply, err := p.deliver(ctx, cli, t, text)
+	if len(cli.Usage) != 0 {
+		p.log("cli_usage", map[string]any{"endpoint": t.Endpoint, "role": role, "usage": cli.Usage})
+	}
+	if err != nil {
+		// The request may have arrived before its reply was lost.
+		f, e := p.dir.OpenFile("STOP", os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+		if e == nil {
+			_, e = f.WriteString("確認待ち relay-id: " + id + "\n")
+			e = errors.Join(e, f.Close())
+		}
+		if errors.Is(e, os.ErrExist) {
+			e = nil
+		}
+		p.log("delivery_unknown", map[string]any{"endpoint": t.Endpoint, "relay_id": id})
+		if e != nil {
+			err = stopped{err.Error() + "（停止ファイルを書けませんでした：" + e.Error() + "）", nil}
+		}
+		return "", "", err
+	}
+	body, marker := closing(reply, id)
+	p.log("reply", map[string]any{"from": name, "role": role, "marker": orNil(marker), "text": reply, "reply_chars": utf8.RuneCountInString(reply)})
+	if marker == "" {
+		return "", "", errors.New(name + " の返答に終わりの印（RELAY: …）がありません。記録を確認してください。")
+	}
+	return body, marker, p.logged
+}
+
+// deliver waits for the reply and gives up as soon as the relay is to stop.
+func (p *Program) deliver(parent context.Context, cli *CLI, t Target, text string) (string, error) {
+	ctx, cancel := context.WithCancelCause(parent)
+	limited, release := context.WithTimeoutCause(ctx, p.Turn, fmt.Errorf("%s が %d 秒で返答しませんでした。", agentNames[t.Endpoint], int(p.Turn/time.Second)))
+	defer release()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		tick := time.NewTicker(p.poll)
+		defer tick.Stop()
+		unread := 0
+		for {
+			select {
+			case <-limited.Done():
+				return
+			case <-tick.C:
+				err := p.stop(true)
+				if err == nil {
+					unread = 0
+					continue
+				}
+				// The agent itself changes the claim meanwhile, so one failed
+				// reading is no reason to end its work. A stop always is.
+				if unread++; errors.As(err, new(stopped)) || unread == 5 {
+					cancel(err)
+					return
+				}
+			}
+		}
+	}()
+	reply, err := cli.Send(limited, t, text)
+	if err != nil && limited.Err() != nil {
+		err = context.Cause(limited)
+		if parent.Err() != nil {
+			err = ErrUserStop
+		}
+	}
+	cancel(nil)
+	<-done
+	return reply, err
+}
+
+var closingMark = regexp.MustCompile("(?m)^[ \\t>*`]*RELAY:[ \\t]*([A-Z_]+)(?:[ \\t]+`?([0-9A-Za-z-]+))?")
+
+// closing finds the last mark for this request. A final line that names no
+// request at all is accepted too. One that names another is an old reply.
+func closing(reply, id string) (body, marker string) {
+	known := []string{"READY_FOR_REVIEW", "BLOCKED", "APPROVED", "CHANGES_REQUESTED", "PLANNED", "ANSWERED", "CONSULT", "REPLAN"}
+	lines := strings.Split(strings.TrimRight(strings.ReplaceAll(reply, "\r\n", "\n"), " \t\r\n"), "\n")
+	last := strings.TrimSpace(lines[len(lines)-1])
+	for _, m := range closingMark.FindAllStringSubmatch(reply, -1) {
+		if m[2] == id && slices.Contains(known, m[1]) {
+			marker = m[1]
+		}
+	}
+	if marker == "" {
+		m := closingMark.FindStringSubmatch(last)
+		if m == nil || m[2] != "" || !slices.Contains(known, m[1]) || strings.Trim(last[len(m[0]):], " `*") != "" {
+			return reply, ""
+		}
+		marker = m[1]
+	}
+	if last == "RELAY: "+marker || last == "RELAY: "+marker+" "+id {
+		lines = lines[:len(lines)-1]
+		return strings.Join(lines, "\n"), marker
+	}
+	return reply, marker
+}
+
+// log appends to the events and, for what a person follows, to the transcript.
+func (p *Program) log(kind string, values map[string]any) {
+	at := isoNow()
+	entry := map[string]any{"at": at, "kind": kind}
+	for k, v := range values {
+		entry[k] = v
+	}
+	var b strings.Builder
+	e := json.NewEncoder(&b)
+	e.SetEscapeHTML(false)
+	err := e.Encode(entry)
+	if err == nil {
+		err = p.append("events.jsonl", b.String())
+	}
+	if head := map[string]string{"send": "→ 送信", "reply": "← 返答", "stop": "■ 停止", "start": "▶ 開始", "done": "✔ 終了", "route": "◆ 行き先"}[kind]; head != "" {
+		pick := func(keys ...string) string {
+			for _, k := range keys {
+				if s, _ := values[k].(string); s != "" {
+					return s
+				}
+			}
+			return ""
+		}
+		err = errors.Join(err, p.append("transcript.md", fmt.Sprintf("\n## %s %s（%s）\n\n%s\n", head, pick("to", "from"), at, pick("text", "reason"))))
+	}
+	p.logged = errors.Join(p.logged, err)
+}
+
+func (p *Program) append(name, text string) error {
+	f, err := p.dir.OpenFile(filepath.Join(p.run, name), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0600)
+	if err != nil {
+		return err
+	}
+	_, err = f.WriteString(text)
+	return errors.Join(err, f.Close())
+}
+
+func isoNow() string { return time.Now().UTC().Format("2006-01-02T15:04:05.000000-07:00") }
+
+func randomHex(n int) string {
+	b := make([]byte, n)
+	rand.Read(b)
+	return hex.EncodeToString(b)
+}
+
+func orNil(s string) any {
+	if s == "" {
+		return nil
+	}
+	return s
+}
+
+// SetStop places the stop file of a case or, for a person who has checked what
+// happened to the last request, removes it.
+func SetStop(cases, id string, stop bool) error {
+	store, err := casestore.Open(cases, id)
+	if err != nil {
+		return err
+	}
+	defer store.Close()
+	folder, err := os.OpenRoot(filepath.Join(cases, id))
+	if err != nil {
+		return err
+	}
+	defer folder.Close()
+	if !stop {
+		if err = folder.Remove("relay/STOP"); errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		return err
+	}
+	if err = folder.MkdirAll("relay", 0700); err != nil {
+		return err
+	}
+	f, err := folder.OpenFile("relay/STOP", os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+	if errors.Is(err, os.ErrExist) {
+		return nil // Keep what it says about an unconfirmed request.
+	}
+	if err != nil {
+		return err
+	}
+	_, err = f.WriteString(isoNow())
+	return errors.Join(err, f.Close())
+}

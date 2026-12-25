@@ -1,0 +1,240 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+)
+
+// The test binary also stands in for the commands of both AIs and, since the
+// relay names its own program to them, for ai-org itself. No model is called.
+func TestMain(m *testing.M) {
+	if dir := os.Getenv("AI_ORG_TEST_AI"); dir != "" && len(os.Args) > 1 {
+		switch os.Args[1] {
+		case "-p", "exec":
+			if err := fakeAI(dir, os.Args[1:]); err != nil {
+				fmt.Fprintln(os.Stderr, err)
+				os.Exit(3)
+			}
+			os.Exit(0)
+		case "start", "finish", "status", "dev":
+			if err := run(os.Args[1:], os.Stdout); err != nil {
+				fmt.Fprintln(os.Stderr, err)
+				os.Exit(1)
+			}
+			os.Exit(0)
+		}
+	}
+	os.Exit(m.Run())
+}
+
+// fakeAI follows the numbered commands of a request in the shell of its side.
+func fakeAI(dir string, args []string) error {
+	b, err := io.ReadAll(os.Stdin)
+	if err != nil {
+		return err
+	}
+	prompt := strings.ReplaceAll(string(b), "<あなたの会話用の一時フォルダー（scratchpad）>", dir)
+	id := regexp.MustCompile(`relay-id: (\S+)`).FindStringSubmatch(prompt)[1]
+	claude := args[0] == "-p"
+	marker := "APPROVED"
+	if strings.Contains(prompt, "この案件の実装担当です") {
+		marker = "READY_FOR_REVIEW"
+	}
+	shell := func(line string) error {
+		cmd := exec.Command("powershell.exe", "-NoProfile", "-NonInteractive", "-Command", line+"; exit $LASTEXITCODE")
+		if claude {
+			git, err := exec.Command("git", "--exec-path").Output()
+			if err != nil {
+				return err
+			}
+			cmd = exec.Command(filepath.Join(strings.TrimSpace(string(git)), "..", "..", "..", "bin", "bash.exe"), "-c", line)
+		}
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			return fmt.Errorf("%s: %w: %s", line, err, out)
+		}
+		return nil
+	}
+	for _, line := range regexp.MustCompile("`([^`]* (?:status --case|start --case|finish --)[^`]*)`").FindAllStringSubmatch(prompt, -1) {
+		if err = shell(strings.Replace(line[1], " --token-file", map[bool]string{true: " --case-status-unchanged --token-file", false: " --token-file"}[strings.Contains(line[1], "dev finish")], 1)); err != nil {
+			return err
+		}
+	}
+	if err = os.WriteFile(filepath.Join(dir, id+".prompt"), []byte(prompt), 0600); err != nil {
+		return err
+	}
+	reply := "終えた\nRELAY: " + marker + " " + id
+	if claude {
+		return json.NewEncoder(os.Stdout).Encode(map[string]any{"result": reply, "session_id": "s1"})
+	}
+	return os.WriteFile(args[slices.Index(args, "-o")+1], []byte(reply), 0600)
+}
+
+// TestRelayChild is the relay program of TestRelayProgram.
+func TestRelayChild(t *testing.T) {
+	if os.Getenv("AI_ORG_TEST_AI") == "" {
+		t.Skip("child process only")
+	}
+	args := os.Args[slices.Index(os.Args, "run"):]
+	if err := relayProgram(context.Background(), args, os.Stdout); err != nil {
+		os.Exit(1)
+	}
+	os.Exit(0)
+}
+
+// One whole unattended turn: reserve, start the relay, let both agents claim,
+// finish and review with the real commands, swap the two and tidy up.
+func TestRelayProgram(t *testing.T) {
+	id, _, cases, folder := scheduledFixture(t)
+	var plan struct{ Entries []struct{ Project string } }
+	b, err := os.ReadFile(filepath.Join(folder, "schedule.json"))
+	check(t, err)
+	check(t, json.Unmarshal(b, &plan))
+	project := plan.Entries[0].Project
+	putFile(t, filepath.Join(project, ".ai-org.json"), `{"case":"`+id+`","status_files":[],"check":["git","rev-parse","--verify","HEAD"]}`)
+	if out, err := exec.Command("git", "-C", project, "-c", "user.name=test", "-c", "user.email=test@example.invalid", "-c", "commit.gpgsign=false", "-c", "core.hooksPath="+filepath.Join(project, "no-hooks"), "commit", "-qam", "y").CombinedOutput(); err != nil {
+		t.Fatal(err, string(out))
+	}
+	roles := filepath.Join(cases, id, "ROLES.json")
+	putFile(t, roles, `{"case_id":"`+id+`","plan":"claude-implements","implementer":"Claude Code","reviewer":"Codex","alternate":true,"schema_version":1}`)
+	exe, err := os.Executable()
+	check(t, err)
+	dir := t.TempDir()
+	for name, v := range map[string]string{"AI_ORG_TEST_AI": dir, "AI_ORG_RELAY_CLAUDE": exe, "AI_ORG_RELAY_CODEX": exe, "AI_ORG_CONFIG": "", "TEMP": t.TempDir()} {
+		t.Setenv(name, v)
+	}
+	r, err := os.OpenRoot(folder)
+	check(t, err)
+	defer r.Close()
+	for i, implementer := range []string{"Codex", "Claude Code"} { // After each turn.
+		d, err := turn(t.Context(), r, cases, func(string, string, int) bool { return true }, relaySink(r, cases, []string{exe, "-test.run=^TestRelayChild$"}))
+		logs, _ := filepath.Glob(filepath.Join(cases, id, "relay", "*", "events.jsonl"))
+		if err != nil || d.Action != "ran" || d.Why != "done" || len(logs) != i+1 {
+			days, _ := filepath.Glob(filepath.Join(folder, "runs", "*"))
+			last := ""
+			for _, name := range append(days, logs...) {
+				b, _ := os.ReadFile(name)
+				last += string(b)
+			}
+			t.Fatal(d, err, last)
+		}
+		raw, err := os.ReadFile(roles)
+		check(t, err)
+		if !strings.Contains(string(raw), `"implementer": "`+implementer+`"`) && !strings.Contains(string(raw), `"implementer":"`+implementer+`"`) {
+			t.Fatal("not swapped", string(raw))
+		}
+		for _, name := range []string{filepath.Join(cases, id, "relay", "RUNNING"), filepath.Join(cases, id, "relay", "STOP"), filepath.Join(cases, id, ".editing", "owner.json"), filepath.Join(folder, "LOCK"), filepath.Join(folder, "holds", id+".json")} {
+			if _, err := os.Stat(name); err == nil {
+				t.Fatal("left", name)
+			}
+		}
+		prompts, _ := filepath.Glob(filepath.Join(dir, "*.prompt"))
+		if len(prompts) != 2*(i+1) {
+			t.Fatal(prompts)
+		}
+	}
+	tokens, _ := filepath.Glob(filepath.Join(os.Getenv("TEMP"), "ai-org", "*"))
+	if more, _ := filepath.Glob(filepath.Join(dir, "*.token")); len(tokens)+len(more) != 0 {
+		t.Fatal("tokens left", tokens, more)
+	}
+}
+
+func TestRelayProgramArguments(t *testing.T) {
+	id, _ := setup(t)
+	project, result := t.TempDir(), filepath.Join(t.TempDir(), "result.json")
+	t.Setenv("LOCALAPPDATA", t.TempDir()) // No AI is installed here.
+	t.Setenv("AI_ORG_RELAY_CLAUDE", "")
+	t.Setenv("AI_ORG_RELAY_CODEX", "")
+	base := []string{"run", "--case", id, "--project", project, "--result-file", result}
+	for _, x := range []struct {
+		args []string
+		text string
+	}{
+		{[]string{"--next"}, "実行ファイルが見つかりません"},
+		{[]string{"--task=--next"}, "実行ファイルが見つかりません"},
+		{nil, "引数が不正"},
+		{[]string{"--next", "--task=x"}, "引数が不正"},
+		{[]string{"--next", "--mode", "app"}, "引数が不正"},
+		{[]string{"--next", "--turn-minutes", "0"}, "引数が不正"},
+		{[]string{"--next", "--project", filepath.Join(project, "none")}, "作業フォルダーがありません"},
+	} {
+		os.Remove(result)
+		var out bytes.Buffer
+		err := relayProgram(t.Context(), append(slices.Clone(base), x.args...), &out)
+		var r struct {
+			Outcome, Kind, Reason string
+			Run                   *string `json:"run_id"`
+		}
+		b, _ := os.ReadFile(result)
+		if err == nil || !strings.Contains(err.Error(), x.text) || json.Unmarshal(b, &r) != nil || r.Outcome != "stopped" || r.Kind != "error" || r.Run != nil || r.Reason != err.Error() {
+			t.Error(x.args, err, string(b))
+		}
+	}
+	if relayProgram(t.Context(), []string{"stop"}, io.Discard) != errArguments {
+		t.Error("unknown command")
+	}
+	// The user's command line must not start it.
+	if err := run([]string{"relay", "run", "--case", id, "--project", project, "--next"}, io.Discard); err == nil || strings.Contains(err.Error(), "実行ファイル") {
+		t.Error("the relay has an entry", err)
+	}
+}
+
+func TestShellCommand(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "空 白's $x")
+	check(t, os.MkdirAll(dir, 0700))
+	program := filepath.Join(dir, "w.exe")
+	b, err := os.ReadFile(filepath.Join(os.Getenv("SYSTEMROOT"), "System32", "whoami.exe"))
+	check(t, err)
+	check(t, os.WriteFile(program, b, 0700))
+	if got := shellCommand("Codex", `C:\a\ai-org.exe`); got != "C:/a/ai-org.exe" {
+		t.Error(got)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+	if out, err := exec.CommandContext(ctx, "powershell.exe", "-NoProfile", "-Command", shellCommand("Codex", program)).CombinedOutput(); err != nil || len(out) == 0 {
+		t.Error("PowerShell", err, string(out))
+	}
+	git, err := exec.Command("git", "--exec-path").Output()
+	check(t, err)
+	bash := filepath.Join(strings.TrimSpace(string(git)), "..", "..", "..", "bin", "bash.exe")
+	if out, err := exec.CommandContext(ctx, bash, "-c", shellCommand("Claude Code", program)).CombinedOutput(); err != nil || len(out) == 0 {
+		t.Error("Bash", err, string(out))
+	}
+}
+
+func TestRelayStop(t *testing.T) {
+	id, _ := setup(t)
+	path := filepath.Join(os.Getenv("AI_ORG_DATA"), "cases", id, "relay", "STOP")
+	relay := func(args ...string) error { return run(append([]string{"relay"}, args...), io.Discard) }
+	check(t, relay("clear-stop", "--case", id)) // Nothing to clear.
+	check(t, relay("stop", "--case", id))
+	first, err := os.ReadFile(path)
+	check(t, err)
+	check(t, relay("stop", "--case", id))
+	if again, _ := os.ReadFile(path); len(first) == 0 || string(again) != string(first) {
+		t.Fatal("replaced the reason of the first stop")
+	}
+	t.Setenv("AI_ORG_AUTOPILOT_RUN", "x")
+	if relay("clear-stop", "--case", id) == nil || relay("clear-stop", "--case", "case-x") == nil || relay("stop") == nil {
+		t.Fatal("accepted")
+	}
+	if _, err = os.Stat(path); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("AI_ORG_AUTOPILOT_RUN", "")
+	check(t, relay("clear-stop", "--case", id))
+	if _, err = os.Stat(path); err == nil {
+		t.Fatal("still stopped")
+	}
+}

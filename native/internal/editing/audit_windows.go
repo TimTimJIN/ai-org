@@ -183,8 +183,83 @@ func (m *Manager) ReleaseTurn(token string) (string, error) {
 		if _, f := c.run("release", map[string]string{"token": token}); f != nil {
 			return f
 		}
-		note = m.rotate(owner)
+		agent, _ := str(owner, "agent")
+		claim, _ := str(owner, "claim_id")
+		note, _ = m.rotate(agent, claim)
 		return m.store.Remove(ownerFile)
+	})
+	if err != nil {
+		return "", err
+	}
+	return note, nil
+}
+
+// Plan is the planned split of the work. Revision names the saved content, so a change
+// made in the meantime can be told from the plan that was read.
+type Plan struct {
+	Implementer, Reviewer, Revision, Warning string
+}
+
+// Plan reads the planned split. It changes nothing.
+func (m *Manager) Plan() (Plan, error) {
+	before, err := m.planRevision()
+	if err != nil {
+		return Plan{}, err
+	}
+	r := m.readRoles()
+	after, err := m.planRevision()
+	if err != nil {
+		return Plan{}, err
+	}
+	if before != after {
+		return Plan{}, valueErr("担当予定が変更中です。")
+	}
+	pair := rolePlans[r.plan]
+	return Plan{pair[0], pair[1], after, r.warning}, nil
+}
+
+func (m *Manager) planRevision() (string, error) {
+	raw, err := m.store.Read(rolesFile)
+	if errors.Is(err, fs.ErrNotExist) {
+		return "default", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	sum := sha256.Sum256(raw)
+	return hex.EncodeToString(sum[:]), nil
+}
+
+// CompleteTurn swaps implementer and reviewer after a relay's review approved the work of
+// agent. The implementer has already returned its claim, so instead of a claim the
+// revision read at the start of the round shows that this turn was not counted before.
+func (m *Manager) CompleteTurn(agent, revision string) (string, error) {
+	var note string
+	err := m.store.WithLock(func() error {
+		c, err := m.snapshot()
+		if err != nil {
+			return err
+		}
+		owner, f := c.current()
+		if f != nil {
+			return f
+		}
+		if owner != nil {
+			holder, _ := str(owner, "agent")
+			return valueErr("承認されましたが、編集権を " + plain(holder) + " が持ったままです。担当予定は入れ替えていません。")
+		}
+		now, err := m.planRevision()
+		if err != nil {
+			return err
+		}
+		if now != revision {
+			return valueErr("ラウンド開始後に担当予定が変更されたため、入れ替えていません。")
+		}
+		var ok bool
+		if note, ok = m.rotate(agent, ""); !ok {
+			return valueErr(note)
+		}
+		return nil
 	})
 	if err != nil {
 		return "", err
@@ -248,26 +323,29 @@ func isOne(v any) bool {
 	return false
 }
 
-// rotate mirrors CaseStore.rotate_roles, keyed by the finishing claim.
-func (m *Manager) rotate(owner object) string {
+// rotate mirrors CaseStore.rotate_roles, keyed by the finishing claim. Without a claim the
+// caller has compared the revision. ok is false only if a due swap could not be saved.
+func (m *Manager) rotate(agent, claim string) (note string, ok bool) {
 	r := m.readRoles()
 	if r.warning != "" {
-		return "交互：" + r.warning + "担当予定は入れ替えていません。"
+		return "交互：" + r.warning + "担当予定は入れ替えていません。", true
 	}
 	if !r.alternate || !r.saved {
-		return ""
+		return "", true
 	}
 	pair := rolePlans[r.plan]
-	agent, _ := str(owner, "agent")
-	claim, _ := str(owner, "claim_id")
-	if r.turnClaim == claim {
+	if claim != "" && r.turnClaim == claim {
 		// This claim already rotated the plan (a release that ended before removing the
 		// claim). The plan now names the next implementer.
-		return fmt.Sprintf("交互：この編集権の番の終了で入れ替え済みです（次の実装担当は %s）。", pair[0])
+		return fmt.Sprintf("交互：この編集権の番の終了で入れ替え済みです（次の実装担当は %s）。", pair[0]), true
 	}
-	if !policy.CanRotate(claim, r.turnClaim, agentSide(agent), pair[0]) {
+	due := agentSide(agent) == pair[0]
+	if claim != "" {
+		due = policy.CanRotate(claim, r.turnClaim, agentSide(agent), pair[0])
+	}
+	if !due {
 		return fmt.Sprintf("交互：終えた担当（%s）が今回の実装担当（%s）ではないため、担当予定は入れ替えていません。",
-			plain(agent), pair[0])
+			plain(agent), pair[0]), true
 	}
 	next := "codex-implements"
 	if r.plan == "codex-implements" {
@@ -278,7 +356,12 @@ func (m *Manager) rotate(owner object) string {
 		"alternate": true, "updated_at": stamp(), "schema_version": json.Number("1"),
 		"note":       "担当予定です。編集権（.editing）とは別に管理します。交互：実装担当が番を終えて（--turn-done）編集権を返すと、基盤が実装とレビューを入れ替えます。",
 		"changed_by": "交互（" + agent + " の作業終了）",
-		turnClaimKey: claim,
+	}
+	if claim == "" {
+		claim = r.turnClaim
+	}
+	if claim != "" {
+		record[turnClaimKey] = claim
 	}
 	raw, f := encodeRecord(record)
 	if f == nil {
@@ -287,9 +370,9 @@ func (m *Manager) rotate(owner object) string {
 		}
 	}
 	if f != nil {
-		return "交互：担当予定を入れ替えられませんでした（" + f.Error() + "）。案件画面で確認してください。"
+		return "交互：担当予定を入れ替えられませんでした（" + f.Error() + "）。案件画面で確認してください。", false
 	}
-	return fmt.Sprintf("交互：次の実装担当は %s、レビュー担当は %s になりました。", pair[1], pair[0])
+	return fmt.Sprintf("交互：次の実装担当は %s、レビュー担当は %s になりました。", pair[1], pair[0]), true
 }
 
 // ---- review copies ----------------------------------------------------------------------
