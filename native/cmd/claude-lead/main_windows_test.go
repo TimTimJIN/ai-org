@@ -162,3 +162,14 @@ func TestRouteOffer(t *testing.T) {
 		}
 	}
 }
+func TestPreviewOffer(t *testing.T) {
+	q := prompt([]string{"preview"})
+	if catalog["preview"] == "" || strings.Count(q, "preview: ") != 1 {
+		t.Fatal("missing preview")
+	}
+	for id := range catalog {
+		if id != "preview" && strings.Contains(q, id+": ") {
+			t.Fatal("unexpected offer", id)
+		}
+	}
+}
