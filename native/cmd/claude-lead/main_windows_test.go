@@ -138,6 +138,60 @@ func TestMonitor(t *testing.T) {
 		}
 	}
 }
+func TestLease(t *testing.T) {
+	c := fixture(t)
+	c.Lease = true
+	// The retired monitor must not keep the lead alive, nor be required.
+	if os.Remove("monitor.watch") != nil || c.pulse() != nil {
+		t.Fatal("lease")
+	}
+	put(t, "monitor.watch", "")
+	for _, x := range []struct {
+		age time.Duration
+		ok  bool
+	}{{-time.Minute, false}, {11 * time.Minute, true}, {12 * time.Minute, false}, {time.Hour, false}} {
+		at := time.Now().Add(-x.age)
+		if os.Chtimes("schedule", at, at) != nil || (c.pulse() == nil) != x.ok {
+			t.Fatal("age", x.age)
+		}
+	}
+	live := "status = \"ACTIVE\"\ntarget_thread_id = \"thread\""
+	for _, s := range []string{"", "status = \"PAUSED\"\ntarget_thread_id = \"thread\"", strings.Replace(live, "\"thread\"", "\"other\"", 1)} {
+		put(t, "schedule", s)
+		if c.pulse() == nil {
+			t.Fatal("state", s)
+		}
+	}
+	put(t, "schedule", live)
+	for _, stop := range []string{"STOP", "monitor.hold"} {
+		put(t, stop, "")
+		if c.pulse() == nil || os.Remove(stop) != nil {
+			t.Fatal(stop)
+		}
+	}
+	if c.pulse() != nil || os.Remove("schedule") != nil || c.pulse() == nil {
+		t.Fatal("missing")
+	}
+}
+func TestLeaseExpiresDuringDispatch(t *testing.T) {
+	c := fixture(t)
+	c.Lease = true
+	e := c.dispatch([]string{"dispatch"}, func(ctx context.Context, _ string) (string, error) {
+		at := time.Now().Add(-13 * time.Minute)
+		if os.Chtimes("schedule", at, at) != nil {
+			t.Error("fixture")
+		}
+		select {
+		case <-ctx.Done():
+		case <-time.After(5 * time.Second):
+			t.Error("no cancel")
+		}
+		return answer, nil
+	})
+	if e == nil || exists("ready") || !exists("pending") {
+		t.Fatal("receipt")
+	}
+}
 func TestNextOffers(t *testing.T) {
 	q := prompt([]string{"grant", "intent"})
 	for _, id := range []string{"grant", "intent"} {
@@ -213,6 +267,17 @@ func TestMonitorOffer(t *testing.T) {
 	}
 	for id := range catalog {
 		if id != "monitor" && strings.Contains(q, id+": ") {
+			t.Fatal("unexpected offer", id)
+		}
+	}
+}
+func TestJournalOffer(t *testing.T) {
+	q := prompt([]string{"journal"})
+	if catalog["journal"] == "" || strings.Count(q, "journal: ") != 1 {
+		t.Fatal("missing journal")
+	}
+	for id := range catalog {
+		if id != "journal" && strings.Contains(q, id+": ") {
 			t.Fatal("unexpected offer", id)
 		}
 	}
