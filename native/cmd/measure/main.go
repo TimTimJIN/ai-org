@@ -39,13 +39,27 @@ func measure(n int, attempt func(int, int) error) metrics {
 		times[i] = time.Since(at).Nanoseconds()
 	}
 	runtime.ReadMemStats(&end)
-	slices.Sort(times)
-	m.P95ns = times[(95*n+99)/100-1]
-	m.P99ns = times[(99*n+99)/100-1]
+	m.P95ns, m.P99ns = percentiles(times)
 	m.AllocationBytes = end.TotalAlloc - start.TotalAlloc
 	m.HeapAfter = end.HeapAlloc
 	return m
 }
+
+// percentiles consumes the sample buffer. Use nearest ranks, including for
+// sample counts that are not multiples of 100.
+func percentiles(times []int64) (int64, int64) {
+	n := len(times)
+	if n == 0 {
+		return 0, 0
+	}
+	slices.Sort(times)
+	return times[(95*n+99)/100-1], times[(99*n+99)/100-1]
+}
+
+func (m metrics) validQueueSample() bool {
+	return m.Samples == 1000 && m.Retries == 50 && m.Failures == 10 && m.P95ns > 0 && m.P99ns >= m.P95ns && m.AllocationBytes > 0 && m.HeapAfter > 0
+}
+
 func benchmark() (metrics, error) {
 	dir, e := os.MkdirTemp("", "queue-bench-")
 	if e != nil {
@@ -92,7 +106,7 @@ func benchmark() (metrics, error) {
 }
 func main() {
 	m, e := benchmark()
-	if e != nil || m.Failures != 10 || m.Retries != 50 || m.P95ns <= 0 || m.P99ns < m.P95ns {
+	if e != nil || !m.validQueueSample() {
 		fmt.Fprintln(os.Stderr, "benchmark failed")
 		os.Exit(1)
 	}

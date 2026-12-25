@@ -27,7 +27,7 @@ func TestStandaloneResults(t *testing.T) {
 				count++
 			}
 		}
-		if len(p) != 75 || (value == "" && count != 24) || (value == "1" && count != 21) {
+		if len(p) != 78 || (value == "" && count != 24) || (value == "1" && count != 21) {
 			t.Fatal(value, count)
 		}
 	}
@@ -101,6 +101,7 @@ func TestRelayAndLauncherEvidence(t *testing.T) {
 		{"extensions/autopilot/", "TestReleaseRelay TestRelayCheckedHandleBlocksReplacement"},
 		{"cmd/ai-org/TestAutopilotDryRun/BoundRelay/", "retasked advanced second stale no-selection pending-selection"},
 		{"cmd/ai-org/", "TestDevLifecycle/StableGuards TestDevLifecycle/StableFinish TestStableClaudeGuard TestAutopilotDryRun/ScheduleRevoked"},
+		{"cmd/measure/", "TestRedaction TestQueueSample TestQueueMetricsContract"},
 		{"cmd/forward/", "TestStableLookup/Routine"},
 		{"extensions/autopilot/TestPreviewBound/", "unchanged outside next-day limits.json schedule.json runs/2026-12-22.jsonl unreadable"},
 		{"cmd/forward/", "TestStableLookup TestForward/Autopilot TestAutopilotDenied"},

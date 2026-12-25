@@ -25,6 +25,9 @@ func standalonePlan(env func(string) string) map[string]string {
 		"internal/editing/TestLegacyAuditInterop":             "skip",
 		"internal/editing/TestLegacyRoundTrip":                "skip",
 	}
+	for _, name := range []string{"TestRedaction", "TestQueueSample", "TestQueueMetricsContract"} {
+		plan["cmd/measure/"+name] = "pass"
+	}
 	plan["cmd/ai-org/TestQueueSyntheticChild"] = "skip"
 	for _, mode := range strings.Fields("retasked advanced second stale no-selection pending-selection") {
 		plan["cmd/ai-org/TestAutopilotDryRun/BoundRelay/"+mode] = "pass"
