@@ -310,3 +310,17 @@ func (h QueueHost) hold(job Invocation) error {
 	_, e = exclusiveRecord(h.Root, name, row)
 	return e
 }
+
+// ScheduledReservation binds the ordinary scheduler to the same exclusive
+// file and identity-checked release as queue operations. No relay is started.
+func ScheduledReservation(root *os.Root, id string) (func() error, func() (func() error, error)) {
+	return ScheduledGuard(func() (Controls, error) { return ObserveControls(root, id) }, func() (func() bool, func() bool, error) {
+		var nonce [12]byte
+		if _, err := rand.Read(nonce[:]); err != nil {
+			return nil, nil, err
+		}
+		at := time.Now()
+		run := at.Format("20060102-150405") + "-" + hex.EncodeToString(nonce[:])
+		return (QueueHost{Root: root, Case: id}).acquire(at, run, filepath.Join(root.Name(), "results", run+".json"))
+	})
+}

@@ -271,6 +271,20 @@ func idleStore(store *casestore.Store) bool {
 
 // The caller keeps root open through Confirm. Observe never acquires editing rights.
 func selectCandidate(root *os.Root, cases string) (autopilot.Decision, func() error, error) {
+	d, verify, err := selectBoundInputs(root, cases)
+	return d, func() error {
+		if e := verify(); e != nil {
+			return e
+		}
+		if autopilot.Blocked(root, d.Case) {
+			return autopilot.ErrBlocked
+		}
+		return nil
+	}, err
+}
+
+// Callers must also check controls. An owner must verify lock identity.
+func selectBoundInputs(root *os.Root, cases string) (autopilot.Decision, func() error, error) {
 	var state dev.LaunchState
 	decision, verify, err := autopilot.PreviewBound(root, time.Now(), func(id, dir string) bool {
 		if !caseAvailable(cases, id) || !dev.MatchesCase(dir, id, filepath.Dir(cases)) {
@@ -284,7 +298,7 @@ func selectCandidate(root *os.Root, cases string) (autopilot.Decision, func() er
 		if e := state.Recheck(); e != nil {
 			return e
 		}
-		if verify == nil || verify(time.Now()) != nil || !caseAvailable(cases, decision.Case) || autopilot.Blocked(root, decision.Case) {
+		if verify == nil || verify(time.Now()) != nil || !caseAvailable(cases, decision.Case) {
 			return autopilot.ErrBlocked
 		}
 		return nil
@@ -305,4 +319,25 @@ func stageCandidate(ctx context.Context, root *os.Root, cases string, reserve fu
 		return autopilot.ErrBlocked
 	}
 	return autopilot.StageScheduled(ctx, d.Case, d.Mode, d.Minutes, verify, reserve, permit, simulate)
+}
+
+// stageReserved is restricted to isolated simulations and has no CLI entry.
+func stageReserved(ctx context.Context, root *os.Root, cases string, permit func(string, string, int) bool, simulate func(context.Context, string, string, int) error) error {
+	if ctx == nil || ctx.Err() != nil || root == nil || cases == "" {
+		return autopilot.ErrBlocked
+	}
+	d, verify, err := selectBoundInputs(root, cases)
+	if err != nil {
+		return err
+	}
+	if d.Action != "would_run" {
+		return autopilot.ErrBlocked
+	}
+	guard, reserve := autopilot.ScheduledReservation(root, d.Case)
+	return autopilot.StageScheduled(ctx, d.Case, d.Mode, d.Minutes, func() error {
+		if err := verify(); err != nil {
+			return err
+		}
+		return guard()
+	}, reserve, permit, simulate)
 }

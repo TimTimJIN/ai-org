@@ -45,6 +45,60 @@ func TestAutopilotDryRun(t *testing.T) {
 	r, e := os.OpenRoot(folder)
 	check(t, e)
 	defer r.Close()
+	for _, mode := range []string{"normal", "stopped", "swapped", "release-failure", "revoked"} {
+		t.Run("Owned-"+mode, func(t *testing.T) {
+			cases := filepath.Join(root, "cases")
+			lock := filepath.Join(folder, "LOCK")
+			swap := func() { check(t, os.Rename(lock, lock+".old")); check(t, os.WriteFile(lock, []byte("other"), 0600)) }
+			permits, sent := 0, 0
+			err := stageReserved(context.Background(), r, cases, func(i, m string, n int) bool {
+				permits++
+				if permits == 2 {
+					d, _, err := selectCandidate(r, cases)
+					check(t, err)
+					if d.Action != "none" || d.Why != "lock" {
+						t.Fatal(d)
+					}
+					switch mode {
+					case "stopped":
+						check(t, r.WriteFile("STOP", nil, 0600))
+					case "swapped":
+						swap()
+					case "revoked":
+						return false
+					}
+				}
+				return i == id && m == "watch" && n > 0
+			}, func(context.Context, string, string, int) error {
+				sent++
+				if mode == "release-failure" {
+					swap()
+				}
+				return nil
+			})
+			if mode == "stopped" {
+				check(t, r.Remove("STOP"))
+			}
+			if mode == "swapped" || mode == "release-failure" {
+				b, e := r.ReadFile("LOCK")
+				if e != nil || string(b) != "other" {
+					t.Fatal("foreign lock lost")
+				}
+				check(t, r.Remove("LOCK"))
+				check(t, r.Remove("LOCK.old"))
+			}
+			if _, e := os.Stat(lock); !os.IsNotExist(e) {
+				t.Fatal("lock remains")
+			}
+			want := 0
+			if mode == "normal" || mode == "release-failure" {
+				want = 1
+			}
+			if (err == nil) != (mode == "normal") || sent != want || permits != 2 {
+				t.Fatal(err, sent, permits)
+			}
+		})
+	}
 
 	for _, scenario := range []string{"normal", "revoked", "stop-at-reservation", "stop-at-permit", "cancel"} {
 		t.Run("Stage-"+scenario, func(t *testing.T) {

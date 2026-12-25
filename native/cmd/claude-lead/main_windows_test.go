@@ -206,3 +206,14 @@ func TestOwnedOffer(t *testing.T) {
 		}
 	}
 }
+func TestMonitorOffer(t *testing.T) {
+	q := prompt([]string{"monitor"})
+	if catalog["monitor"] == "" || strings.Count(q, "monitor: ") != 1 {
+		t.Fatal("missing monitor")
+	}
+	for id := range catalog {
+		if id != "monitor" && strings.Contains(q, id+": ") {
+			t.Fatal("unexpected offer", id)
+		}
+	}
+}
