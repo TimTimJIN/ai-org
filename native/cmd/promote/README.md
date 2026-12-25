@@ -6,6 +6,8 @@ P1-93〜100。自動推進の起動や設定の変更は行わない。開発リ
 - prepare は承認されたタグを独立 clone し、Go で再ビルドしたファイルの一致を確認して配置する。既存の同名フォルダーは上書きしない。失敗した一時配置は調査のため残す。
 - apply は prepare を含む。編集権と稼働ロックを確認し、ai-org-home.txt を置換する。前後でタグと HEAD、Git 状態、バイナリの SHA-256、主要3コマンドのヘルプを確認する。更新後の失敗時には元の内容を戻し、旧版を確認して異常終了する。
 - resolve はデータ、版の親ディレクトリ、Python の絶対パスを受け取り、起動対象の版を表示する。tick は既存のスケジュール用。検証に tick は使わない。
+- 隔離試験用の `promote.exe preview-native DATA BASE SHA256` には、データと版の親ディレクトリの絶対パス、事前に確認した選択版の Binary を渡す。信頼するローカル配置で、版切替と同じ排他のもと、選択版の Go 実行物で `autopilot tick --dry-run` だけを呼び出す。Python は不要。中継を起動せず、Windows のタスク設定も変更しない。版や実行物の不一致、切替中、子の異常終了では予測を返さない。署名や検査の合間の一時的な変更までは判定できない。
+- 版の排他記録は作成時のハンドルで保持し、処理が正常に戻った場合とエラーを返した場合に同じハンドルで削除する。強制終了やパニックで残った記録は自動削除しない。
 
 マニフェストは UTF-8 の JSON。Data と Base は絶対パス、From と To は版名、Revision は承認済みタグの完全なコミット ID。Binary と PriorBinary は新旧 native/ai-org.exe の SHA-256 小文字。新規ビルドは native で go build -trimpath -buildvcs=false -o ai-org.exe ./cmd/ai-org を用いる。Tests、Claude、Gemini はその版の試験と独立レビューを確認した担当者が true にするローカルな申告で、署名検証や自動承認ではない。Preserve は版名の配列。
 

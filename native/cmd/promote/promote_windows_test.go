@@ -29,6 +29,51 @@ func synthetic(t *testing.T) release {
 	must(t, os.WriteFile(r.pointer(), []byte(filepath.Join(r.Base, r.From)), 0600))
 	return r
 }
+func TestReleaseLock(t *testing.T) {
+	for _, mode := range []string{"success", "error", "rename", "remove", "write", "nested", "panic"} {
+		t.Run(mode, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "release.lock")
+			attempt := func() error {
+				switch mode {
+				case "rename":
+					if os.Rename(path, path+".other") == nil {
+						t.Fatal("moved active lock")
+					}
+				case "remove":
+					if os.Remove(path) == nil {
+						t.Fatal("removed active lock")
+					}
+				case "write":
+					if os.WriteFile(path, []byte("changed"), 0600) == nil {
+						t.Fatal("wrote active lock")
+					}
+				case "nested":
+					if exclusive(path, func() error { t.Fatal("nested"); return nil }) != busy {
+						t.Fatal("not busy")
+					}
+				case "error":
+					return invalid
+				case "panic":
+					panic("interrupted")
+				}
+				return nil
+			}
+			if mode == "panic" {
+				defer func() {
+					if recover() != "interrupted" || absent(path) || exclusive(path, func() error { return nil }) != busy {
+						t.Fatal("interruption must block")
+					}
+				}()
+			}
+			err := exclusive(path, attempt)
+			if mode == "error" && err != invalid || mode != "error" && err != nil || !absent(path) {
+				t.Fatal("wrong result", err)
+			}
+			must(t, exclusive(path, func() error { return nil }))
+		})
+	}
+}
+
 func TestSwitch(t *testing.T) {
 	for _, mode := range []string{"ok", "pre", "post", "conflict", "rollback-fail"} {
 		t.Run(mode, func(t *testing.T) {

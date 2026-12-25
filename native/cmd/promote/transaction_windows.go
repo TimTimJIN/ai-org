@@ -11,7 +11,9 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"syscall"
 	"time"
+	"unsafe"
 )
 
 var invalid = errors.New("release checks failed")
@@ -94,13 +96,34 @@ func gate(root string, names []string, fn func() error) error {
 		return gate(root, names[1:], fn)
 	})
 }
-func exclusive(path string, fn func() error) error {
-	f, e := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+
+var markReleaseLock = syscall.NewLazyDLL("kernel32.dll").NewProc("SetFileInformationByHandle")
+
+// Only remove the record through its original handle after fn returns.
+// A panic or abrupt termination leaves the lock for manual reconciliation.
+func exclusive(path string, fn func() error) (result error) {
+	name, e := syscall.UTF16PtrFromString(path)
+	if e != nil {
+		return invalid
+	}
+	const deleteAccess = 0x10000
+	h, e := syscall.CreateFile(name, syscall.GENERIC_WRITE|deleteAccess, 0, nil, syscall.CREATE_NEW, syscall.FILE_ATTRIBUTE_NORMAL, 0)
 	if e != nil {
 		return busy
 	}
-	defer func() { f.Close(); os.Remove(path) }()
-	return fn()
+	defer func() {
+		if syscall.CloseHandle(h) != nil {
+			result = errors.Join(result, busy)
+		}
+	}()
+	result = fn()
+	const fileDispositionInfo = 4
+	remove := uint32(1)
+	ok, _, _ := markReleaseLock.Call(uintptr(h), fileDispositionInfo, uintptr(unsafe.Pointer(&remove)), unsafe.Sizeof(remove))
+	if ok == 0 {
+		return errors.Join(result, busy)
+	}
+	return result
 }
 func (r release) idle(fn func() error) error {
 	root := filepath.Join(r.Data, "cases")
