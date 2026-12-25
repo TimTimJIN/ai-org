@@ -67,4 +67,18 @@ func testStableFinish(t *testing.T, exe, source, id, token string) {
 	if err := exec.Command(wrapper, args...).Run(); err == nil {
 		t.Fatal("replayed finish")
 	}
+
+	// Another registered repository finishes too, but deploys nothing.
+	loc, err = json.Marshal(map[string]string{"project": base, "data": data})
+	check(t, err)
+	check(t, os.WriteFile(filepath.Join(root, "location.json"), loc, 0600))
+	command(t, "start", id, "--agent", "Codex", "--token-file", token)
+	call("missing project", false, "--project", filepath.Join(project, "none"))
+	out, err := exec.Command(wrapper, args...).CombinedOutput()
+	if err != nil || bytes.Contains(out, []byte("release pending")) {
+		t.Fatal(err, string(out))
+	}
+	if _, err := os.Lstat(token); !os.IsNotExist(err) {
+		t.Fatal("claim file remains")
+	}
 }

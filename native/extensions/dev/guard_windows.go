@@ -5,10 +5,12 @@ import (
 	"ai-org/native/internal/editing"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"unicode/utf8"
 )
@@ -55,7 +57,14 @@ func (rt Runtime) gitGuard(dir string, pol policy) error {
 	if p.Case == "" {
 		return pol.unregistered(root)
 	}
-	return rt.guard(p, pol, os.Getenv("AI_ORG_TOKEN_FILE"))
+	if e = rt.guard(p, pol, os.Getenv("AI_ORG_TOKEN_FILE")); e != nil {
+		owner, _ := holder(p, pol)
+		if owner == "" {
+			owner = "なし"
+		}
+		return fmt.Errorf("%w（現在の保持者：%s）AI_ORG_TOKEN_FILE に、ai-org start で表示されたトークンファイルを、git と同じコマンドの中で設定してください。", e, owner)
+	}
+	return nil
 }
 
 type input struct {
@@ -147,18 +156,57 @@ func (rt Runtime) claudeGuard(in io.Reader, pol policy) error {
 	if v.Sub != "" || !sessionName.MatchString(v.Session) {
 		return errors.New("この会話に編集権がありません。")
 	}
-	dirs, e := os.ReadDir(filepath.Join(os.TempDir(), "claude"))
+	return rt.sessionGuard(p, pol, v.Session)
+}
+
+// sessionGuard looks for the claim of this conversation. Some versions of the
+// app name the scratchpad after something other than the session, so any other
+// folder counts only when its token holds the claim and the holder is named
+// after this session.
+func (rt Runtime) sessionGuard(p project, pol policy, session string) error {
+	owner, e := holder(p, pol)
 	if e != nil {
 		return e
 	}
-	for _, folder := range dirs {
-		if !folder.IsDir() {
+	reason := errors.New("会話用のトークンファイルが見つかりません。")
+	named := len(session) >= 8 && slices.Contains(strings.Fields(owner), session[:8])
+	files, e := filepath.Glob(filepath.Join(globEscape(os.TempDir()), "claude", "*", "*", "scratchpad", "ai-org-"+p.Case+".token"))
+	if e != nil {
+		return e
+	}
+	for _, path := range files {
+		own := filepath.Base(filepath.Dir(filepath.Dir(path))) == session
+		if !own && !named {
 			continue
 		}
-		path := filepath.Join(os.TempDir(), "claude", folder.Name(), v.Session, "scratchpad", "ai-org-"+p.Case+".token")
-		if _, e := os.Lstat(path); e == nil {
-			return rt.guard(p, pol, path)
+		if e := rt.guard(p, pol, path); e == nil {
+			return nil
+		} else if own {
+			reason = e
 		}
 	}
-	return errors.New("会話用のトークンファイルが見つかりません。")
+	if owner == "" {
+		owner = "なし"
+	}
+	return fmt.Errorf("編集を止めました：%w（現在の保持者：%s）先に ai-org start を、--token-file に会話用の一時フォルダーの ai-org-%s.token を指定し、担当名に会話IDの先頭8桁を入れて実行してください。", reason, owner, p.Case)
+}
+
+// globEscape keeps a folder name with brackets from being read as a pattern.
+func globEscape(path string) string { return strings.ReplaceAll(path, "[", "[[]") }
+
+func holder(p project, pol policy) (string, error) {
+	root, e := dataFor(p, pol)
+	if e != nil {
+		return "", e
+	}
+	s, e := casestore.Open(filepath.Join(root, "cases"), p.Case)
+	if e != nil {
+		return "", e
+	}
+	defer s.Close()
+	status, e := editing.New(s).Observe()
+	if e != nil || status.Owner == nil {
+		return "", e
+	}
+	return *status.Owner, nil
 }

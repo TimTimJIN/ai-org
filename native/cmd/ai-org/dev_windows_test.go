@@ -5,6 +5,7 @@ import (
 	"ai-org/native/internal/editing"
 	"bytes"
 	"encoding/json"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -147,6 +148,40 @@ func TestClaudeGuard(t *testing.T) {
 		}
 	}
 	command(t, "finish", id, "--token-file", path, "--status-unchanged")
+
+	// A scratchpad that is not named after the session.
+	const session = "6e7bf06b-a759-4ca9-bc49-621c54c3ca8d"
+	other := filepath.Join(os.TempDir(), "claude", "s", "203", "scratchpad", "ai-org-"+id+".token")
+	ask := func(session string) error {
+		b, _ := json.Marshal(map[string]any{"session_id": session, "tool_input": map[string]string{"file_path": filepath.Join(data, "cases", id, "STATUS.md")}})
+		cmd := exec.Command(os.Args[0], "-test.run=^TestClaudeGuardChild$")
+		cmd.Env = append(os.Environ(), "GO_AI_ORG_TEST_CHILD=1")
+		cmd.Stdin = bytes.NewReader(b)
+		out, e := cmd.CombinedOutput()
+		if e != nil {
+			return errors.New(string(out))
+		}
+		return nil
+	}
+	command(t, "start", id, "--agent", "Claude Code repo 6e7bf06b", "--token-file", other)
+	check(t, ask(session))
+	for _, s := range []string{"7e7bf06b-a759-4ca9-bc49-621c54c3ca8d", "6e7bf06", "repo", "abc"} {
+		if e := ask(s); e == nil || !strings.Contains(e.Error(), "Claude Code repo 6e7bf06b") || !strings.Contains(e.Error(), "ai-org start") {
+			t.Fatal(s, e)
+		}
+	}
+	saved, e := os.ReadFile(other)
+	check(t, e)
+	check(t, os.WriteFile(other, []byte(strings.Repeat("0", len(saved))), 0600))
+	if ask(session) == nil {
+		t.Fatal("a wrong token was accepted for its name")
+	}
+	check(t, os.WriteFile(other, saved, 0600))
+	check(t, ask(session))
+	command(t, "finish", id, "--token-file", other, "--status-unchanged")
+	if e := ask(session); e == nil || !strings.Contains(e.Error(), "保持者：なし") {
+		t.Fatal(e)
+	}
 }
 func TestClaudeGuardChild(t *testing.T) {
 	if os.Getenv("GO_AI_ORG_TEST_CHILD") != "1" {

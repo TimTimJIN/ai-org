@@ -8,8 +8,9 @@ import (
 	"strings"
 )
 
-// Only the configured checkout is eligible. Do not forward unchecked flags,
-// accept implicit tokens, or relax the native clean-tree and status checks.
+// Any local checkout can finish; the selected version looks up its case. Do not
+// forward unchecked flags, accept implicit tokens, or relax the native
+// clean-tree and status checks.
 func finishArgs(loc installation, args []string) ([]string, error) {
 	var project, token string
 	turn := false
@@ -19,8 +20,11 @@ func finishArgs(loc installation, args []string) ([]string, error) {
 		switch {
 		case key == "--turn-done" && !turn:
 			turn = true
-		case key == "--project" && project == "" && len(args) > 0 && strings.EqualFold(args[0], loc.project):
-			project, args = loc.project, args[1:]
+		case key == "--project" && project == "" && len(args) > 0 && localDir(args[0]):
+			project, args = args[0], args[1:]
+			if strings.EqualFold(project, loc.project) {
+				project = loc.project
+			}
 		case key == "--token-file" && token == "" && len(args) > 0 && validTokenPath(args[0]):
 			token, args = args[0], args[1:]
 		default:
@@ -54,9 +58,13 @@ func launchFinish(root string, args []string) error {
 	child := exec.Command(filepath.Join(loc.home, "native", "ai-org.exe"), argv...)
 	token := argv[5] // finishArgs emits one canonical order.
 	child.Env = append(os.Environ(), "AI_ORG_DATA="+loc.data, "AI_ORG_TOKEN_FILE="+token)
-	child.Dir, child.Stdout, child.Stderr = loc.project, os.Stdout, os.Stderr
+	project := argv[3]
+	child.Dir, child.Stdout, child.Stderr = project, os.Stdout, os.Stderr
 	if err := child.Run(); err != nil {
 		return err
+	}
+	if project != loc.project {
+		return nil // Only the configured checkout deploys.
 	}
 	// The claim has already been returned. A pending update must never
 	// turn success into a retry of finish.
