@@ -223,3 +223,23 @@ func TestPauseDuringStart(t *testing.T) {
 		t.Fatal("grant not cleared")
 	}
 }
+
+func TestSessionTextStatus(t *testing.T) {
+	path, owner, since, request := "private-path", "fixture", "then", "request"
+	for _, tc := range []struct {
+		s             editing.Status
+		token, holder string
+		paused        bool
+	}{
+		{editing.Status{State: "active"}, "未指定", "なし", false},
+		{editing.Status{State: "active", TokenFile: &path, RequestID: &request}, "無効", "なし", false},
+		{editing.Status{State: "paused", RequestID: &request, Owner: &owner, Since: &since, TokenFile: &path, Mine: true, Needs: true}, "有効", "fixture（then）", true},
+	} {
+		var b bytes.Buffer
+		check(t, writeSessionStatus(&b, tc.s))
+		got := b.String()
+		if strings.Contains(got, path) || strings.Contains(got, "停止要求ID：request\n") != tc.paused || !strings.HasSuffix(got, "編集権の保持者："+tc.holder+"\nこの会話のトークン："+tc.token+"\n") {
+			t.Fatal("unexpected status text")
+		}
+	}
+}

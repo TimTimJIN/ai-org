@@ -75,3 +75,39 @@ func TestParentEvents(t *testing.T) {
 		}
 	}
 }
+
+func TestParentTransitions(t *testing.T) {
+	id := testID{"a", "TestOne"}
+	for _, listing := range []bool{false, true} {
+		for _, state := range []string{"absent", "running", "done"} {
+			for _, action := range []string{"list", "run", "pause", "cont", "pass", "skip", "fail"} {
+				tests := map[testID]bool{}
+				if state != "absent" {
+					tests[id] = state == "done"
+				}
+				before := maps.Clone(tests)
+				complete, err := recordParent(tests, suiteEvent{Package: id.pkg, Test: id.name, Action: action}, listing)
+				legal := false
+				wantDone := false
+				if listing {
+					legal = state == "absent" && action == "list"
+					wantDone = legal
+				} else {
+					switch state {
+					case "absent":
+						legal = action == "run"
+					case "running":
+						wantDone = action == "skip" || action == "pass"
+						legal = wantDone || action == "pause" || action == "cont"
+					}
+				}
+				if legal {
+					before[id] = wantDone
+				}
+				if (err == nil) != legal || complete != wantDone || !maps.Equal(tests, before) {
+					t.Fatalf("listing=%t %s %s", listing, state, action)
+				}
+			}
+		}
+	}
+}

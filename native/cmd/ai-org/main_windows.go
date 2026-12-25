@@ -177,28 +177,7 @@ func sessionCommand(args []string, out io.Writer) error {
 		if asJSON {
 			return json.NewEncoder(out).Encode(s)
 		}
-		owner := "なし"
-		if s.Owner != nil {
-			owner = *s.Owner + "（" + *s.Since + "）"
-		}
-		valid := "未指定"
-		if path != "" {
-			valid = "無効"
-		}
-		if s.Mine {
-			valid = "有効"
-		}
-		fmt.Fprintf(out, "案件：%s　状態：%s（phase=%s）\n", s.Case, s.State, s.Phase)
-		if s.State == "paused" && s.RequestID != nil {
-			fmt.Fprintln(out, "停止要求ID："+*s.RequestID)
-		}
-		// Match the Python CLI's text spelling without changing the JSON boolean.
-		needs := "False"
-		if s.Needs {
-			needs = "True"
-		}
-		fmt.Fprintf(out, "方針（direction）：%s\n方針確認が必要：%s\n編集権の保持者：%s\nこの会話のトークン：%s\n", s.Direction, needs, owner, valid)
-		return nil
+		return writeSessionStatus(out, s)
 	case "start":
 		if s.State != "active" {
 			return errors.New("案件は停止中です。")
@@ -280,5 +259,30 @@ func finish(store *casestore.Store, m *editing.Manager, path, token string, unch
 		return fmt.Errorf("編集権を返しましたがトークンを削除できません：%w", e)
 	}
 	fmt.Fprintln(out, "[ai-org] 編集権を返し、トークンファイルを消しました。")
+	return nil
+}
+
+func writeSessionStatus(out io.Writer, s editing.Status) error {
+	owner := "なし"
+	if s.Owner != nil {
+		owner = *s.Owner + "（" + *s.Since + "）"
+	}
+	valid := "未指定"
+	if s.TokenFile != nil {
+		valid = "無効"
+	}
+	if s.Mine {
+		valid = "有効"
+	}
+	fmt.Fprintf(out, "案件：%s　状態：%s（phase=%s）\n", s.Case, s.State, s.Phase)
+	if s.State == "paused" && s.RequestID != nil {
+		fmt.Fprintln(out, "停止要求ID："+*s.RequestID)
+	}
+	// Match the Python CLI's text spelling without changing the JSON boolean.
+	needs := "False"
+	if s.Needs {
+		needs = "True"
+	}
+	fmt.Fprintf(out, "方針（direction）：%s\n方針確認が必要：%s\n編集権の保持者：%s\nこの会話のトークン：%s\n", s.Direction, needs, owner, valid)
 	return nil
 }

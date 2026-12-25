@@ -116,22 +116,13 @@ func (s suiteSnapshot) parents(raw io.Reader, listing bool) (map[testID]bool, er
 		if strings.Contains(e.Test, "/") && !listing {
 			continue
 		}
-		id := testID{p, e.Test}
-		done, known := tests[id]
-		switch {
-		case listing && e.Action == "list" && !known:
-			tests[id] = true
-		case !listing && e.Action == "run" && !known:
-			tests[id] = false
-			continue
-		case !listing && known && !done && (e.Action == "pause" || e.Action == "cont"):
-			continue
-		case !listing && known && !done && (e.Action == "pass" || e.Action == "skip"):
-			tests[id] = true
-		default:
-			return nil, fmt.Errorf("unexpected %s for %s/%s", e.Action, p, e.Test)
+		completed, err := recordParent(tests, e, listing)
+		if err != nil {
+			return nil, err
 		}
-		counts[p]++
+		if completed {
+			counts[p]++
+		}
 	}
 	for p := range s.packages {
 		if states[p] != "done" {
@@ -144,4 +135,25 @@ func (s suiteSnapshot) parents(raw io.Reader, listing bool) (map[testID]bool, er
 		}
 	}
 	return tests, nil
+}
+
+// recordParent reports completion only for a unique listing or a terminal result.
+func recordParent(tests map[testID]bool, e suiteEvent, listing bool) (bool, error) {
+	p := e.Package
+	id := testID{p, e.Test}
+	done, known := tests[id]
+	switch {
+	case listing && e.Action == "list" && !known:
+		tests[id] = true
+	case !listing && e.Action == "run" && !known:
+		tests[id] = false
+		return false, nil
+	case !listing && known && !done && (e.Action == "pause" || e.Action == "cont"):
+		return false, nil
+	case !listing && known && !done && (e.Action == "pass" || e.Action == "skip"):
+		tests[id] = true
+	default:
+		return false, fmt.Errorf("unexpected %s for %s/%s", e.Action, p, e.Test)
+	}
+	return true, nil
 }
