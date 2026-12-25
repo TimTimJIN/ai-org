@@ -25,7 +25,12 @@ type Diagnostic struct {
 }
 type invoke func(context.Context, string, string, []string, string) ([]byte, error)
 
-func executable(side string) string {
+// Executable finds the command that came with the desktop app, which is newer
+// than one on PATH. side is claude or codex.
+func Executable(side string) string {
+	if p := os.Getenv("AI_ORG_RELAY_" + strings.ToUpper(side)); filepath.IsAbs(p) {
+		return p
+	}
 	base := os.Getenv("LOCALAPPDATA")
 	if !filepath.IsAbs(base) {
 		return ""
@@ -65,7 +70,7 @@ func (b *limitedOutput) Write(p []byte) (int, error) {
 	return b.data.Write(p)
 }
 func invokeCLI(parent context.Context, side, dir string, args []string, prompt string) ([]byte, error) {
-	exe := executable(side)
+	exe := Executable(side)
 	if exe == "" {
 		return nil, invalidProbe
 	}

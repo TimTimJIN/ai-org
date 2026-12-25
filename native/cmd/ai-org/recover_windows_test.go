@@ -34,6 +34,11 @@ func TestStaleChild(t *testing.T) {
 // scheduledFixture is one scheduled case with a bound, committed project.
 func scheduledFixture(t *testing.T) (id, other, cases, folder string) {
 	t.Helper()
+	// A run is not started once the day of its reservation is over.
+	now := time.Now()
+	if left := time.Until(time.Date(now.Year(), now.Month(), now.Day()+1, 0, 0, 0, 0, now.Location())); left < 30*time.Second {
+		time.Sleep(left)
+	}
 	id, other = setup(t)
 	t.Setenv("USERPROFILE", t.TempDir()) // Never the real saved token.
 	data, project := os.Getenv("AI_ORG_DATA"), t.TempDir()

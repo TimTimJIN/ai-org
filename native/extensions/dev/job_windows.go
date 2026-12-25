@@ -96,7 +96,7 @@ func ordinaryUser() error {
 // Success requires both the root exit code and an empty job. A timeout or
 // unexpected surviving child retains the claim even if termination succeeds.
 func runCheck(dir string, argv []string, out io.Writer, timeout time.Duration) error {
-	return runJob(context.Background(), dir, argv, out, timeout, checkEnvironment(), false)
+	return runJob(context.Background(), dir, argv, out, timeout, checkEnvironment(), nil)
 }
 
 // RunProbe runs a fixed diagnostic command under the same Windows process-tree
@@ -105,13 +105,55 @@ func RunProbe(ctx context.Context, dir string, argv, environment []string, out i
 	if len(argv) == 0 || !filepath.IsAbs(argv[0]) || len(environment) == 0 {
 		return errors.New("invalid diagnostic")
 	}
-	sort.Strings(environment)
+	return runJob(ctx, dir, argv, out, timeout, environmentBlock(environment), &quiet{})
+}
+
+// RunTool runs a program with input and separate error output, without a window
+// and in the same process tree boundary. What the program left running when it
+// exited gets a moment to finish and is then ended, without failing the call.
+func RunTool(ctx context.Context, dir string, argv, environment []string, input string, out, problems io.Writer, timeout time.Duration) error {
+	if len(argv) == 0 || !filepath.IsAbs(argv[0]) || len(environment) == 0 || problems == nil {
+		return errors.New("invalid tool")
+	}
+	return runJob(ctx, dir, argv, out, timeout, environmentBlock(environment), &quiet{input: input, problems: problems, grace: 5 * time.Second})
+}
+
+// quiet is how a program runs without a console window.
+type quiet struct {
+	input    string
+	problems io.Writer     // Nil discards error output.
+	grace    time.Duration // Zero treats a surviving child as a failure.
+}
+
+func environmentBlock(environment []string) []uint16 {
+	sorted := append([]string{}, environment...)
+	sort.Slice(sorted, func(i, j int) bool { return strings.ToUpper(sorted[i]) < strings.ToUpper(sorted[j]) })
 	var env []uint16
-	for _, v := range environment {
+	for _, v := range sorted {
 		env = append(env, utf16.Encode([]rune(v))...)
 		env = append(env, 0)
 	}
-	return runJob(ctx, dir, argv, out, timeout, append(env, 0), true)
+	return append(env, 0)
+}
+
+// privatePipe is a pipe no child inherits by itself. The ends of os.Pipe are
+// inheritable, and a program that holds the other end of its own input never
+// sees the input end.
+func privatePipe() (r, w *os.File, err error) {
+	syscall.ForkLock.Lock()
+	defer syscall.ForkLock.Unlock()
+	r, w, err = os.Pipe()
+	if err != nil {
+		return nil, nil, err
+	}
+	for _, f := range []*os.File{r, w} {
+		if err = syscall.SetHandleInformation(syscall.Handle(f.Fd()), syscall.HANDLE_FLAG_INHERIT, 0); err != nil {
+			r.Close()
+			w.Close()
+			return nil, nil, err
+		}
+	}
+	return r, w, nil
 }
 
 // ExitError is the code of a command that ran to its own end.
@@ -119,7 +161,7 @@ type ExitError uint32
 
 func (e ExitError) Error() string { return fmt.Sprintf("検証の終了コード %d", uint32(e)) }
 
-func runJob(ctx context.Context, dir string, argv []string, out io.Writer, timeout time.Duration, env []uint16, probe bool) error {
+func runJob(ctx context.Context, dir string, argv []string, out io.Writer, timeout time.Duration, env []uint16, probe *quiet) error {
 	if e := ordinaryUser(); e != nil {
 		return e
 	}
@@ -163,7 +205,7 @@ func runJob(ctx context.Context, dir string, argv []string, out io.Writer, timeo
 		return err
 	}
 
-	reader, writer, e := os.Pipe()
+	reader, writer, e := privatePipe()
 	if e != nil {
 		return e
 	}
@@ -173,14 +215,34 @@ func runJob(ctx context.Context, dir string, argv []string, out io.Writer, timeo
 	if e != nil {
 		return e
 	}
-	var dup, discard syscall.Handle
-	var nul *os.File
-	if probe {
-		nul, e = os.OpenFile(os.DevNull, os.O_RDWR, 0)
+	var dup syscall.Handle
+	var childIn, childErr, feed, problems *os.File
+	if probe != nil {
+		// Ends the child inherits. A pipe is used only where something flows.
+		childIn, e = os.Open(os.DevNull)
+		if e == nil && probe.input != "" {
+			childIn.Close()
+			childIn, feed, e = privatePipe()
+		}
 		if e != nil {
 			return e
 		}
-		defer nul.Close()
+		defer childIn.Close()
+		if feed != nil {
+			defer feed.Close()
+		}
+		if probe.problems != nil {
+			problems, childErr, e = privatePipe()
+		} else {
+			childErr, e = os.OpenFile(os.DevNull, os.O_WRONLY, 0)
+		}
+		if e != nil {
+			return e
+		}
+		defer childErr.Close()
+		if problems != nil {
+			defer problems.Close()
+		}
 	}
 	var pi syscall.ProcessInformation
 	var si syscall.StartupInfo
@@ -192,17 +254,23 @@ func runJob(ctx context.Context, dir string, argv []string, out io.Writer, timeo
 		si.StdOutput = dup
 		si.StdErr = dup
 		flags := uint32(4 | syscall.CREATE_UNICODE_ENVIRONMENT)
-		if probe {
+		if probe != nil {
 			flags |= 0x08000000 // CREATE_NO_WINDOW
-			e = syscall.DuplicateHandle(current, syscall.Handle(nul.Fd()), current, &discard, 0, true, syscall.DUPLICATE_SAME_ACCESS)
-			si.StdErr = discard
-			si.StdInput = discard
+			si.StdErr = 0
+			e = syscall.DuplicateHandle(current, syscall.Handle(childErr.Fd()), current, &si.StdErr, 0, true, syscall.DUPLICATE_SAME_ACCESS)
+			if e == nil {
+				e = syscall.DuplicateHandle(current, syscall.Handle(childIn.Fd()), current, &si.StdInput, 0, true, syscall.DUPLICATE_SAME_ACCESS)
+			}
 		}
 		if e == nil {
 			e = syscall.CreateProcess(app, line, nil, nil, true, flags, &env[0], cwd, &si, &pi)
 		}
-		if discard != 0 {
-			syscall.CloseHandle(discard)
+		if probe != nil {
+			for _, h := range []syscall.Handle{si.StdErr, si.StdInput} {
+				if h != 0 {
+					syscall.CloseHandle(h)
+				}
+			}
 		}
 		syscall.CloseHandle(dup)
 	}
@@ -213,6 +281,10 @@ func runJob(ctx context.Context, dir string, argv []string, out io.Writer, timeo
 	defer syscall.CloseHandle(pi.Thread)
 	defer syscall.CloseHandle(pi.Process)
 	writer.Close()
+	if probe != nil {
+		childIn.Close()
+		childErr.Close()
+	}
 	if ok, _, err := assignJob.Call(job, uintptr(pi.Process)); ok == 0 {
 		syscall.TerminateProcess(pi.Process, 1)
 		syscall.WaitForSingleObject(pi.Process, 5000)
@@ -221,8 +293,19 @@ func runJob(ctx context.Context, dir string, argv []string, out io.Writer, timeo
 	if n, _, err := resumeThread.Call(uintptr(pi.Thread)); uint32(n) == 0xffffffff {
 		return err
 	}
-	copied := make(chan error, 1)
+	copied := make(chan error, 2)
 	go func() { _, err := io.Copy(out, reader); copied <- err }()
+	if problems != nil {
+		go func() { _, err := io.Copy(probe.problems, problems); copied <- err }()
+	} else {
+		copied <- nil
+	}
+	if feed != nil {
+		go func() {
+			io.WriteString(feed, probe.input) // Fails if the program does not read it.
+			feed.Close()
+		}()
+	}
 	end := time.Now().Add(timeout)
 	var result uint32
 	for {
@@ -238,18 +321,21 @@ func runJob(ctx context.Context, dir string, argv []string, out io.Writer, timeo
 	if e == nil && result != syscall.WAIT_OBJECT_0 {
 		e = errors.New("検証時間を超過しました。")
 	}
-	if e == nil {
+	leftover := false
+	if e == nil && probe != nil && probe.grace > 0 {
+		leftover = waitEmpty(job, time.Now().Add(min(probe.grace, max(0, time.Until(end))))) != nil
+	} else if e == nil {
 		e = waitEmpty(job, end)
 	}
-	if e != nil {
+	if e != nil || leftover {
 		if ok, _, err := killJob.Call(job, 1); ok == 0 {
-			return fmt.Errorf("%w、子プロセス停止失敗 %v", e, err)
+			return fmt.Errorf("%w、子プロセス停止失敗 %v", errors.Join(e, errors.New("検証の子プロセスが終了しません。")), err)
 		}
 		if err := waitEmpty(job, time.Now().Add(5*time.Second)); err != nil {
 			return err
 		}
 	}
-	if err := <-copied; err != nil {
+	if err := errors.Join(<-copied, <-copied); err != nil {
 		return err
 	}
 	if e != nil {
