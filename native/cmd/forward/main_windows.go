@@ -93,6 +93,9 @@ func forwarded(name string, args []string) ([]string, error) {
 }
 
 func launch(self string, args []string) error {
+	if strings.EqualFold(filepath.Base(self), "dev.exe") {
+		return stableLookup(filepath.Dir(self), args, os.Stdout)
+	}
 	args, err := forwarded(filepath.Base(self), args)
 	if !filepath.IsAbs(self) || err != nil {
 		return invalid
