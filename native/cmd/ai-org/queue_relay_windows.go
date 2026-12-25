@@ -172,6 +172,16 @@ func bundleSource(open func() (io.ReadCloser, error)) func() ([]byte, []byte, []
 	}
 }
 
+// pinIssuer pins the key in a locally managed record. Parsing it establishes no
+// trust, so the record must never come from the source that delivers grants.
+func pinIssuer(record []byte, fetch func() ([]byte, []byte, []byte, error)) *readGrant {
+	key, ok := autopilot.ParseIssuer(record)
+	if !ok {
+		return nil
+	}
+	return pinGrant(key, fetch)
+}
+
 func (read *readGrant) allows(scope string, selected autopilot.Position, now func() time.Time) bool {
 	if read == nil || read.fetch == nil {
 		return false

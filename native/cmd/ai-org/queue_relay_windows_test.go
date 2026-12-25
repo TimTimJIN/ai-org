@@ -10,6 +10,7 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
 	"fmt"
@@ -274,7 +275,7 @@ func TestQueueRelayStep(t *testing.T) {
 func checkRelayBinding(t *testing.T, project, id string) {
 	state, err := dev.ReadLaunchState(project)
 	check(t, err)
-	for _, mode := range []string{"clean", "fingerprint", "wrong-case", "busy", "dirty", "pause", "revoked", "interloper", "retasked", "advanced", "second", "stale", "no-selection", "pending-selection", "tick-ok", "frame-ok", "frame-withdraw", "frame-lost", "frame-wrong-key", "frame-unsigned", "frame-truncated", "frame-trailing", "frame-exit", "frame-hang", "tick-wrong-key", "tick-lost-proof", "tick-read-error", "tick-other-project", "tick-other-revision", "tick-case-only", "tick-no-source", "tick-unverified", "tick-expired", "tick-withdraw", "tick-preview", "tick-other", "tick-extra", "tick-unapproved", "tick-wrong-index", "tick-stop", "tick-cancel", "tick-denied", "tick-stale", "tick-git", "tick-missing", "tick-midnight", "tick-preview-rollover"} {
+	for _, mode := range []string{"clean", "fingerprint", "wrong-case", "busy", "dirty", "pause", "revoked", "interloper", "retasked", "advanced", "second", "stale", "no-selection", "pending-selection", "tick-ok", "frame-ok", "frame-withdraw", "frame-lost", "frame-wrong-key", "frame-unsigned", "frame-truncated", "frame-trailing", "frame-exit", "frame-hang", "frame-bad-issuer", "tick-wrong-key", "tick-lost-proof", "tick-read-error", "tick-other-project", "tick-other-revision", "tick-case-only", "tick-no-source", "tick-unverified", "tick-expired", "tick-withdraw", "tick-preview", "tick-other", "tick-extra", "tick-unapproved", "tick-wrong-index", "tick-stop", "tick-cancel", "tick-denied", "tick-stale", "tick-git", "tick-missing", "tick-midnight", "tick-preview-rollover"} {
 		t.Run(mode, func(t *testing.T) {
 			id := id
 			dir := t.TempDir()
@@ -442,11 +443,18 @@ func checkRelayBinding(t *testing.T, project, id string) {
 					fetch = issuerProcess(t, mode, fetch, &calls, issuers)
 				}
 				source := pinGrant(key, fetch)
+				if strings.HasPrefix(mode, "frame-") {
+					record := []byte(fmt.Sprintf(`{"version":1,"algorithm":"ed25519","key":"%s"}`, base64.StdEncoding.EncodeToString(key)))
+					if mode == "frame-bad-issuer" {
+						record = append(record, "{}"...)
+					}
+					source = pinIssuer(record, fetch)
+				}
 				if mode == "tick-no-source" {
 					source = nil
 				}
 				decision, pos, err := runQueueTick(ctx, args, host, step, project, fingerprint, source)
-				if strings.HasPrefix(mode, "frame-") && len(issuers) == 0 || mode == "frame-ok" && len(issuers) < 3 {
+				if strings.HasPrefix(mode, "frame-") && (len(issuers) == 0) != (mode == "frame-bad-issuer") || mode == "frame-ok" && len(issuers) < 3 {
 					t.Fatal("grant was not read again", len(issuers))
 				}
 				if mode == "tick-withdraw" || mode == "tick-lost-proof" || mode == "frame-withdraw" || mode == "frame-lost" {
