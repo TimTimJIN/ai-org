@@ -271,7 +271,7 @@ func TestQueueRelayStep(t *testing.T) {
 func checkRelayBinding(t *testing.T, project, id string) {
 	state, err := dev.ReadLaunchState(project)
 	check(t, err)
-	for _, mode := range []string{"clean", "fingerprint", "wrong-case", "busy", "dirty", "pause", "revoked", "interloper", "retasked", "advanced", "second", "stale", "no-selection", "pending-selection", "tick-ok", "tick-stop", "tick-cancel", "tick-denied", "tick-stale", "tick-git", "tick-missing", "tick-midnight", "tick-preview-rollover"} {
+	for _, mode := range []string{"clean", "fingerprint", "wrong-case", "busy", "dirty", "pause", "revoked", "interloper", "retasked", "advanced", "second", "stale", "no-selection", "pending-selection", "tick-ok", "tick-unapproved", "tick-wrong-index", "tick-stop", "tick-cancel", "tick-denied", "tick-stale", "tick-git", "tick-missing", "tick-midnight", "tick-preview-rollover"} {
 		t.Run(mode, func(t *testing.T) {
 			id := id
 			dir := t.TempDir()
@@ -375,7 +375,14 @@ func checkRelayBinding(t *testing.T, project, id string) {
 						return at
 					}
 				}
-				decision, pos, err := runQueueTick(ctx, host, step, project, fingerprint)
+				approval := []byte(fmt.Sprintf(`{"digest":"%s","index":%d,"approved":true}`, step.Selected.Digest, step.Selected.Next))
+				if mode == "tick-unapproved" {
+					approval = nil
+				}
+				if mode == "tick-wrong-index" {
+					approval = []byte(fmt.Sprintf(`{"digest":"%s","index":1,"approved":true}`, step.Selected.Digest))
+				}
+				decision, pos, err := runQueueTick(ctx, host, step, project, fingerprint, approval)
 				if mode == "tick-ok" {
 					if err != nil || calls != 2 || pos.Next != 1 || decision.Action != "would_run" {
 						t.Fatalf("tick %v %v %d", decision, err, calls)

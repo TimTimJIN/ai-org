@@ -137,10 +137,14 @@ func bindQueueRelay(h autopilot.QueueHost, step RelayStep, project, fingerprint 
 
 // runQueueTick executes at most the caller-approved position. A skipped tick
 // returns the preview reason. A failed attempt is never retried here.
-func runQueueTick(ctx context.Context, host autopilot.QueueHost, step RelayStep, project, fingerprint string) (autopilot.Decision, autopilot.Position, error) {
+func runQueueTick(ctx context.Context, host autopilot.QueueHost, step RelayStep, project, fingerprint string, approval []byte) (autopilot.Decision, autopilot.Position, error) {
 	var d autopilot.Decision
 	var pos autopilot.Position
 	if ctx == nil || ctx.Err() != nil || host.Root == nil || host.Cases == nil || host.Now == nil || host.Ready != nil || host.Run != nil || step.Permit == nil || step.Codex == nil || step.Claude == nil {
+		return d, pos, autopilot.ErrBlocked
+	}
+	// The caller establishes provenance. This binds content only and never replaces Permit.
+	if !autopilot.VerifyStepApproval(approval, step.Selected.Digest, step.Selected.Next) {
 		return d, pos, autopilot.ErrBlocked
 	}
 	day := host.Now().Format(time.DateOnly)
