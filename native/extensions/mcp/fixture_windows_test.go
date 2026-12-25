@@ -54,7 +54,7 @@ func TestIndependentReaders(t *testing.T) {
 		t.Fatal(e)
 	}
 	p := Principal{"one", "client", []string{"cases:read"}}
-	s := Store{file, map[string]bool{"one": true}}
+	s := Store{Path: file, Projects: map[string]bool{"one": true}}
 	done := make(chan bool, 32)
 	for i := 0; i < 32; i++ {
 		go func() {

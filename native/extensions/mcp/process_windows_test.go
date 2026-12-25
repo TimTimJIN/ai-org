@@ -55,7 +55,7 @@ func TestMCPPipeChild(t *testing.T) {
 	if b, err := os.ReadFile("synthetic.marker"); err != nil || string(b) != "temporary-only" {
 		t.Fatal("marker")
 	}
-	db := Store{filepath.Join(dir, "state.sqlite3"), map[string]bool{"one": true}}
+	db := Store{Path: filepath.Join(dir, "state.sqlite3"), Projects: map[string]bool{"one": true}}
 	svc := CaseService{DB: db, Cases: filepath.Join(dir, "cases")}
 	ctx := context.Background()
 	switch mode {

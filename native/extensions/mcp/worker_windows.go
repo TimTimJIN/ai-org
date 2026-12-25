@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"os"
+	"strings"
 	"time"
 )
 
@@ -15,6 +16,8 @@ import (
 type ResearchWorker struct {
 	Queue   ResearchQueue
 	Clients map[string]Principal
+	Owner   *Approvals // With it, every job needs its own approval, desktop work included.
+	engines *Engines   // What a job may use. Tests without it give an adapter instead.
 }
 
 type workerJob struct {
@@ -26,7 +29,7 @@ type WorkerStep struct{ ID, Status string }
 const nextResearch = `SELECT json_object('id',j.id,'project',j.project,'case',j.case_id,'profile',j.profile,
  'client',a.client,'control',a.control_id)
  FROM jobs j LEFT JOIN job_authority a ON j.id=a.id
- WHERE j.status='queued' AND substr(j.profile,1,3)<>'pc:'
+ WHERE j.status='queued' AND (?='yes' OR substr(j.profile,1,3)<>'pc:')
  ORDER BY j.created,j.id LIMIT 1`
 
 // ClaimNext marks at most one row running. The returned ID is not permission
@@ -47,7 +50,11 @@ func (w ResearchWorker) ClaimNext(ctx context.Context) (WorkerStep, error) {
 func (w ResearchWorker) claimLocked(ctx context.Context, out *workerJob) (WorkerStep, error) {
 	var result WorkerStep
 	e := w.Queue.Service.DB.changeJournal(ctx, func(db connection, root *os.Root) error {
-		b, e := db.one(nextResearch)
+		desktop := "no"
+		if w.Owner != nil {
+			desktop = "yes"
+		}
+		b, e := db.one(nextResearch, desktop)
 		if e == ErrUnavailable {
 			return errIdle
 		}
@@ -89,7 +96,7 @@ func (w ResearchWorker) claimLocked(ctx context.Context, out *workerJob) (Worker
 
 func (w ResearchWorker) authorized(db connection, j workerJob) (bool, error) {
 	q := w.Queue
-	if !w.clientAllowed(j) {
+	if !w.permitted(db, j) {
 		return false, nil
 	}
 	if _, e := db.one("SELECT 1 FROM cases WHERE project=? AND case_id=?", j.Project, j.Case); e != nil {
@@ -101,25 +108,31 @@ func (w ResearchWorker) authorized(db connection, j workerJob) (bool, error) {
 	return checkIdle(q.Service.Cases, j.Case, *j.Control)
 }
 func checkIdle(cases, id, control string) (bool, error) {
+	now, idle, e := idleControl(cases, id)
+	return idle && now == control, e
+}
+
+// idleControl returns the last stop of a case that nobody edits or has stopped.
+func idleControl(cases, id string) (string, bool, error) {
 	if _, e := (catalog.Catalog{Cases: cases}).Read(id); e != nil {
-		return false, nil
+		return "", false, nil
 	}
 	f, e := casestore.Open(cases, id)
 	if e != nil {
-		return false, nil
+		return "", false, nil
 	}
 	defer f.Close()
 	st, e := editing.New(f).Status("")
 	if e != nil {
-		return false, e
+		return "", false, e
 	}
 	if st.State != "active" || st.Owner != nil {
-		return false, nil
+		return "", false, nil
 	}
 	if st.RequestID == nil {
-		return control == "", nil
+		return "", true, nil
 	}
-	return *st.RequestID == control, nil
+	return *st.RequestID, true, nil
 }
 
 func workerEvent(ctx context.Context, db connection, root *os.Root, j workerJob, action, outcome string) error {
@@ -138,6 +151,16 @@ func moveJob(db connection, id, from, to, detail string, clear bool) error {
 	_, e := db.one("SELECT 1 FROM jobs WHERE changes()=1 AND id=? AND status=? AND detail=? AND (?='no' OR task='')", id, to, detail, flag)
 	return e
 }
+
+// permitted reports whether a job may run, or go on, at this moment.
+func (w ResearchWorker) permitted(db connection, j workerJob) bool {
+	if w.Owner != nil && (j.Client == nil || j.Control == nil || w.Owner.authorized(db, j.ID) != nil) {
+		return false
+	}
+	return w.Owner != nil && j.desktop() || w.clientAllowed(j)
+}
+
+func (j workerJob) desktop() bool { return strings.HasPrefix(j.Profile, "pc:") }
 
 func (w ResearchWorker) clientAllowed(j workerJob) bool {
 	q := w.Queue

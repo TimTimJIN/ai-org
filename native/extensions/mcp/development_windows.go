@@ -18,12 +18,15 @@ func (w ResearchWorker) runDevelopmentFixture(ctx context.Context, pc pcRun, gen
 	if _, e := parsePC(op, pc.Request.Task); e != nil {
 		return WorkerStep{}, e
 	}
-	report := func(c context.Context, prompt string, check func() error) ([]byte, error) {
+	return singleStep(w.runBound(ctx, nil, developmentReport(generate), &pc))
+}
+
+func developmentReport(generate FixtureReport) FixtureReport {
+	return func(c context.Context, prompt string, check func() error) ([]byte, error) {
 		answer, e := generate(c, developmentPrompt+prompt, check)
 		if e != nil || !utf8.Valid(answer) || utf8.RuneCount(answer) > 100000 || trimPC(string(answer)) == "" {
 			return nil, ErrOperation
 		}
 		return append([]byte(developmentHeading), answer...), nil
 	}
-	return singleStep(w.runBound(ctx, nil, report, &pc))
 }

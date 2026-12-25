@@ -16,7 +16,7 @@ func TestNewFixtureFlow(t *testing.T) {
 	if e != nil || filepath.Dir(dir) != base || !fixtureRoot(dir) {
 		t.Fatal("initialization", e)
 	}
-	s := CaseService{DB: Store{filepath.Join(dir, "state.sqlite3"), map[string]bool{"one": true}}, Cases: filepath.Join(dir, "cases")}
+	s := CaseService{DB: Store{Path: filepath.Join(dir, "state.sqlite3"), Projects: map[string]bool{"one": true}}, Cases: filepath.Join(dir, "cases")}
 	writer := Principal{"one", "client", []string{"cases:write"}}
 	draft, e := s.Register(ctx, writer, "one", RegisterInput{"合成", "試験", "", "draft"})
 	if e != nil {
@@ -31,7 +31,7 @@ func TestNewFixtureFlow(t *testing.T) {
 	if e != nil {
 		t.Fatal("queue", e)
 	}
-	w := ResearchWorker{q, map[string]Principal{"client": researcher}}
+	w := ResearchWorker{Queue: q, Clients: map[string]Principal{"client": researcher}}
 	if r, e := w.RunReportFixture(ctx, syntheticReport); e != nil || r != (WorkerStep{job.ID, "completed"}) {
 		t.Fatal(r, e)
 	}

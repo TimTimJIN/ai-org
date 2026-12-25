@@ -111,11 +111,14 @@ func (w ResearchWorker) runOfficeFixture(ctx context.Context, pc pcRun) (WorkerS
 	if (pc.Request.Operation != "excel" && pc.Request.Operation != "powerpoint") || !jobID.MatchString(pc.ID) {
 		return WorkerStep{}, ErrArguments
 	}
-	report := func(_ context.Context, task string, _ func() error) ([]byte, error) {
-		if pc.Request.Operation == "powerpoint" {
+	return singleStep(w.runBound(ctx, nil, officeReport(pc.Request.Operation), &pc))
+}
+
+func officeReport(op string) FixtureReport {
+	return func(_ context.Context, task string, _ func() error) ([]byte, error) {
+		if op == "powerpoint" {
 			return presentation(task)
 		}
 		return spreadsheet(task)
 	}
-	return singleStep(w.runBound(ctx, nil, report, &pc))
 }

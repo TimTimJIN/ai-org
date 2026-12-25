@@ -115,7 +115,7 @@ func TestPCMaterialApproval(t *testing.T) {
 					t.Fatal(e)
 				}
 			}
-			w := ResearchWorker{q, map[string]Principal{"client": p}}
+			w := ResearchWorker{Queue: q, Clients: map[string]Principal{"client": p}}
 			calls := 0
 			step, e := w.runPCFixture(ctx, pcRun{job.ID, a, permit}, func(_ context.Context, task string, check func() error) error {
 				calls++

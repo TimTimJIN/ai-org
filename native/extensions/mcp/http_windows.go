@@ -25,6 +25,7 @@ type offlineHTTP struct {
 	mu         sync.Mutex
 	lanes      map[string]*httpLane
 	now        func() time.Time
+	longest    int // Of the authorization header.
 }
 type httpLane struct {
 	recent []time.Time
@@ -37,7 +38,7 @@ func (q ResearchQueue) OfflineHTTP(origin string, verify OfflineVerifier) (http.
 	if e != nil || u.Host == "" || u.Scheme != "https" || origin != "https://"+u.Host || verify == nil {
 		return nil, ErrArguments
 	}
-	return &offlineHTTP{queue: q, origin: origin, host: u.Host, verify: verify, lanes: make(map[string]*httpLane), now: time.Now}, nil
+	return &offlineHTTP{queue: q, origin: origin, host: u.Host, verify: verify, lanes: make(map[string]*httpLane), now: time.Now, longest: 1024}, nil
 }
 
 func (h *offlineHTTP) acquire(client string) (func(), bool) {
@@ -61,7 +62,7 @@ func (h *offlineHTTP) acquire(client string) (func(), bool) {
 		h.lanes[client] = l
 	}
 	limit := 120
-	if client == "" {
+	if client == "" || client == openLane {
 		limit = 60
 	}
 	if len(l.recent) >= limit || l.bodies >= 4 {
@@ -73,7 +74,7 @@ func (h *offlineHTTP) acquire(client string) (func(), bool) {
 }
 func (h *offlineHTTP) caller(r *http.Request) (Principal, bool) {
 	auth := r.Header.Values("Authorization")
-	if len(auth) != 1 || len(auth[0]) > 1024 {
+	if len(auth) != 1 || len(auth[0]) > h.longest {
 		return Principal{}, false
 	}
 	scheme, token, ok := strings.Cut(auth[0], " ")

@@ -150,7 +150,7 @@ func TestLegacyResearch(t *testing.T) {
 	if e != nil || string(b) != "temporary-only" {
 		t.Fatal("marker")
 	}
-	s := CaseService{DB: Store{filepath.Join(root, "state.sqlite3"), map[string]bool{"one": true}}, Cases: filepath.Join(root, "cases")}
+	s := CaseService{DB: Store{Path: filepath.Join(root, "state.sqlite3"), Projects: map[string]bool{"one": true}}, Cases: filepath.Join(root, "cases")}
 	q := probeQueue(s)
 	q.Daily["one"] = 100
 	var row struct {

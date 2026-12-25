@@ -146,8 +146,8 @@ func TestExecuteProcessExit(t *testing.T) {
 		if !fixtureRoot(dir) || !fixtureRoot(filepath.Dir(cases)) {
 			t.Fatal("marker")
 		}
-		s := CaseService{DB: Store{filepath.Join(dir, "state.sqlite3"), map[string]bool{"one": true}}, Cases: cases}
-		w := ResearchWorker{probeQueue(s), map[string]Principal{"client": researcher}}
+		s := CaseService{DB: Store{Path: filepath.Join(dir, "state.sqlite3"), Projects: map[string]bool{"one": true}}, Cases: cases}
+		w := ResearchWorker{Queue: probeQueue(s), Clients: map[string]Principal{"client": researcher}}
 		_, e := w.RunFixture(ctx, func(_ context.Context, _ string, check func() error) error {
 			if check() != nil {
 				t.Fatal("checkpoint")
@@ -193,7 +193,7 @@ func TestExecuteResumed(t *testing.T) {
 			t.Fatal(e)
 		}
 	}
-	w := ResearchWorker{q, map[string]Principal{"client": researcher}}
+	w := ResearchWorker{Queue: q, Clients: map[string]Principal{"client": researcher}}
 	r, e := w.RunFixture(ctx, func(_ context.Context, task string, check func() error) error {
 		if task != a.Task {
 			t.Error("task")

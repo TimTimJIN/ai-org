@@ -15,6 +15,12 @@ import (
 // RestartResearch reconciles only synthetic research jobs, never PC tasks,
 // case ownership, queued work, terminal evidence or a running server.
 func (s Store) RestartResearch(ctx context.Context) (int, error) {
+	return s.reconcile(ctx, "yes")
+}
+
+// reconcile ends the jobs that a stopped server left running, desktop work
+// included unless only research is asked for.
+func (s Store) reconcile(ctx context.Context, researchOnly string) (int, error) {
 	count := 0
 	e := s.whileStopped(func() error {
 		return s.changeJournal(ctx, func(db connection, root *os.Root) error {
@@ -22,13 +28,13 @@ func (s Store) RestartResearch(ctx context.Context) (int, error) {
 				return err
 			}
 			var ids []string
-			err := db.rows("SELECT id FROM jobs WHERE status='running' AND substr(profile,1,3)<>'pc:' ORDER BY id LIMIT 10001", func(b []byte) error {
+			err := db.rows("SELECT id FROM jobs WHERE status='running' AND (?<>'yes' OR substr(profile,1,3)<>'pc:') ORDER BY id LIMIT 10001", func(b []byte) error {
 				if len(ids) >= 10000 || !jobID.Match(b) {
 					return ErrStorage
 				}
 				ids = append(ids, string(b))
 				return ctx.Err()
-			})
+			}, researchOnly)
 			if err != nil {
 				return err
 			}

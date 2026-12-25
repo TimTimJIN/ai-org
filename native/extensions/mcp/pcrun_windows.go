@@ -65,12 +65,12 @@ func (pc pcRun) claim(ctx context.Context, w ResearchWorker, out *workerJob) (Wo
 }
 
 func (r *execution) readTask(db connection) ([]byte, error) {
-	if r.pc == nil {
-		if !r.worker.clientAllowed(r.job) {
+	if r.pc == nil || r.worker.Owner != nil {
+		if !r.worker.permitted(db, r.job) {
 			return nil, ErrDenied
 		}
 		b, e := r.job.runningTask(db)
-		if e != nil || !(ResearchInput{r.job.Case, r.job.Profile, "fixture", string(b)}).valid() {
+		if e != nil || r.pc != nil && string(b) != r.pc.Request.Task || r.pc == nil && !(ResearchInput{r.job.Case, r.job.Profile, "fixture", string(b)}).valid() {
 			return nil, ErrOperation
 		}
 		return b, nil
@@ -90,6 +90,9 @@ func (r *execution) actor() string {
 }
 
 func (r *execution) failureDetail() string {
+	if r.pc != nil && r.worker.engines != nil {
+		return "PC work did not complete; check the app, its login and usage limit on the PC. Not sent again."
+	}
 	if r.pc != nil {
 		return "PC fixture did not complete"
 	}

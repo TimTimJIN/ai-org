@@ -31,7 +31,10 @@ func (w ResearchWorker) runFixture(ctx context.Context, adapter FixtureAdapter, 
 func (w ResearchWorker) runBound(ctx context.Context, adapter FixtureAdapter, report FixtureReport, pc *pcRun) (WorkerStep, error) {
 	s := w.Queue.Service.DB
 	dir := filepath.Dir(s.Path)
-	if (adapter == nil && report == nil) || !fixtureRoot(dir) || !fixtureRoot(filepath.Dir(w.Queue.Service.Cases)) {
+	fixture := fixtureRoot(dir) && fixtureRoot(filepath.Dir(w.Queue.Service.Cases))
+	// Real cases are only for the running server, which asks for every approval.
+	live := w.engines != nil && w.Owner != nil && s.Held
+	if adapter == nil && report == nil && !live || !fixture && !live {
 		return WorkerStep{}, ErrStorage
 	}
 	var step WorkerStep
@@ -47,6 +50,13 @@ func (w ResearchWorker) runBound(ctx context.Context, adapter FixtureAdapter, re
 			return err
 		}
 		run := execution{worker: w, job: j, pc: pc}
+		if w.Owner != nil && j.desktop() {
+			// Without it the execution ends before the start.
+			run.pc = w.Owner.desktop(j)
+		}
+		if live {
+			adapter, report = nil, w.engines.report(j, w.Owner.Config)
+		}
 		status, detail := run.execute(ctx, adapter, report)
 		step.Status = status
 		// Stop requests cancel work, not the bounded terminal bookkeeping.

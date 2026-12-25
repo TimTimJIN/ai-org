@@ -22,7 +22,7 @@ CREATE TABLE cases(project TEXT,case_id TEXT);
 INSERT INTO requests VALUES('one',json_object('draft_id',printf('%032d',0)));` + preventDelete + ";"
 
 func testJournal(t *testing.T, extra string) Store {
-	return Store{seed(t, journalSchema+extra), map[string]bool{"one": true}}
+	return Store{Path: seed(t, journalSchema+extra), Projects: map[string]bool{"one": true}}
 }
 func TestConcurrentAudit(t *testing.T) {
 	ctx := context.Background()

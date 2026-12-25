@@ -17,6 +17,7 @@ type OfflineSession struct {
 	caller    Principal
 	phase     int
 	stateless bool
+	remote    *Remote
 }
 
 func (q ResearchQueue) OfflineSession(p Principal) *OfflineSession {
@@ -140,6 +141,9 @@ func emptyParams(raw []byte) bool {
 	return f != nil && (f["_meta"] == nil || object(f["_meta"]) != nil)
 }
 func (s *OfflineSession) request(ctx context.Context, id json.RawMessage, method string, params []byte) []byte {
+	if s.remote != nil {
+		return s.remote.request(ctx, s.caller, id, method, params)
+	}
 	switch method {
 	case "ping":
 		if !emptyParams(params) {

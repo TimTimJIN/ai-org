@@ -19,7 +19,7 @@ func contractFixture(t *testing.T) ResearchQueue {
 	if e != nil {
 		t.Fatal(e)
 	}
-	q := probeQueue(CaseService{DB: Store{filepath.Join(root, "state.sqlite3"), map[string]bool{"one": true}}, Cases: filepath.Join(root, "cases")})
+	q := probeQueue(CaseService{DB: Store{Path: filepath.Join(root, "state.sqlite3"), Projects: map[string]bool{"one": true}}, Cases: filepath.Join(root, "cases")})
 	q.Enabled["claude"] = true
 	q.Allowed["one"]["claude"] = true
 	return q
@@ -59,7 +59,7 @@ func TestContractWorkflow(t *testing.T) {
 	}
 	call("resume_case", map[string]string{"case_id": id, "request_id": pause["request_id"].(string), "direction": "continue"})
 	job := call("request_research", map[string]string{"case_id": id, "task": "test", "request_key": "job"})
-	worker := ResearchWorker{q, map[string]Principal{"client": p}}
+	worker := ResearchWorker{Queue: q, Clients: map[string]Principal{"client": p}}
 	if r, e := worker.RunReportFixture(ctx, syntheticReport); e != nil || r.Status != "completed" {
 		t.Fatal(r, e)
 	}

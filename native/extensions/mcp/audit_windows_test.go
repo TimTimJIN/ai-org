@@ -18,7 +18,7 @@ func TestLegacyAudit(t *testing.T) {
 	if err != nil || string(marker) != "temporary-only" {
 		t.Fatal("missing fixture")
 	}
-	s := Store{filepath.Join(dir, "state.sqlite3"), map[string]bool{"one": true}}
+	s := Store{Path: filepath.Join(dir, "state.sqlite3"), Projects: map[string]bool{"one": true}}
 	ctx := context.Background()
 	switch os.Getenv("AI_ORG_AUDIT_INVALID") {
 	case "maintenance":

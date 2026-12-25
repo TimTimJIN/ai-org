@@ -116,6 +116,8 @@ func dispatch(args []string, out io.Writer, openDesktop func(catalog.Catalog) er
 			return relayRun(args[1:], out)
 		}
 		return relay.Command(args[1:], os.Stdin, out)
+	case "mcp":
+		return mcpCommand(args[1:], os.Stdin, out)
 	case "dev":
 		return (dev.Runtime{ReadToken: readToken, Finish: finish}).Run(args[1:], os.Stdin, out)
 	case "snapshot", "review-note", "recover", "work-state", "confirm-direction", "history":

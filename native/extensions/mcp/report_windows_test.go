@@ -120,8 +120,8 @@ func TestLegacyReport(t *testing.T) {
 	if !fixtureRoot(root) {
 		t.Fatal("fixture")
 	}
-	s := CaseService{DB: Store{filepath.Join(root, "state.sqlite3"), map[string]bool{"one": true}}, Cases: filepath.Join(root, "cases")}
-	w := ResearchWorker{probeQueue(s), map[string]Principal{"client": researcher}}
+	s := CaseService{DB: Store{Path: filepath.Join(root, "state.sqlite3"), Projects: map[string]bool{"one": true}}, Cases: filepath.Join(root, "cases")}
+	w := ResearchWorker{Queue: probeQueue(s), Clients: map[string]Principal{"client": researcher}}
 	r, e := w.RunReportFixture(context.Background(), syntheticReport)
 	if e != nil || r.Status != "completed" {
 		t.Fatal(r, e)

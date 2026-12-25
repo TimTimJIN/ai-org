@@ -77,7 +77,7 @@ func TestLegacyReadService(t *testing.T) {
 	if e != nil || json.Unmarshal(data, &cases) != nil || len(cases) == 0 {
 		t.Fatal("cases")
 	}
-	s := Store{filepath.Join(dir, "state.sqlite3"), map[string]bool{"one": true, "two": true}}
+	s := Store{Path: filepath.Join(dir, "state.sqlite3"), Projects: map[string]bool{"one": true, "two": true}}
 	for i, c := range cases {
 		p := Principal{"one", "client", nil}
 		if c.Allowed {

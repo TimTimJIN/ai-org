@@ -140,7 +140,7 @@ func TestLegacyPublish(t *testing.T) {
 	if e != nil || string(b) != "temporary-only" {
 		t.Fatal("marker")
 	}
-	svc := CaseService{DB: Store{filepath.Join(root, "state.sqlite3"), map[string]bool{"one": true}}, Cases: filepath.Join(root, "cases")}
+	svc := CaseService{DB: Store{Path: filepath.Join(root, "state.sqlite3"), Projects: map[string]bool{"one": true}}, Cases: filepath.Join(root, "cases")}
 	id, e := svc.PublishLocal(context.Background(), "one", fixtureCase, "照合.bin")
 	if e != nil || !jobID.MatchString(id) {
 		t.Fatal("publish", e)

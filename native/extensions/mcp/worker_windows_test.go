@@ -15,7 +15,7 @@ func workerFixture(t *testing.T) (ResearchWorker, ResearchInput, string) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	return ResearchWorker{q, map[string]Principal{"client": researcher}}, a, r.ID
+	return ResearchWorker{Queue: q, Clients: map[string]Principal{"client": researcher}}, a, r.ID
 }
 func TestWorkerRace(t *testing.T) {
 	w, _, id := workerFixture(t)
@@ -139,8 +139,8 @@ func TestLegacyWorker(t *testing.T) {
 	if e != nil || string(b) != "temporary-only" {
 		t.Fatal("marker")
 	}
-	s := CaseService{DB: Store{filepath.Join(root, "state.sqlite3"), map[string]bool{"one": true}}, Cases: filepath.Join(root, "cases")}
-	w := ResearchWorker{probeQueue(s), map[string]Principal{"client": researcher}}
+	s := CaseService{DB: Store{Path: filepath.Join(root, "state.sqlite3"), Projects: map[string]bool{"one": true}}, Cases: filepath.Join(root, "cases")}
+	w := ResearchWorker{Queue: probeQueue(s), Clients: map[string]Principal{"client": researcher}}
 	var queued QueuedJob
 	b, e = os.ReadFile(filepath.Join(root, "queued.json"))
 	if e != nil || json.Unmarshal(b, &queued) != nil {

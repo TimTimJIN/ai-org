@@ -68,16 +68,27 @@ func (s Store) ArchiveWhileStopped(ctx context.Context) (ArchiveResult, error) {
 	return result, e
 }
 func (s Store) whileStopped(fn func() error) error {
-	lock := filepath.Join(filepath.Dir(s.Path), "server.lock")
-	f, err := os.OpenFile(lock, os.O_RDWR|os.O_CREATE, 0600)
+	if s.Held {
+		return fn()
+	}
+	f, err := s.lock()
 	if err != nil {
-		return ErrStorage
+		return err
 	}
 	defer f.Close()
+	return fn()
+}
+
+func (s Store) lock() (*os.File, error) {
+	f, err := os.OpenFile(filepath.Join(filepath.Dir(s.Path), "server.lock"), os.O_RDWR|os.O_CREATE, 0600)
+	if err != nil {
+		return nil, ErrStorage
+	}
 	var ov syscall.Overlapped
 	ok, _, _ := kernel.NewProc("LockFileEx").Call(f.Fd(), 3, 0, 1, 0, uintptr(unsafe.Pointer(&ov)))
 	if ok == 0 {
-		return ErrStorage
+		f.Close()
+		return nil, ErrStorage
 	}
-	return fn()
+	return f, nil
 }

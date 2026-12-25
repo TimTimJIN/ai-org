@@ -20,7 +20,7 @@ func TestRegistration(t *testing.T) {
 		if tc.owner != "" {
 			sql += fmt.Sprintf("INSERT INTO cases VALUES('%s','case-%s');", tc.owner, id)
 		}
-		s := Store{seed(t, sql), map[string]bool{"one": true, "two": true}}
+		s := Store{Path: seed(t, sql), Projects: map[string]bool{"one": true, "two": true}}
 		p := Principal{"one", "client", []string{"cases:read"}}
 		got, e := s.GetRegistration(context.Background(), p, "one", id)
 		if e != nil || got.DraftID != id || got.Status != tc.status {

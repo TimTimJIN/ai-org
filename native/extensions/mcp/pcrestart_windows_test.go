@@ -19,11 +19,11 @@ func TestPCRestartCrash(t *testing.T) {
 			t.Fatal("input")
 		}
 		cases := os.Getenv("AI_ORG_PC_CASES")
-		s := CaseService{DB: Store{filepath.Join(dir, "state.sqlite3"), map[string]bool{"one": true}}, Cases: cases}
+		s := CaseService{DB: Store{Path: filepath.Join(dir, "state.sqlite3"), Projects: map[string]bool{"one": true}}, Cases: cases}
 		q := probeQueue(s)
 		q.Enabled["pc:codex"] = true
 		q.Allowed["one"]["pc:codex"] = true
-		w := ResearchWorker{q, map[string]Principal{"client": {"one", "client", []string{"research:run", "pc:run"}}}}
+		w := ResearchWorker{Queue: q, Clients: map[string]Principal{"client": {"one", "client", []string{"research:run", "pc:run"}}}}
 		_, e := w.runPCFixture(ctx, pc, func(_ context.Context, _ string, check func() error) error {
 			if check() != nil {
 				t.Fatal("checkpoint")

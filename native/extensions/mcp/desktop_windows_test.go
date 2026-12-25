@@ -74,7 +74,7 @@ func TestPCAppOutput(t *testing.T) {
 			if e != nil {
 				t.Fatal(e)
 			}
-			w := ResearchWorker{q, map[string]Principal{"client": p}}
+			w := ResearchWorker{Queue: q, Clients: map[string]Principal{"client": p}}
 			pc := pcRun{job.ID, a, permit}
 			ext := ".md"
 			var step WorkerStep
@@ -126,7 +126,7 @@ func TestPCAppPause(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	w := ResearchWorker{q, map[string]Principal{"client": p}}
+	w := ResearchWorker{Queue: q, Clients: map[string]Principal{"client": p}}
 	calls := 0
 	step, e := w.runAppFixture(ctx, pcRun{job.ID, a, permit}, func(_ context.Context, app, nonce, prompt string) (string, error) {
 		calls++

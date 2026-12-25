@@ -27,7 +27,7 @@ func TestPCSpreadsheet(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	w := ResearchWorker{q, map[string]Principal{"client": p}}
+	w := ResearchWorker{Queue: q, Clients: map[string]Principal{"client": p}}
 	pc := pcRun{job.ID, a, permit}
 	step, e := w.runOfficeFixture(ctx, pc)
 	if e != nil || step.Status != "completed" {

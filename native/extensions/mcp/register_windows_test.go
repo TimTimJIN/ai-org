@@ -101,7 +101,7 @@ func TestLegacyRegister(t *testing.T) {
 	if e != nil || string(b) != "temporary-only" {
 		t.Fatal("marker")
 	}
-	s := CaseService{DB: Store{filepath.Join(root, "state.sqlite3"), map[string]bool{"one": true}}, Cases: filepath.Join(root, "cases")}
+	s := CaseService{DB: Store{Path: filepath.Join(root, "state.sqlite3"), Projects: map[string]bool{"one": true}}, Cases: filepath.Join(root, "cases")}
 	var row struct {
 		Input    RegisterInput
 		Expected Receipt
@@ -132,7 +132,7 @@ func TestRegisterCrash(t *testing.T) {
 		if b, e := os.ReadFile(filepath.Join(dir, "synthetic.marker")); e != nil || string(b) != "crash-only" {
 			t.Fatal("fixture")
 		}
-		svc := CaseService{DB: Store{filepath.Join(dir, "state.sqlite3"), map[string]bool{"one": true}}, Cases: filepath.Join(dir, "cases")}
+		svc := CaseService{DB: Store{Path: filepath.Join(dir, "state.sqlite3"), Projects: map[string]bool{"one": true}}, Cases: filepath.Join(dir, "cases")}
 		e := svc.DB.changeJournal(ctx, func(db connection, _ *os.Root) error {
 			if _, e := svc.registerOnce(db, "one", a); e != nil {
 				return e

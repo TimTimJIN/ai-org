@@ -18,7 +18,7 @@ func commandHelp(args []string) (string, bool) {
 		return "", false
 	}
 	if len(args) == 1 {
-		return "使い方: ai-org <コマンド> [引数]\n案件操作: start / status / guard / pause-ack / finish / report\n上記の詳細は ai-org <コマンド> --help\nその他: create / queue-draft / draft-status / confirm-draft / search / details / comment / acknowledge / handoff / snapshot / review-note / recover / work-state / confirm-direction / history / knowledge / desktop / autopilot / relay / dev", true
+		return "使い方: ai-org <コマンド> [引数]\n案件操作: start / status / guard / pause-ack / finish / report\n上記の詳細は ai-org <コマンド> --help\nその他: create / queue-draft / draft-status / confirm-draft / search / details / comment / acknowledge / handoff / snapshot / review-note / recover / work-state / confirm-direction / history / knowledge / desktop / autopilot / relay / mcp / dev", true
 	}
 	const shared = " --case <案件ID> [--token-file <ファイル>]"
 	prefix := "使い方: ai-org " + args[0]

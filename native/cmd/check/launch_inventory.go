@@ -147,6 +147,10 @@ func auditLaunches(tools []string) error {
 	}
 	slices.Sort(got)
 	want := []string{
+		// Opens the enrolment page in the default browser, by a fixed Windows program.
+		"cmd/ai-org/mcp_windows.go os/exec.Command dynamic",
+		// Runs the built-in screen script with Windows PowerShell; no Python.
+		"cmd/ai-org/mcp_windows.go os/exec.CommandContext dynamic",
 		"cmd/forward/finish_windows.go os/exec.Command dynamic",
 		"cmd/forward/finish_windows.go os/exec.Command dynamic",
 		"cmd/forward/guard_windows.go os/exec.Command dynamic",
@@ -160,6 +164,6 @@ func auditLaunches(tools []string) error {
 	if !slices.Equal(got, want) {
 		return fmt.Errorf("review route launch sites: %v", got)
 	}
-	fmt.Printf("Route launch inventory: %d tools, %d local packages, %d references (4 Git, 1 dynamic job, 1 dynamic launcher, 1 guard, 1 finish, 1 routine)\n", len(tools), len(local), len(got))
+	fmt.Printf("Route launch inventory: %d tools, %d local packages, %d references (4 Git, 1 dynamic job, 1 dynamic launcher, 1 guard, 1 finish, 1 routine, 1 browser, 1 screen)\n", len(tools), len(local), len(got))
 	return nil
 }

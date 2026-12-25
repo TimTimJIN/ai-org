@@ -35,6 +35,7 @@ type Job struct {
 type Store struct {
 	Path     string
 	Projects map[string]bool
+	Held     bool // This process has the lock of the server already.
 }
 
 func (s Store) readAllowed(principal Principal, project, id string) bool {
@@ -50,6 +51,13 @@ func (s Store) actionAllowed(principal Principal, project, action string) bool {
 	}
 	if action == "request_pc_task" {
 		return s.actionAllowed(principal, project, "request_research") && slices.Contains(principal.Scopes, "pc:run")
+	}
+	if action == "propose_pc_task" {
+		for _, scope := range baseScopes {
+			if !slices.Contains(principal.Scopes, scope) {
+				return false
+			}
+		}
 	}
 	if action == "request_research" {
 		required = "research:run"

@@ -17,7 +17,7 @@ func queuedPC(t *testing.T) (ResearchWorker, pcRun) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	return ResearchWorker{q, map[string]Principal{p.ClientID: p}}, pcRun{r.ID, a, approval}
+	return ResearchWorker{Queue: q, Clients: map[string]Principal{p.ClientID: p}}, pcRun{r.ID, a, approval}
 }
 
 func TestPCRunRace(t *testing.T) {

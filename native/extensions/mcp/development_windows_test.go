@@ -21,7 +21,7 @@ func developmentCase(t *testing.T, op string) (ResearchWorker, pcRun, string) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	return ResearchWorker{q, map[string]Principal{"client": p}}, pcRun{job.ID, a, permit}, filepath.Join(q.Service.Cases, a.Case, "outputs", op+"-"+job.ID+".md")
+	return ResearchWorker{Queue: q, Clients: map[string]Principal{"client": p}}, pcRun{job.ID, a, permit}, filepath.Join(q.Service.Cases, a.Case, "outputs", op+"-"+job.ID+".md")
 }
 
 func TestPCDevelopment(t *testing.T) {

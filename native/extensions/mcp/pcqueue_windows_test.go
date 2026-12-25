@@ -45,7 +45,7 @@ func TestPCQueueRace(t *testing.T) {
 			t.Error("duplicate")
 		}
 	}
-	w := ResearchWorker{q, map[string]Principal{"client": p}}
+	w := ResearchWorker{Queue: q, Clients: map[string]Principal{"client": p}}
 	if _, e := w.ClaimNext(ctx); e != ErrUnavailable {
 		t.Fatal("research worker claimed PC task", e)
 	}

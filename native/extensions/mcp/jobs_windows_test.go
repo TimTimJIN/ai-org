@@ -53,7 +53,7 @@ func TestLegacyJob(t *testing.T) {
 	if path == "" {
 		t.Skip("isolated Python fixture only")
 	}
-	s := Store{path, map[string]bool{"one": true, "two": true}}
+	s := Store{Path: path, Projects: map[string]bool{"one": true, "two": true}}
 	for i, project := range []string{"one", "two"} {
 		p := Principal{project, "client", []string{"cases:read"}}
 		id := strings.Repeat(string(rune('1'+i)), 32)

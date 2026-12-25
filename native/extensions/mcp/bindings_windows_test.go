@@ -17,7 +17,7 @@ func TestBindingLostResponse(t *testing.T) {
 		if b, e := os.ReadFile(filepath.Join(dir, "synthetic.marker")); e != nil || string(b) != "crash-only" {
 			t.Fatal("marker")
 		}
-		svc := CaseService{DB: Store{filepath.Join(dir, "state.sqlite3"), map[string]bool{"one": true}}, Cases: filepath.Join(dir, "cases")}
+		svc := CaseService{DB: Store{Path: filepath.Join(dir, "state.sqlite3"), Projects: map[string]bool{"one": true}}, Cases: filepath.Join(dir, "cases")}
 		switch os.Getenv("AI_ORG_LOST_REPLY_STEP") {
 		case "register":
 			if r, e := svc.Register(ctx, p, "one", a); e != nil || r != want {
