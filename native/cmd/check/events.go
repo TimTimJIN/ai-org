@@ -25,6 +25,14 @@ func standalonePlan(env func(string) string) map[string]string {
 		"internal/editing/TestLegacyRoundTrip":                "skip",
 	}
 	plan["cmd/ai-org/TestQueueSyntheticChild"] = "skip"
+	for _, mode := range strings.Fields("busy-relay pin-impl pin-review reader-remains") {
+		plan["cmd/ai-org/TestQueueRelayStep/"+mode] = "pass"
+	}
+	for _, mode := range strings.Fields("missing replaced edited writer") {
+		plan["extensions/autopilot/TestPinRejectsStaleRelay/"+mode] = "pass"
+	}
+	plan["extensions/autopilot/TestReleaseRelay"] = "pass"
+	plan["extensions/autopilot/TestRelayCheckedHandleBlocksReplacement"] = "pass"
 	for _, mode := range strings.Fields("ok interrupt review-interrupt exit review-exit truncated") {
 		plan["cmd/ai-org/TestQueueRelayStep/process-"+mode] = "pass"
 	}
@@ -69,6 +77,16 @@ func checkEvents(raw io.Reader, out io.Writer, plan map[string]string) error {
 		key, ok := strings.CutPrefix(e.Package+"/"+e.Test, "ai-org/native/")
 		if !ok {
 			return fmt.Errorf("unexpected package: %s", e.Package)
+		}
+		// A subtest belongs to the test name, never to the package path.
+		if plan[key] != "" {
+			name := key
+			if i := strings.Index(key, "/Test"); i >= 0 {
+				name = key[i+1:]
+			}
+			if e.Test != name {
+				return fmt.Errorf("unexpected package/test boundary: %s", key)
+			}
 		}
 		if seen[key] {
 			return fmt.Errorf("duplicate result: %s", key)

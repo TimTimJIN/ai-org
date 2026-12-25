@@ -27,7 +27,7 @@ func TestStandaloneResults(t *testing.T) {
 				count++
 			}
 		}
-		if len(p) != 36 || (value == "" && count != 24) || (value == "1" && count != 21) {
+		if len(p) != 46 || (value == "" && count != 24) || (value == "1" && count != 21) {
 			t.Fatal(value, count)
 		}
 	}
@@ -61,7 +61,7 @@ func TestEachExpectedResult(t *testing.T) {
 			for _, change := range []string{"normal", "omit", "fail", "invert", "rename"} {
 				var raw strings.Builder
 				for key, action := range plan {
-					i := strings.LastIndex(key, "/")
+					i := strings.Index(key, "/Test")
 					pkg, name := "ai-org/native", key
 					if i >= 0 {
 						pkg += "/" + key[:i]
@@ -91,5 +91,24 @@ func TestEachExpectedResult(t *testing.T) {
 				}
 			}
 		}
+	}
+}
+
+func TestRelayEvidence(t *testing.T) {
+	for _, group := range []struct{ prefix, tests string }{
+		{"cmd/ai-org/TestQueueRelayStep/", "busy-relay pin-impl pin-review reader-remains"},
+		{"extensions/autopilot/TestPinRejectsStaleRelay/", "missing replaced edited writer"},
+		{"extensions/autopilot/", "TestReleaseRelay TestRelayCheckedHandleBlocksReplacement"},
+	} {
+		for _, name := range strings.Fields(group.tests) {
+			key := group.prefix + name
+			if standalonePlan(func(string) string { return "" })[key] != "pass" {
+				t.Errorf("not required: %s", key)
+			}
+		}
+	}
+	raw := `{"Package":"ai-org/native/cmd/ai-org/TestQueueRelayStep","Test":"pin-review","Action":"pass"}`
+	if checkEvents(strings.NewReader(raw), io.Discard, map[string]string{"cmd/ai-org/TestQueueRelayStep/pin-review": "pass"}) == nil {
+		t.Error("package boundary mismatch")
 	}
 }
