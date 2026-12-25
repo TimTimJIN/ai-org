@@ -17,6 +17,20 @@ import (
 )
 
 func autopilotCommand(args []string, out io.Writer) error {
+	if len(args) == 4 && args[0] == "tick" {
+		if args[1] == "--dry-run" && args[2] == "--queue" {
+			args = []string{"tick", "--queue", args[3], "--dry-run"}
+		}
+		if args[1] == "--queue" && args[3] == "--dry-run" {
+			return withQueue(args, out, func(root *os.Root, cases string, args []string, out io.Writer) error {
+				d, err := previewQueue(root, cases, args[2], time.Now)
+				if err != nil {
+					return err
+				}
+				return json.NewEncoder(out).Encode(d)
+			})
+		}
+	}
 	if len(args) == 3 && args[0] == "queue-end" {
 		return endQueueCommand(args, out)
 	}
@@ -203,6 +217,17 @@ func inspectQueueCommand(root *os.Root, cases string, args []string, out io.Writ
 		autopilot.Plan
 		Git string `json:"git"`
 	}{plan, fingerprint})
+}
+
+func previewQueue(root *os.Root, cases, id string, now func() time.Time) (autopilot.Decision, error) {
+	return autopilot.PreviewQueue(root, id, now, func(project string) bool {
+		eligible := func() bool { return dev.MatchesCase(project, id, filepath.Dir(cases)) && caseAvailable(cases, id) }
+		if !eligible() {
+			return false
+		}
+		state, err := dev.ReadLaunchState(project)
+		return err == nil && state.Recheck() == nil && eligible()
+	})
 }
 
 func dryRunQueueCommand(root *os.Root, cases string, args []string, out io.Writer) error {

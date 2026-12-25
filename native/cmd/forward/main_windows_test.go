@@ -112,6 +112,12 @@ func TestForward(t *testing.T) {
 			if json.Unmarshal(probe(exe, "tick", "--dry-run"), &d) != nil || d.Action != "none" || d.Why != "stop" {
 				t.Fatal("tick")
 			}
+			for _, args := range [][]string{{"tick", "--queue", sampleID, "--dry-run"}, {"tick", "--dry-run", "--queue", sampleID}} {
+				var q struct{ Action, Why, Case string }
+				if json.Unmarshal(probe(exe, args...), &q) != nil || q.Action != "none" || q.Why != "stopped" || q.Case != sampleID {
+					t.Fatal("queue preview")
+				}
+			}
 		}
 		files, e := os.ReadDir(root)
 		if e != nil || len(files) != 2 {
@@ -139,7 +145,7 @@ func TestReadOnlyNames(t *testing.T) {
 }
 
 func TestAutopilotDenied(t *testing.T) {
-	for _, args := range [][]string{nil, {"tick"}, {"tick", "--log"}, {"tick", "--dry-run", "--log"}, {"tick", "--live"}, {"status", "--case", sampleID}, {"controls", "--case", "invalid"}, {"controls", "--case", sampleID, "extra"}, {"queue-begin", sampleID}, {"doctor", "--live"}, {"autopilot", "tick", "--dry-run"}, {"recover", "--case", sampleID}} {
+	for _, args := range [][]string{nil, {"tick", "--queue", sampleID}, {"tick", "--queue", sampleID, "--log"}, {"tick", "--queue", "bad", "--dry-run"}, {"tick", "--dry-run", "--queue", "bad"}, {"tick", "--queue", sampleID, "--dry-run", "--log"}, {"tick"}, {"tick", "--log"}, {"tick", "--dry-run", "--log"}, {"tick", "--live"}, {"status", "--case", sampleID}, {"controls", "--case", "invalid"}, {"controls", "--case", sampleID, "extra"}, {"queue-begin", sampleID}, {"doctor", "--live"}, {"autopilot", "tick", "--dry-run"}, {"recover", "--case", sampleID}} {
 		if v, e := forwarded("autopilot.exe", args); e == nil || v != nil {
 			t.Fatal(args)
 		}

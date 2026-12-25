@@ -337,6 +337,17 @@ func checkRelayBinding(t *testing.T, project, id string) {
 			if mode == "busy" {
 				check(t, cases.WriteFile(id+"/relay/RUNNING", []byte("other"), 0600))
 			}
+			switch mode {
+			case "clean", "busy", "wrong-case", "second":
+				d, err := previewQueue(root, cases.Name(), id, host.Now)
+				check(t, err)
+				if (d.Action == "would_run") != (mode == "clean" || mode == "second") || d.Case != id || calls != 0 {
+					t.Fatalf("prediction %v", d)
+				}
+				if _, err := root.Lstat("results"); !os.IsNotExist(err) {
+					t.Fatal("preview created results")
+				}
+			}
 			h, s, e := bindQueueRelay(host, step, project, fingerprint)
 			if mode == "fingerprint" || mode == "wrong-case" || mode == "busy" || mode == "stale" || mode == "no-selection" || mode == "pending-selection" {
 				if e == nil {

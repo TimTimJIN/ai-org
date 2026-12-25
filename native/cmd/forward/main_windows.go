@@ -80,6 +80,14 @@ func destination(data string) (string, error) {
 // Never dispatch an unqualified tick or accept arbitrary native arguments.
 func forwarded(name string, args []string) ([]string, error) {
 	if strings.EqualFold(name, "autopilot.exe") {
+		if len(args) == 4 && args[0] == "tick" {
+			if args[1] == "--queue" && caseName.MatchString(args[2]) && args[3] == "--dry-run" {
+				return []string{"autopilot", "tick", "--queue", args[2], "--dry-run"}, nil
+			}
+			if args[1] == "--dry-run" && args[2] == "--queue" && caseName.MatchString(args[3]) {
+				return []string{"autopilot", "tick", "--queue", args[3], "--dry-run"}, nil
+			}
+		}
 		if len(args) == 2 && args[0] == "tick" && args[1] == "--dry-run" {
 			return []string{"autopilot", "tick", "--dry-run"}, nil
 		}
