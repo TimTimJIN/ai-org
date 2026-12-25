@@ -196,9 +196,18 @@ func (c Catalog) Details(id string) (Record, error) {
 	if !utf8.Valid(status) {
 		return nil, errors.New("STATUS.md の文字コードが不正です。")
 	}
-	names, e := s.List("feedback")
+	comments, warnings, e := feedback(s)
 	if e != nil {
 		return nil, e
+	}
+	return Record{"task": t, "status": string(status), "comments": comments, "warnings": warnings}, nil
+}
+
+// feedback reads the comments with the report of each, oldest first.
+func feedback(s *casestore.Store) ([]Record, []string, error) {
+	names, e := s.List("feedback")
+	if e != nil {
+		return nil, nil, e
 	}
 	comments := []Record{}
 	warnings := []string{}
@@ -206,14 +215,14 @@ func (c Catalog) Details(id string) (Record, error) {
 		key := strings.TrimSuffix(strings.TrimPrefix(name, "feedback/"), ".json")
 		r, digest, e := comment(s, key)
 		if e != nil {
-			return nil, e
+			return nil, nil, e
 		}
 		delete(r, "report")
 		r["application"] = "未報告"
 		raw, e := s.Read("feedback/applied/" + key + ".json")
 		if !errors.Is(e, os.ErrNotExist) {
 			receipt, err := object(raw)
-			ok := e == nil && err == nil && receipt["case_id"] == id && receipt["comment_id"] == key && receipt["comment_hash"] == digest && receipt["status"] == "reported"
+			ok := e == nil && err == nil && receipt["case_id"] == s.CaseID() && receipt["comment_id"] == key && receipt["comment_hash"] == digest && receipt["status"] == "reported"
 			for _, k := range []string{"agent", "note", "created_at"} {
 				v, _ := receipt[k].(string)
 				ok = ok && v != ""
@@ -228,5 +237,5 @@ func (c Catalog) Details(id string) (Record, error) {
 		comments = append(comments, r)
 	}
 	sort.SliceStable(comments, func(i, j int) bool { return comments[i]["created_at"].(string) < comments[j]["created_at"].(string) })
-	return Record{"task": t, "status": string(status), "comments": comments, "warnings": warnings}, nil
+	return comments, warnings, nil
 }

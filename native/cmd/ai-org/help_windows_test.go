@@ -12,7 +12,7 @@ import (
 
 func TestSessionUsage(t *testing.T) {
 	t.Setenv("AI_ORG_DATA", "relative")
-	for _, cmd := range []string{"", "report", "start", "status", "guard", "pause-ack", "finish"} {
+	for _, cmd := range []string{"", "report", "attention", "start", "status", "guard", "pause-ack", "finish"} {
 		for _, flag := range []string{"-h", "--help"} {
 			args := []string{flag}
 			if cmd != "" {
@@ -22,7 +22,7 @@ func TestSessionUsage(t *testing.T) {
 			if e := run(args, &out); e != nil || !strings.Contains(out.String(), "使い方: ai-org "+cmd) {
 				t.Fatal(args, e)
 			}
-			if cmd != "" && cmd != "report" && !strings.Contains(out.String(), "--token-file") {
+			if cmd != "" && cmd != "report" && cmd != "attention" && !strings.Contains(out.String(), "--token-file") {
 				t.Fatal(cmd)
 			}
 		}

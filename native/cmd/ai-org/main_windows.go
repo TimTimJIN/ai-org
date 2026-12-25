@@ -126,6 +126,8 @@ func dispatch(args []string, out io.Writer, openDesktop func(catalog.Catalog) er
 		return knowledgeCommand(args[1:], out)
 	case "report":
 		return reportCommand(args, out)
+	case "attention":
+		return attentionCommand(args, out)
 	case "create", "queue-draft", "draft-status", "confirm-draft", "search", "details", "comment", "acknowledge", "handoff":
 		return casesCommand(args, out)
 	}
