@@ -98,6 +98,8 @@ func (c config) pulse() error {
 
 // Fixed synthetic specifications only. A rearm cannot repeat a receipt.
 var catalog = map[string]string{
+	"grant":    "Synthetic offline scheduler. Implement pure Go package autopilot function ValidateWindow(raw []byte, expected string, now time.Time) bool. Require exactly one JSON object with exactly fields scope matching nonempty expected, starts and expires as strict whole second UTC strings YYYY-MM-DDTHH:MM:SSZ and revoked equal boolean false. Require starts <= now < expires and nonzero now. Reject duplicated decoded keys, invalid UTF8, null, unknown fields, extra content or >4096 bytes. Only checks scope/time, never establishes authenticity. Standard library only.",
+	"intent":   "Implement pure Go package autopilot function QueueIntent(job,project,revision,digest string,index int)(string,error). Produce a stable scope for manual approval by canonical length-prefixing each UTF8 field and decimal index with byte lengths and colon, prefixed by fixed literal queue-v1: then SHA256 lower hex. Reject empty, NUL, invalid UTF8 or over 4096 byte fields, digest not exactly 64 lower hex, negative index. This is a comparison key, not proof of approval.",
 	"dispatch": "Implement pure Go package autopilot function ParseQueueTick(args []string) (id string, preview bool, ok bool) as a shared strict command parser. Accept tick followed by exactly one --queue ID pair and exactly one of --dry-run (preview) or --log (execution request only), in either order. ID is case- followed by exactly 32 lower hex digits. No other options, combined flags, whitespace, aliases, duplicate flags or trailing arguments. Reject with empty ID and false flags. Parsing never authorizes execution.",
 	"receipt":  "Implement pure Go package autopilot function VerifyStepApproval(raw []byte, digest string,index int) bool to bind an independent approval to a queue step. Require exactly one JSON object with exactly fields digest matching the expected 64 lowercase hex digits and index matching expected nonnegative integer, and approved equal to boolean true. Reject null, unknown keys, duplicate keys including escaped names, invalid UTF8, trailing content and over 4096 bytes.",
 }
@@ -202,7 +204,7 @@ func (c config) tick() error {
 		return nil
 	}
 	var ids []string
-	for _, id := range []string{"dispatch", "receipt"} {
+	for _, id := range []string{"dispatch", "receipt", "grant", "intent"} {
 		if !exists(id+".proposal.txt") && !exists(id+".done") {
 			ids = append(ids, id)
 		}

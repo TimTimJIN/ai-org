@@ -138,3 +138,16 @@ func TestMonitor(t *testing.T) {
 		}
 	}
 }
+func TestNextOffers(t *testing.T) {
+	q := prompt([]string{"grant", "intent"})
+	for _, id := range []string{"grant", "intent"} {
+		if catalog[id] == "" || strings.Count(q, id+": ") != 1 {
+			t.Fatal("offer", id)
+		}
+	}
+	for _, id := range []string{"dispatch", "receipt"} {
+		if strings.Contains(q, id+": ") {
+			t.Fatal("completed")
+		}
+	}
+}

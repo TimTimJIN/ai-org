@@ -18,18 +18,17 @@ import (
 
 func autopilotCommand(args []string, out io.Writer) error {
 	if len(args) == 4 && args[0] == "tick" {
-		if args[1] == "--dry-run" && args[2] == "--queue" {
-			args = []string{"tick", "--queue", args[3], "--dry-run"}
+		id, preview, ok := autopilot.ParseQueueTick(args)
+		if !ok || !preview {
+			return autopilot.ErrBlocked
 		}
-		if args[1] == "--queue" && args[3] == "--dry-run" {
-			return withQueue(args, out, func(root *os.Root, cases string, args []string, out io.Writer) error {
-				d, err := previewQueue(root, cases, args[2], time.Now)
-				if err != nil {
-					return err
-				}
-				return json.NewEncoder(out).Encode(d)
-			})
-		}
+		return withQueue(args, out, func(root *os.Root, cases string, _ []string, out io.Writer) error {
+			d, err := previewQueue(root, cases, id, time.Now)
+			if err != nil {
+				return err
+			}
+			return json.NewEncoder(out).Encode(d)
+		})
 	}
 	if len(args) == 3 && args[0] == "queue-end" {
 		return endQueueCommand(args, out)

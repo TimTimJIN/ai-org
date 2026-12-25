@@ -137,3 +137,12 @@ func TestAutopilotDryRun(t *testing.T) {
 		t.Fatal("live enabled")
 	}
 }
+func TestQueueLogNotPublic(t *testing.T) {
+	id := "case-" + strings.Repeat("a", 32)
+	for _, args := range [][]string{{"tick", "--queue", id, "--log"}, {"tick", "--log", "--queue", id}} {
+		var out bytes.Buffer
+		if autopilotCommand(args, &out) != autopilot.ErrBlocked || out.Len() != 0 {
+			t.Fatal("public log request")
+		}
+	}
+}
