@@ -58,6 +58,9 @@ def grant(db, config, token, project, op):
 def authorized(db, config, job):
     if not job["profile"].startswith("pc:") or job["profile"][3:] not in ACTIONS:
         return False
+    import remote_pc
+    if remote_pc.authorized(db, config, job):
+        return True
     row = db.execute("""SELECT a.client, a.control_id FROM job_authority a
         JOIN pc_authority p ON p.id=a.id JOIN oauth o ON o.client=a.client
         WHERE p.id=? AND o.kind IN ('access','refresh') AND o.expires>?

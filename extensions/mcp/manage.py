@@ -36,6 +36,7 @@ def main(argv=None):
     init.add_argument("--project", default="default")
     init.add_argument("--port", type=int, default=8766)
     sub.add_parser("pending")
+    sub.add_parser("approve-remote")
     approve = sub.add_parser("approve")
     approve.add_argument("--request", required=True)
     approve.add_argument("--project", required=True)
@@ -97,7 +98,10 @@ def main(argv=None):
     config = load_config(path)
     state = State(config["state"])
     auth, service = OAuth(state, config), Service(state, config)
-    if args.command == "pending":
+    if args.command == "approve-remote":
+        import remote_pc
+        remote_pc.console(service)
+    elif args.command == "pending":
         with state.connect() as db:
             pending = []
             for row in db.execute("SELECT * FROM oauth WHERE kind='pending' AND expires>?", (time.time(),)):

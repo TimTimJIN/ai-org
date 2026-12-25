@@ -47,7 +47,7 @@ class Service:
         scopes = {"register_case": "cases:write", "confirm_case": "cases:write",
                   "list_cases": "cases:read", "get_progress": "cases:read",
                   "get_registration": "cases:read",
-                  "request_research": "research:run", "request_pc_task": "research:run", "get_job": "cases:read",
+                  "request_research": "research:run", "request_pc_task": "research:run", "propose_pc_task": "research:run", "get_job": "cases:read",
                   "list_artifacts": "artifacts:read", "get_artifact": "artifacts:read",
                   "pause_case": "cases:control", "resume_case": "cases:control"}
         actor = self.authorize(token, project, scopes[action])
@@ -61,6 +61,11 @@ class Service:
                 self.state.audit(actor, project, action, target, "ok")
                 return result
             with self.state.connect() as db:
+                if action == "propose_pc_task":
+                    import remote_pc
+                    proposal = remote_pc.propose(self, db, token, project, args)
+                    self.state.event(db, actor, project, action, target, proposal["status"])
+                    return proposal
                 family = None
                 if action == "request_pc_task":
                     family = pc_tasks.grant(db, self.config, token, project, args["operation"])
@@ -298,9 +303,13 @@ class Service:
             self.worker.join(timeout=15)
 
     def work(self):
+        cleanup = 0
         while not self.stop_event.wait(0.5):
             try:
                 with self.state.connect() as db:
+                    if time.monotonic() >= cleanup:
+                        db.execute("DELETE FROM oauth WHERE kind IN ('pc_pending','pc_one') AND expires<=?", (time.time(),))
+                        cleanup = time.monotonic() + 30
                     row = db.execute("SELECT * FROM jobs WHERE status='queued' ORDER BY created LIMIT 1").fetchone()
                     if not row:
                         continue
