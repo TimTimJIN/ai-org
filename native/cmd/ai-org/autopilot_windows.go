@@ -224,6 +224,23 @@ func caseAvailable(cases, id string) bool {
 			return false
 		}
 	}
+	return idleStore(store)
+}
+
+// During a delivery the host validates its own RUNNING and PENDING receipts.
+func caseIdle(cases, id string) bool {
+	store, e := casestore.Open(cases, id)
+	if e != nil {
+		return false
+	}
+	defer store.Close()
+	if _, e = store.Read("relay/STOP"); !errors.Is(e, os.ErrNotExist) {
+		return false
+	}
+	return idleStore(store)
+}
+
+func idleStore(store *casestore.Store) bool {
 	status, e := editing.New(store).Observe()
 	return e == nil && status.State == "active" && !status.Needs && status.Owner == nil
 }

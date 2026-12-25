@@ -2,14 +2,16 @@ package main
 
 import (
 	"ai-org/native/extensions/autopilot"
+	"ai-org/native/extensions/dev"
 	"ai-org/native/extensions/relay"
 	"context"
 	"os"
+	"path/filepath"
 	"time"
 )
 
-// RelayStep has no default transports. The caller must own the case relay
-// and check its permissions even while its own PENDING receipt is present.
+// RelayStep has no default transports. The host owns the case relay
+// lock. Permit checks case permissions before and during the reservation.
 type RelayStep struct {
 	Implementer   string
 	MaxInputChars int
@@ -44,4 +46,33 @@ func executeRelay(ctx context.Context, h autopilot.QueueHost, s RelayStep) (auto
 		}
 		return nil
 	})
+}
+
+// Bind an explicitly selected, clean checkout. A changed checkout requires
+// fresh selection. The caller still authorizes each turn; a queue entry alone
+// is never permission to send. ExecuteRelay owns RUNNING during delivery.
+func bindQueueRelay(h autopilot.QueueHost, step RelayStep, project, fingerprint string) (autopilot.QueueHost, RelayStep, error) {
+	blocked := func() (autopilot.QueueHost, RelayStep, error) {
+		return autopilot.QueueHost{}, RelayStep{}, autopilot.ErrBlocked
+	}
+	if h.Cases == nil || h.Root == nil || h.Ready != nil || h.Run != nil || step.Permit == nil || fingerprint == "" {
+		return blocked()
+	}
+	cases := h.Cases.Name()
+	data := filepath.Dir(cases)
+	if cases != filepath.Join(data, "cases") || h.Root.Name() != filepath.Join(data, "autopilot") || !caseAvailable(cases, h.Case) || !dev.MatchesCase(project, h.Case, data) {
+		return blocked()
+	}
+	state, err := dev.ReadLaunchState(project)
+	if err != nil || state.Fingerprint() != fingerprint {
+		return blocked()
+	}
+	h.Ready = func(dir string) bool {
+		return dir == project && dev.MatchesCase(dir, h.Case, data) && caseAvailable(cases, h.Case)
+	}
+	permit := step.Permit
+	step.Permit = func(j autopilot.Invocation) bool {
+		return j.Case == h.Case && j.Project == project && permit(j) && dev.MatchesCase(project, h.Case, data) && state.Recheck() == nil && caseIdle(cases, h.Case)
+	}
+	return h, step, nil
 }

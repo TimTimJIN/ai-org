@@ -1,15 +1,20 @@
 package autopilot
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"io"
 	"os"
+	"path/filepath"
+	"syscall"
+	"unsafe"
 )
 
 // ExecuteRelay owns the queue reservation and writes the immutable receipt.
-// The caller owns the case relay lock and must check allowed on each delivery.
+// The host reserves the case relay. The transport checks allowed on every delivery.
 func (h QueueHost) ExecuteRelay(ctx context.Context, permit func(Invocation) bool, deliver func(context.Context, *os.Root, Invocation, func() bool) error) (Position, error) {
 	if h.Run != nil || h.Cases == nil || !caseID.MatchString(h.Case) || permit == nil || deliver == nil {
 		return Position{}, ErrBlocked
@@ -19,14 +24,38 @@ func (h QueueHost) ExecuteRelay(ctx context.Context, permit func(Invocation) boo
 		return Position{}, ErrBlocked
 	}
 	defer dir.Close()
-	if present(dir, "STOP") || present(dir, "PENDING") {
+	if present(dir, "RUNNING") || present(dir, "STOP") || present(dir, "PENDING") {
 		return Position{}, ErrBlocked
 	}
-	h.Run = func(ctx context.Context, job Invocation) (string, error) {
-		allowed := func() bool {
-			return ctx.Err() == nil && permit(job) && job.permit() && !present(dir, "STOP") && ctx.Err() == nil
+	h.Run = func(ctx context.Context, job Invocation) (receipt string, failure error) {
+		if ctx.Err() != nil || !permit(job) || !job.permit() || present(dir, "STOP") || present(dir, "PENDING") {
+			return "", ErrBlocked
 		}
-		if !allowed() {
+		lock, err := json.Marshal(map[string]any{"run": job.Run, "pid": os.Getpid(), "at": h.Now().Format("2006-01-02T15:04:05")})
+		if err != nil {
+			return "", ErrBlocked
+		}
+		orig, err := exclusiveRecord(dir, "RUNNING", lock)
+		if err != nil {
+			return "", ErrBlocked
+		}
+		owned := func() bool {
+			st, e := dir.Lstat("RUNNING")
+			if e != nil || !st.Mode().IsRegular() || !os.SameFile(orig, st) || st.Size() != int64(len(lock)) {
+				return false
+			}
+			raw, e := read(dir, "RUNNING", "")
+			return e == nil && bytes.Equal(raw, lock)
+		}
+		defer func() {
+			if !releaseRelay(dir, orig, lock) {
+				receipt, failure = "", ErrBlocked
+			}
+		}()
+		allowed := func() bool {
+			return ctx.Err() == nil && permit(job) && job.permit() && owned() && !present(dir, "STOP") && ctx.Err() == nil
+		}
+		if !allowed() || present(dir, "PENDING") {
 			return "", ErrBlocked
 		}
 
@@ -37,7 +66,7 @@ func (h QueueHost) ExecuteRelay(ctx context.Context, permit func(Invocation) boo
 		if _, err := rand.Read(nonce[:]); err != nil {
 			return "", ErrBlocked
 		}
-		receipt := hex.EncodeToString(nonce[:])
+		receipt = hex.EncodeToString(nonce[:])
 		row, err := json.Marshal(map[string]string{"kind": "done", "outcome": "done", "run_id": receipt})
 		if err != nil {
 			return "", ErrBlocked
@@ -48,4 +77,49 @@ func (h QueueHost) ExecuteRelay(ctx context.Context, permit func(Invocation) boo
 		return receipt, nil
 	}
 	return h.Execute(ctx)
+}
+
+var setRelayFileInfo = syscall.NewLazyDLL("kernel32.dll").NewProc("SetFileInformationByHandle")
+
+// Verify and mark the same exclusive handle for deletion. A replacement
+// must never be removed by a later path-based unlink.
+func releaseRelay(dir *os.Root, original os.FileInfo, lock []byte) (ok bool) {
+	f := openOwnedRelay(dir, original, lock)
+	if f == nil {
+		return false
+	}
+	defer func() {
+		if f.Close() != nil {
+			ok = false
+		}
+	}()
+	const fileDispositionInfo = 4
+	remove := uint32(1)
+	r, _, _ := setRelayFileInfo.Call(f.Fd(), fileDispositionInfo, uintptr(unsafe.Pointer(&remove)), unsafe.Sizeof(remove))
+	return r != 0
+}
+
+func openOwnedRelay(dir *os.Root, original os.FileInfo, lock []byte) *os.File {
+	path := filepath.Join(dir.Name(), "RUNNING")
+	name, err := syscall.UTF16PtrFromString(path)
+	if err != nil {
+		return nil
+	}
+	const deleteAccess = 0x10000
+	h, err := syscall.CreateFile(name, syscall.GENERIC_READ|deleteAccess, 0, nil, syscall.OPEN_EXISTING, syscall.FILE_FLAG_OPEN_REPARSE_POINT, 0)
+	if err != nil {
+		return nil
+	}
+	f := os.NewFile(uintptr(h), path)
+	st, err := f.Stat()
+	if err != nil || !st.Mode().IsRegular() || !os.SameFile(st, original) || !singleLink(f) || st.Size() != int64(len(lock)) {
+		f.Close()
+		return nil
+	}
+	raw, err := io.ReadAll(io.LimitReader(f, int64(len(lock))+1))
+	if err != nil || !bytes.Equal(raw, lock) {
+		f.Close()
+		return nil
+	}
+	return f
 }

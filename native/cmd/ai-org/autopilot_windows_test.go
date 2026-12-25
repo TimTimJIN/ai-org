@@ -40,6 +40,7 @@ func TestAutopilotDryRun(t *testing.T) {
 	git("add", ".ai-org.json")
 	git("commit", "-q", "-m", "register")
 	preview("would_run")
+	t.Run("BoundRelay", func(t *testing.T) { checkRelayBinding(t, dir, id) })
 	r, e := os.OpenRoot(folder)
 	check(t, e)
 	defer r.Close()

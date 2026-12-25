@@ -2,12 +2,16 @@ package main
 
 import (
 	"ai-org/native/extensions/autopilot"
+	"ai-org/native/extensions/dev"
 	"ai-org/native/extensions/relay"
+	"ai-org/native/internal/casestore"
+	"ai-org/native/internal/editing"
 	"context"
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -22,7 +26,7 @@ func TestQueueRelayStep(t *testing.T) {
 		}
 		return err == nil
 	}
-	for _, mode := range []string{"ok", "reverse", "stop", "relay-stop", "pending", "deny", "lost", "cancel", "bad", "hold", "late", "elapsed", "foreign", "recreated", "owner", "missing", "receipt", "budget", "process-ok", "process-interrupt", "process-review-interrupt", "process-exit", "process-review-exit", "process-truncated"} {
+	for _, mode := range []string{"ok", "reverse", "stop", "relay-stop", "pending", "deny", "lost", "cancel", "bad", "hold", "late", "elapsed", "foreign", "recreated", "owner", "missing", "receipt", "budget", "process-ok", "process-interrupt", "process-review-interrupt", "process-exit", "process-review-exit", "process-truncated", "busy-relay", "lost-relay", "swap-relay", "edited-relay"} {
 		t.Run(mode, func(t *testing.T) {
 			open := func() *os.Root {
 				r, e := os.OpenRoot(t.TempDir())
@@ -67,6 +71,18 @@ func TestQueueRelayStep(t *testing.T) {
 					}
 					if sent == 1 {
 						switch mode {
+						case "lost-relay":
+							if err := cases.Remove(path + "RUNNING"); err != nil {
+								t.Fatal(err)
+							}
+						case "swap-relay":
+							b, e := cases.ReadFile(path + "RUNNING")
+							if e != nil || cases.Rename(path+"RUNNING", path+"prior-running") != nil {
+								t.Fatal("replace")
+							}
+							put(cases, path+"RUNNING", string(b))
+						case "edited-relay":
+							put(cases, path+"RUNNING", "foreign")
 						case "stop":
 							put(root, "STOP", "")
 						case "relay-stop":
@@ -117,6 +133,8 @@ func TestQueueRelayStep(t *testing.T) {
 			switch mode {
 			case "reverse":
 				s.Implementer = "claude-code"
+			case "busy-relay":
+				put(cases, path+"RUNNING", "foreign")
 			case "pending":
 				put(cases, path+"PENDING", "prior")
 			case "missing":
@@ -129,7 +147,7 @@ func TestQueueRelayStep(t *testing.T) {
 			expected := 1
 			if ok || strings.HasPrefix(mode, "process-review-") {
 				expected = 2
-			} else if mode == "pending" || mode == "missing" || mode == "budget" {
+			} else if mode == "pending" || mode == "missing" || mode == "budget" || mode == "busy-relay" {
 				expected = 0
 			}
 			if (err == nil) != ok || sent != expected {
@@ -146,6 +164,20 @@ func TestQueueRelayStep(t *testing.T) {
 				}
 			} else if state.Next != 0 || sent > 0 && !present(cases, path+"PENDING") {
 				t.Fatal("failed delivery")
+			}
+			switch mode {
+			case "busy-relay", "edited-relay":
+				if b, _ := cases.ReadFile(path + "RUNNING"); string(b) != "foreign" {
+					t.Fatal("lost foreign owner")
+				}
+			case "swap-relay":
+				if !present(cases, path+"RUNNING") {
+					t.Fatal("removed replacement")
+				}
+			default:
+				if present(cases, path+"RUNNING") {
+					t.Fatal("relay lock leak")
+				}
 			}
 			if mode == "foreign" {
 				if raw, _ := cases.ReadFile(path + "PENDING"); string(raw) != "unrelated" {
@@ -175,6 +207,108 @@ func TestQueueRelayStep(t *testing.T) {
 				}
 			}
 			t.Logf("scenario=%s sends=%d next=%d pending=%t", mode, sent, state.Next, present(cases, path+"PENDING"))
+		})
+	}
+}
+
+// Use the clean temporary checkout from the dry-run test, but separate queue
+// and case roots for each run. No model or user data is involved.
+func checkRelayBinding(t *testing.T, project, id string) {
+	state, err := dev.ReadLaunchState(project)
+	check(t, err)
+	for _, mode := range []string{"clean", "fingerprint", "wrong-case", "busy", "dirty", "pause", "revoked", "interloper"} {
+		t.Run(mode, func(t *testing.T) {
+			id := id
+			dir := t.TempDir()
+			open := func(name string) *os.Root {
+				path := filepath.Join(dir, name)
+				check(t, os.MkdirAll(path, 0700))
+				r, e := os.OpenRoot(path)
+				check(t, e)
+				t.Cleanup(func() { r.Close() })
+				return r
+			}
+			root, cases := open("autopilot"), open("cases")
+			if mode == "wrong-case" {
+				id = "case-ffffffffffffffffffffffffffffffff"
+			}
+			check(t, cases.MkdirAll(id+"/relay", 0700))
+			check(t, cases.WriteFile(id+"/TASK.json", []byte(fmt.Sprintf(`{"id":"%s","title":"sample","created_at":"t","objective":"o","acceptance":"a","schema_version":1}`, id)), 0600))
+			tasks, e := json.Marshal(map[string]any{"case": id, "project": project, "steps": []map[string]string{{"id": "one", "task": "fixture"}}})
+			check(t, e)
+			base := "queue-" + id
+			check(t, root.WriteFile(base+".json", tasks, 0600))
+			check(t, root.WriteFile(base+".state.json", []byte(fmt.Sprintf(`{"next":0,"pending":"","digest":"%x"}`, sha256.Sum256(tasks))), 0600))
+			host := autopilot.QueueHost{Root: root, Cases: cases, Case: id, Now: func() time.Time { return time.Date(2026, 12, 23, 2, 0, 0, 0, time.Local) }}
+			calls := 0
+			send := func(_ context.Context, target relay.Target, prompt string) (string, error) {
+				calls++
+				raw, e := cases.ReadFile(id + "/relay/RUNNING")
+				check(t, e)
+				var lock struct {
+					Run string
+					PID int
+				}
+				if json.Unmarshal(raw, &lock) != nil || lock.Run == "" || lock.PID != os.Getpid() {
+					t.Fatal("not reserved")
+				}
+				mark := "READY_FOR_REVIEW"
+				if target.Step == "review" {
+					mark = "APPROVED"
+				}
+				return "fixture\nRELAY: " + mark + " " + strings.Fields(prompt)[3], nil
+			}
+			step := RelayStep{Implementer: "codex", MaxInputChars: 4096, Codex: send, Claude: send, Permit: func(autopilot.Invocation) bool { return mode != "revoked" || calls == 0 }}
+			fingerprint := state.Fingerprint()
+			if mode == "fingerprint" {
+				fingerprint = "changed"
+			}
+			if mode == "busy" {
+				check(t, cases.WriteFile(id+"/relay/RUNNING", []byte("other"), 0600))
+			}
+			h, s, e := bindQueueRelay(host, step, project, fingerprint)
+			if mode == "fingerprint" || mode == "wrong-case" || mode == "busy" {
+				if e == nil {
+					t.Fatal("accepted invalid selection")
+				}
+				if calls != 0 {
+					t.Fatal("early delivery")
+				}
+				t.Logf("bind=%s refused before reservation sends=%d", mode, calls)
+				return
+			}
+			check(t, e)
+			switch mode {
+			case "dirty":
+				path := filepath.Join(project, "untracked.txt")
+				check(t, os.WriteFile(path, []byte("test"), 0600))
+				t.Cleanup(func() { check(t, os.Remove(path)) })
+			case "pause":
+				store, e := casestore.Open(cases.Name(), id)
+				check(t, e)
+				_, e = editing.New(store).RequestPause()
+				check(t, e)
+				check(t, store.Close())
+			case "interloper":
+				check(t, cases.WriteFile(id+"/relay/RUNNING", []byte("other"), 0600))
+			}
+			plan, err := autopilot.Inspect(root, id, h.Now())
+			if err != nil || plan.State != "ready" {
+				t.Fatal("fixture", plan.State, err)
+			}
+			pos, e := executeRelay(context.Background(), h, s)
+			var stored autopilot.Position
+			raw, readErr := root.ReadFile(base + ".state.json")
+			check(t, readErr)
+			check(t, json.Unmarshal(raw, &stored))
+			if (mode == "clean" && stored.Next != 1) || (mode != "clean" && stored.Next != 0) {
+				t.Fatal("position")
+			}
+			t.Logf("bind=%s sends=%d next=%d", mode, calls, stored.Next)
+			expected := map[string]int{"clean": 2, "revoked": 1}[mode]
+			if (mode == "clean") != (e == nil) || calls != expected || mode == "clean" && pos.Next != 1 {
+				t.Fatalf("calls=%d err=%v", calls, e)
+			}
 		})
 	}
 }
