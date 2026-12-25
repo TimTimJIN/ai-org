@@ -27,7 +27,7 @@ func TestStandaloneResults(t *testing.T) {
 				count++
 			}
 		}
-		if len(p) != 29 || (value == "" && count != 23) || (value == "1" && count != 20) {
+		if len(p) != 36 || (value == "" && count != 24) || (value == "1" && count != 21) {
 			t.Fatal(value, count)
 		}
 	}

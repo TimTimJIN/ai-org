@@ -1,6 +1,7 @@
-package autopilot
+package main
 
 import (
+	"ai-org/native/extensions/autopilot"
 	"ai-org/native/extensions/relay"
 	"context"
 	"crypto/sha256"
@@ -13,7 +14,15 @@ import (
 )
 
 func TestQueueRelayStep(t *testing.T) {
-	for _, mode := range []string{"ok", "reverse", "stop", "relay-stop", "pending", "deny", "lost", "cancel", "bad", "hold", "late", "elapsed", "foreign", "recreated", "owner", "missing", "receipt", "budget"} {
+	const a = "case-00000000000000000000000000000001"
+	present := func(root *os.Root, name string) bool {
+		_, err := root.Lstat(name)
+		if err != nil && !os.IsNotExist(err) {
+			t.Fatal(err)
+		}
+		return err == nil
+	}
+	for _, mode := range []string{"ok", "reverse", "stop", "relay-stop", "pending", "deny", "lost", "cancel", "bad", "hold", "late", "elapsed", "foreign", "recreated", "owner", "missing", "receipt", "budget", "process-ok", "process-interrupt", "process-review-interrupt", "process-exit", "process-review-exit", "process-truncated"} {
 		t.Run(mode, func(t *testing.T) {
 			open := func() *os.Root {
 				r, e := os.OpenRoot(t.TempDir())
@@ -39,12 +48,12 @@ func TestQueueRelayStep(t *testing.T) {
 			put(root, base+".json", tasks)
 			put(root, base+".state.json", fmt.Sprintf(`{"next":0,"pending":"","digest":"%x"}`, sha256.Sum256([]byte(tasks))))
 			at := time.Date(2026, 12, 23, 2, 0, 0, 0, time.Local)
-			h := QueueHost{Root: root, Cases: cases, Case: a, Now: func() time.Time { return at }, Ready: func(p string) bool { return p == "fixture" }}
+			h := autopilot.QueueHost{Root: root, Cases: cases, Case: a, Now: func() time.Time { return at }, Ready: func(p string) bool { return p == "fixture" }}
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
 			sent := 0
 			allowed := true
-			var job Invocation
+			var job autopilot.Invocation
 			var replacement os.FileInfo
 			send := func(endpoint string) relay.Send {
 				return func(turn context.Context, target relay.Target, prompt string) (string, error) {
@@ -53,6 +62,9 @@ func TestQueueRelayStep(t *testing.T) {
 						t.Fatal("delivery guard")
 					}
 					sent++
+					if strings.HasPrefix(mode, "process-") {
+						return queueProcess(t, turn, mode, target, prompt)
+					}
 					if sent == 1 {
 						switch mode {
 						case "stop":
@@ -67,7 +79,7 @@ func TestQueueRelayStep(t *testing.T) {
 						case "deny":
 							allowed = false
 						case "lost":
-							return "", ErrBlocked
+							return "", autopilot.ErrBlocked
 						case "cancel":
 							cancel()
 						case "bad":
@@ -101,7 +113,7 @@ func TestQueueRelayStep(t *testing.T) {
 					return "sample\nRELAY: " + mark + " " + strings.Fields(prompt)[3], nil
 				}
 			}
-			s := RelayStep{Implementer: "codex", MaxInputChars: 5000, Codex: send("codex"), Claude: send("claude-code"), Permit: func(j Invocation) bool { job = j; return allowed }}
+			s := RelayStep{Implementer: "codex", MaxInputChars: 5000, Codex: send("codex"), Claude: send("claude-code"), Permit: func(j autopilot.Invocation) bool { job = j; return allowed }}
 			switch mode {
 			case "reverse":
 				s.Implementer = "claude-code"
@@ -112,10 +124,10 @@ func TestQueueRelayStep(t *testing.T) {
 			case "budget":
 				s.MaxInputChars = 1
 			}
-			pos, err := h.ExecuteRelay(ctx, s)
-			ok := mode == "ok" || mode == "reverse"
+			pos, err := executeRelay(ctx, h, s)
+			ok := mode == "ok" || mode == "reverse" || mode == "process-ok"
 			expected := 1
-			if ok {
+			if ok || strings.HasPrefix(mode, "process-review-") {
 				expected = 2
 			} else if mode == "pending" || mode == "missing" || mode == "budget" {
 				expected = 0
@@ -123,7 +135,7 @@ func TestQueueRelayStep(t *testing.T) {
 			if (err == nil) != ok || sent != expected {
 				t.Fatalf("err=%v sent=%d", err, sent)
 			}
-			var state Position
+			var state autopilot.Position
 			raw, e := root.ReadFile(base + ".state.json")
 			if e != nil || json.Unmarshal(raw, &state) != nil {
 				t.Fatal("state")
@@ -150,7 +162,7 @@ func TestQueueRelayStep(t *testing.T) {
 					t.Fatal("pending replaced")
 				}
 			}
-			if _, err = h.ExecuteRelay(context.Background(), s); err == nil || sent != expected {
+			if _, err = executeRelay(context.Background(), h, s); err == nil || sent != expected {
 				t.Fatal("replay")
 			}
 			if mode == "recreated" {

@@ -24,6 +24,10 @@ func standalonePlan(env func(string) string) map[string]string {
 		"internal/editing/TestLegacyAuditInterop":             "skip",
 		"internal/editing/TestLegacyRoundTrip":                "skip",
 	}
+	plan["cmd/ai-org/TestQueueSyntheticChild"] = "skip"
+	for _, mode := range strings.Fields("ok interrupt review-interrupt exit review-exit truncated") {
+		plan["cmd/ai-org/TestQueueRelayStep/process-"+mode] = "pass"
+	}
 	for _, name := range strings.Fields("AccessFixture Audit Confirm Control Evidence CodeExchange Job Pending Publish Register Report Research ReadService Worker") {
 		plan["extensions/mcp/TestLegacy"+name] = "skip"
 	}

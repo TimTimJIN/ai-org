@@ -1,27 +1,17 @@
 package autopilot
 
 import (
-	"ai-org/native/extensions/relay"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
-	"time"
+	"os"
 )
 
-// RelayStep has no default transports. The caller must own the case relay
-// and check its permissions even while its own PENDING receipt is present.
-type RelayStep struct {
-	Implementer   string
-	MaxInputChars int
-	Permit        func(Invocation) bool
-	Codex, Claude relay.Send
-}
-
-// ExecuteRelay runs one explicitly selected queue step. It never starts a
-// scheduler or retries a delivery. A failed call leaves recovery to the owner.
-func (h QueueHost) ExecuteRelay(ctx context.Context, s RelayStep) (Position, error) {
-	if h.Run != nil || h.Cases == nil || !caseID.MatchString(h.Case) || s.Permit == nil || s.Codex == nil || s.Claude == nil || s.MaxInputChars < 1 || (s.Implementer != "codex" && s.Implementer != "claude-code") {
+// ExecuteRelay owns the queue reservation and writes the immutable receipt.
+// The caller owns the case relay lock and must check allowed on each delivery.
+func (h QueueHost) ExecuteRelay(ctx context.Context, permit func(Invocation) bool, deliver func(context.Context, *os.Root, Invocation, func() bool) error) (Position, error) {
+	if h.Run != nil || h.Cases == nil || !caseID.MatchString(h.Case) || permit == nil || deliver == nil {
 		return Position{}, ErrBlocked
 	}
 	dir, err := h.Cases.OpenRoot(h.Case + "/relay")
@@ -34,32 +24,17 @@ func (h QueueHost) ExecuteRelay(ctx context.Context, s RelayStep) (Position, err
 	}
 	h.Run = func(ctx context.Context, job Invocation) (string, error) {
 		allowed := func() bool {
-			return ctx.Err() == nil && s.Permit(job) && job.permit() && !present(dir, "STOP") && ctx.Err() == nil
+			return ctx.Err() == nil && permit(job) && job.permit() && !present(dir, "STOP") && ctx.Err() == nil
 		}
 		if !allowed() {
 			return "", ErrBlocked
 		}
-		send := func(endpoint relay.Send) relay.Send {
-			return func(parent context.Context, target relay.Target, prompt string) (string, error) {
-				if !allowed() {
-					return "", ErrBlocked
-				}
-				turn, cancel := context.WithTimeout(parent, time.Duration(job.TurnMinutes)*time.Minute)
-				defer cancel()
-				reply, err := endpoint(turn, target, prompt)
-				if err != nil || turn.Err() != nil || !allowed() {
-					return "", ErrBlocked
-				}
-				return reply, nil
-			}
-		}
-		options := relay.Options{Implementer: s.Implementer, MaxInputChars: s.MaxInputChars, MaxReviews: job.MaxReviews}
-		result, err := relay.Run(ctx, dir, options, job.Task, map[string]relay.Send{"codex": send(s.Codex), "claude-code": send(s.Claude)})
-		if err != nil || !result.Approved || !allowed() || present(dir, "PENDING") {
+
+		if err := deliver(ctx, dir, job, allowed); err != nil || !allowed() || present(dir, "PENDING") {
 			return "", ErrBlocked
 		}
 		var nonce [16]byte
-		if _, err = rand.Read(nonce[:]); err != nil {
+		if _, err := rand.Read(nonce[:]); err != nil {
 			return "", ErrBlocked
 		}
 		receipt := hex.EncodeToString(nonce[:])
