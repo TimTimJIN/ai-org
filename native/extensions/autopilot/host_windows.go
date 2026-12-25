@@ -175,13 +175,12 @@ func (h QueueHost) invocation(p Plan, at time.Time) (Invocation, error) {
 	return Invocation{Case: h.Case, Step: p.Step, Task: q.Steps[p.Next].Task, Project: q.Project, Run: run, ResultPath: filepath.Join(h.Root.Name(), "results", run+".json"), Minutes: minutes, MaxReviews: l.Reviews, TurnMinutes: min(minutes, l.Turn)}, nil
 }
 
-func (h QueueHost) canLaunch(job Invocation, at time.Time, p Plan) bool {
+func (h QueueHost) canLaunch(job Invocation, at, now time.Time, p Plan) bool {
 	root := h.Root
 	c, e := ObserveControls(root, job.Case)
 	if e != nil || c.Stopped || c.Held || c.Continuous || !c.Locked || present(root, "results/"+job.Run+".json") {
 		return false
 	}
-	now := h.Now()
 	day := at.Format("2006-01-02")
 	if now.Before(at) || now.Format("2006-01-02") != day {
 		return false
@@ -240,13 +239,15 @@ func (h QueueHost) dispatch(ctx context.Context, job Invocation, at time.Time, p
 	code := 1
 	budget := time.Duration(job.Minutes) * time.Minute
 	launched := at
-	if ready(job.Project) && h.canLaunch(job, at, p) && owned() && ctx.Err() == nil {
+	if ready(job.Project) && h.canLaunch(job, at, h.Now(), p) && owned() && ctx.Err() == nil {
 		// Account for reservation and journal work on both wall and monotonic clocks.
 		launched = h.Now()
 		elapsed := max(launched.Sub(at), launched.Round(0).Sub(at.Round(0)))
 		if !launched.Round(0).Before(at.Round(0)) && !launched.Before(at) && elapsed < budget {
 			child, cancel := context.WithTimeout(ctx, budget-elapsed)
-			if child.Err() == nil {
+			// Recheck against the actual launch sample. The reservation may
+			// have crossed a window or lost its owner while reading journals.
+			if child.Err() == nil && h.canLaunch(job, at, launched, p) && owned() && child.Err() == nil {
 				relay, err = h.Run(child, job)
 				if err == nil && child.Err() == nil {
 					code = 0

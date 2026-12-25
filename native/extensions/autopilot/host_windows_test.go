@@ -209,3 +209,100 @@ func TestNativeQueueHost(t *testing.T) {
 		})
 	}
 }
+
+// Inject a control change at the last clock sample, after both start records exist.
+func TestDispatchBoundary(t *testing.T) {
+	for _, mode := range []string{"stop", "hold", "continuous", "window", "day", "owner", "cancel", "schedule", "limits", "journal"} {
+		t.Run(mode, func(t *testing.T) {
+			root, err := os.OpenRoot(t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer root.Close()
+			cases, err := os.OpenRoot(t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer cases.Close()
+			if err = cases.Mkdir(a, 0700); err != nil {
+				t.Fatal(err)
+			}
+			put := func(name, data string) {
+				t.Helper()
+				if err := root.WriteFile(name, []byte(data), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			base := "queue-" + a
+			tasks := `{"case":"` + a + `","project":"fixture","steps":[{"id":"one","task":"sample"}]}`
+			put(base+".json", tasks)
+			put(base+".state.json", fmt.Sprintf(`{"next":0,"pending":"","digest":"%x"}`, sha256.Sum256([]byte(tasks))))
+			hour := 6
+			if mode == "day" {
+				hour = 23
+			}
+			at := time.Date(2026, 12, 23, hour, 59, 59, 0, time.Local)
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			samples, calls := 0, 0
+			now := func() time.Time {
+				if present(cases, a+"/"+caseJournal) && present(root, "runs/2026-12-23.jsonl") {
+					samples++
+					if samples == 2 {
+						first, e1 := root.ReadFile("runs/2026-12-23.jsonl")
+						second, e2 := cases.ReadFile(a + "/" + caseJournal)
+						if e1 != nil || e2 != nil || string(first) != string(second) || strings.Count(string(first), "\n") != 1 || !strings.Contains(string(first), `"event":"start"`) {
+							t.Fatal("missing paired starts")
+						}
+						switch mode {
+						case "stop":
+							put("STOP", "")
+						case "hold":
+							if err := root.MkdirAll("holds", 0700); err != nil {
+								t.Fatal(err)
+							}
+							put("holds/"+a+".json", "{}")
+						case "continuous":
+							put("continuous-"+a+".lock", "")
+						case "window", "day":
+							at = at.Add(time.Second)
+						case "schedule":
+							put("schedule.json", `{"entries":[{"case":"`+a+`","project":"fixture"}]}`)
+						case "limits":
+							put("limits.json", `{"run_minutes":30}`)
+						case "journal":
+							if err := cases.WriteFile(a+"/"+caseJournal, []byte("{}"), 0600); err != nil {
+								t.Fatal(err)
+							}
+						case "owner":
+							put("LOCK", "foreign")
+						case "cancel":
+							cancel()
+						}
+					}
+				}
+				return at
+			}
+			host := QueueHost{Root: root, Cases: cases, Case: a, Now: now, Ready: func(string) bool { return true }, Run: func(context.Context, Invocation) (string, error) { calls++; return "", ErrBlocked }}
+			if _, err := host.Execute(ctx); err == nil || samples < 2 || calls != 0 {
+				t.Fatalf("samples=%d launches=%d err=%v", samples, calls, err)
+			}
+			var state Position
+			raw, e := root.ReadFile(base + ".state.json")
+			if e != nil || json.Unmarshal(raw, &state) != nil || state.Next != 0 || state.Pending == "" {
+				t.Fatal("lost reservation")
+			}
+			if mode != "owner" && (!held(root, a) || present(root, "LOCK")) {
+				t.Fatal("hold or cleanup")
+			}
+			if mode == "owner" {
+				if b, _ := root.ReadFile("LOCK"); string(b) != "foreign" {
+					t.Fatal("lost foreign lock")
+				}
+			}
+			if _, err := host.Execute(context.Background()); err == nil || calls != 0 {
+				t.Fatal("replay")
+			}
+		})
+	}
+}
