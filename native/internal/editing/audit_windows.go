@@ -17,7 +17,6 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
-	"math"
 	"sort"
 	"strings"
 	"unicode/utf8"
@@ -317,8 +316,8 @@ func isOne(v any) bool {
 	case bool:
 		return x
 	case json.Number:
-		f, err := x.Float64()
-		return err == nil && f == 1 && !math.IsInf(f, 0)
+		f, _ := x.Float64() // Out of range is infinite, so never 1.
+		return f == 1
 	}
 	return false
 }
