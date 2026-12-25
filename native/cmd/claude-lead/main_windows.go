@@ -1,0 +1,238 @@
+// Command claude-lead selects and drafts one independent implementation.
+// Model output is untrusted text. Only the integration worker may review it
+// and change the repository. No case data is included in a prompt.
+package main
+
+import (
+	"ai-org/native/extensions/autopilot"
+	"ai-org/native/internal/casestore"
+	"ai-org/native/internal/editing"
+	"context"
+	"crypto/sha256"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"syscall"
+	"time"
+)
+
+type config struct {
+	Data, Parent, Child, Request, CLI, Digest, Automation, Thread, State string
+}
+
+var blocked = errors.New("blocked")
+
+func exists(p string) bool { _, e := os.Lstat(p); return !os.IsNotExist(e) }
+func (c config) available(id string) bool {
+	a, e := os.OpenRoot(filepath.Join(c.Data, "autopilot"))
+	if e != nil {
+		return false
+	}
+	defer a.Close()
+	if autopilot.Blocked(a, id) {
+		return false
+	}
+	s, e := casestore.Open(filepath.Join(c.Data, "cases"), id)
+	if e != nil {
+		return false
+	}
+	defer s.Close()
+	if info, err := os.Lstat(filepath.Join(c.Data, "cases", id, "TASK.json")); err != nil || !info.Mode().IsRegular() {
+		return false
+	}
+	for _, f := range []string{"relay/STOP", "relay/RUNNING", "relay/PENDING"} {
+		if _, e = s.Read(f); !errors.Is(e, os.ErrNotExist) {
+			return false
+		}
+	}
+	v, e := editing.New(s).Observe()
+	if e != nil || v.Owner != nil || v.State != "active" || v.Phase != "active" {
+		return false
+	}
+	if id == c.Parent {
+		return c.Request != "" && v.RequestID != nil && *v.RequestID == c.Request && v.Direction == ""
+	}
+	return !v.Needs
+}
+func (c config) active() bool {
+	if exists(c.State+".hold") || exists("STOP") {
+		return false
+	}
+	raw, e := os.ReadFile(c.Automation)
+	if e != nil {
+		return false
+	}
+	status, thread := 0, 0
+	for _, line := range strings.Split(string(raw), "\n") {
+		key, val, ok := strings.Cut(line, "=")
+		if !ok {
+			continue
+		}
+		switch strings.TrimSpace(key) {
+		case "status":
+			if strings.TrimSpace(val) != "\"ACTIVE\"" {
+				return false
+			}
+			status++
+		case "target_thread_id":
+			if strings.TrimSpace(val) != "\""+c.Thread+"\"" {
+				return false
+			}
+			thread++
+		}
+	}
+	return status == 1 && thread == 1
+}
+func (c config) pulse() error {
+	now := time.Now()
+	watch, e := os.Stat(c.State + ".watch")
+	if e != nil || watch.ModTime().After(now) || now.Sub(watch.ModTime()) >= 3*time.Minute || !c.active() {
+		return blocked
+	}
+	return os.WriteFile(c.State+".pulse", []byte(now.UTC().Format(time.RFC3339Nano)), 0600)
+}
+
+// Fixed synthetic specifications only. A rearm cannot repeat a receipt.
+var catalog = map[string]string{
+	"dispatch": "Implement pure Go package autopilot function ParseQueueTick(args []string) (id string, preview bool, ok bool) as a shared strict command parser. Accept tick followed by exactly one --queue ID pair and exactly one of --dry-run (preview) or --log (execution request only), in either order. ID is case- followed by exactly 32 lower hex digits. No other options, combined flags, whitespace, aliases, duplicate flags or trailing arguments. Reject with empty ID and false flags. Parsing never authorizes execution.",
+	"receipt":  "Implement pure Go package autopilot function VerifyStepApproval(raw []byte, digest string,index int) bool to bind an independent approval to a queue step. Require exactly one JSON object with exactly fields digest matching the expected 64 lowercase hex digits and index matching expected nonnegative integer, and approved equal to boolean true. Reject null, unknown keys, duplicate keys including escaped names, invalid UTF8, trailing content and over 4096 bytes.",
+}
+
+func prompt(ids []string) string {
+	s := "You are the lead for an isolated synthetic scheduler. Choose the highest priority offered job and implement it. Return a single compact JSON object, exactly two string fields choice (offered ID) and proposal (Go source with a short rationale as Go comment), no markdown. Standard library only, no main function, tools, file or network access.\n"
+	for _, id := range ids {
+		s += id + ": " + catalog[id] + "\n"
+	}
+	return s
+}
+func reserve(path string, raw []byte) error {
+	f, e := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+	if e != nil {
+		return e
+	}
+	defer f.Close()
+	if _, e = f.Write(raw); e != nil {
+		return e
+	}
+	return f.Sync()
+}
+func (c config) ready() bool { return c.active() && c.available(c.Parent) && c.available(c.Child) }
+func (c config) invoke(ctx context.Context, q string) (string, error) {
+	dir, e := os.MkdirTemp("", "isolated-lead-")
+	if e != nil {
+		return "", blocked
+	}
+	defer os.Remove(dir)
+	cmd := exec.CommandContext(ctx, c.CLI, "-p", q, "--tools", "", "--strict-mcp-config", "--no-session-persistence", "--setting-sources", "", "--output-format", "json")
+	cmd.Dir = dir
+	for _, k := range []string{"USERPROFILE", "LOCALAPPDATA", "APPDATA", "TEMP", "TMP", "SYSTEMROOT", "SYSTEMDRIVE", "COMSPEC", "PATH", "HOMEDRIVE", "HOMEPATH", "USERNAME"} {
+		if v := os.Getenv(k); v != "" {
+			cmd.Env = append(cmd.Env, k+"="+v)
+		}
+	}
+	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: 0x08000000}
+	if !c.ready() || ctx.Err() != nil {
+		return "", blocked
+	}
+	b, e := cmd.Output()
+	var r struct {
+		IsError *bool `json:"is_error"`
+		Result  string
+	}
+	if e != nil || json.Unmarshal(b, &r) != nil || r.IsError == nil || *r.IsError {
+		return "", blocked
+	}
+	return r.Result, nil
+}
+
+func (c config) dispatch(ids []string, send func(context.Context, string) (string, error)) error {
+	if len(ids) == 0 || !c.ready() {
+		return blocked
+	}
+	if reserve("pending", []byte(time.Now().UTC().Format(time.RFC3339Nano))) != nil {
+		return blocked
+	}
+	// Never clear a reservation here, including on interruption.
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	interrupted := false
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		timer := time.NewTicker(time.Second)
+		defer timer.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-timer.C:
+				if !c.ready() || c.pulse() != nil {
+					interrupted = true
+					cancel()
+					return
+				}
+			}
+		}
+	}()
+	raw, e := send(ctx, prompt(ids))
+	cancel()
+	<-done
+	if interrupted || e != nil || !c.ready() {
+		return blocked
+	}
+	id, proposal, e := parseChoice(raw, ids)
+	if e != nil {
+		return blocked
+	}
+	if e = reserve(id+".proposal.txt", []byte(proposal)); e != nil {
+		return e
+	}
+	return reserve("ready", []byte(id))
+}
+
+func (c config) tick() error {
+	if e := c.pulse(); e != nil {
+		return e
+	}
+	if exists("pending") || exists("ready") || exists("failed") || !exists("armed") {
+		return nil
+	}
+	var ids []string
+	for _, id := range []string{"dispatch", "receipt"} {
+		if !exists(id+".proposal.txt") && !exists(id+".done") {
+			ids = append(ids, id)
+		}
+	}
+	if len(ids) == 0 || !c.ready() {
+		return nil
+	}
+	if !filepath.IsAbs(c.CLI) || !strings.EqualFold(filepath.Base(c.CLI), "claude.exe") {
+		return blocked
+	}
+	b, e := os.ReadFile(c.CLI)
+	if e != nil || fmt.Sprintf("%x", sha256.Sum256(b)) != c.Digest {
+		return blocked
+	}
+	return c.dispatch(ids, c.invoke)
+}
+func main() {
+	exe, e := os.Executable()
+	if e != nil || os.Chdir(filepath.Dir(exe)) != nil {
+		os.Exit(2)
+	}
+	b, e := os.ReadFile("lead.json")
+	var c config
+	if e != nil || json.Unmarshal(b, &c) != nil {
+		os.Exit(2)
+	}
+	if c.tick() != nil {
+		if exists("pending") && !exists("ready") {
+			_ = reserve("failed", []byte("review required"))
+		}
+		os.Exit(1)
+	}
+}
