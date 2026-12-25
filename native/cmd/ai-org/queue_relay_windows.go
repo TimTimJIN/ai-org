@@ -9,6 +9,7 @@ import (
 	"context"
 	"crypto/ed25519"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"time"
@@ -149,6 +150,28 @@ func pinGrant(key ed25519.PublicKey, fetch func() ([]byte, []byte, []byte, error
 	}
 	return &readGrant{key: [ed25519.PublicKeySize]byte(key), fetch: fetch}
 }
+
+// bundleSource reads one frame from a newly opened issuer on every call, so
+// nothing is cached between delivery boundaries. Close must report how the
+// issuer ended: a complete frame from a failed issuer is still refused.
+// The opener must bound the issuer's lifetime, since a read waits for EOF.
+func bundleSource(open func() (io.ReadCloser, error)) func() ([]byte, []byte, []byte, error) {
+	if open == nil {
+		return nil
+	}
+	return func() ([]byte, []byte, []byte, error) {
+		r, err := open()
+		if err != nil || r == nil {
+			return nil, nil, nil, autopilot.ErrBlocked
+		}
+		ticket, window, sig, err := autopilot.ReadGrantBundle(r)
+		if closed := r.Close(); err != nil || closed != nil {
+			return nil, nil, nil, autopilot.ErrBlocked
+		}
+		return ticket, window, sig, nil
+	}
+}
+
 func (read *readGrant) allows(scope string, selected autopilot.Position, now func() time.Time) bool {
 	if read == nil || read.fetch == nil {
 		return false
