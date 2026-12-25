@@ -147,6 +147,8 @@ func auditLaunches(tools []string) error {
 	}
 	slices.Sort(got)
 	want := []string{
+		"cmd/forward/finish_windows.go os/exec.Command dynamic",
+		"cmd/forward/finish_windows.go os/exec.Command dynamic",
 		"cmd/forward/guard_windows.go os/exec.Command dynamic",
 		"cmd/forward/main_windows.go os/exec.Command dynamic",
 		"cmd/phase-report/installation.go os/exec.Command git",
@@ -158,6 +160,6 @@ func auditLaunches(tools []string) error {
 	if !slices.Equal(got, want) {
 		return fmt.Errorf("review route launch sites: %v", got)
 	}
-	fmt.Printf("Route launch inventory: %d tools, %d local packages, %d references (4 Git, 1 dynamic job, 1 dynamic launcher, 1 guard)\n", len(tools), len(local), len(got))
+	fmt.Printf("Route launch inventory: %d tools, %d local packages, %d references (4 Git, 1 dynamic job, 1 dynamic launcher, 1 guard, 1 finish, 1 routine)\n", len(tools), len(local), len(got))
 	return nil
 }

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"testing"
 )
@@ -59,6 +60,51 @@ func TestStableLookup(t *testing.T) {
 		check("", "--home")
 	}
 	write(pointer, home)
+	t.Run("Routine", func(t *testing.T) {
+		loc, err := resolveInstallation(root)
+		if err != nil || afterFinish(root, loc) != nil {
+			t.Fatal("missing readiness should be idle")
+		}
+		ready := filepath.Join(root, "ready.json")
+		write(ready, "{}")
+		if afterFinish(root, loc) == nil {
+			t.Fatal("missing helper")
+		}
+		// A disposable program records only whether the fixed arguments,
+		// working directory and cleared token matched. Never deploy.
+		src := filepath.Join(base, "fixture.go")
+		write(src, `package main
+import ("os";"path/filepath")
+func main(){
+ wd,_:=os.Getwd()
+ if len(os.Args)!=5 || os.Args[1]!="routine" || os.Args[2]!=filepath.Join(wd,"current","ready.json") ||
+ os.Args[3]!=filepath.Join(wd,"data") || os.Args[4]!=wd || os.Getenv("AI_ORG_TOKEN_FILE")!="" {os.Exit(2)}
+ if os.WriteFile(filepath.Join(wd,"seen"),nil,0600)!=nil{os.Exit(3)}
+ if os.Getenv("FIXTURE_FAIL")=="1"{os.Exit(4)}
+}`)
+		if err := exec.Command("go", "build", "-o", filepath.Join(root, "promote.exe"), src).Run(); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("AI_ORG_TOKEN_FILE", "fixture")
+		marker := filepath.Join(base, "seen")
+		write(pointer, filepath.Join(base, "v2.0.0-rc.4"))
+		if afterFinish(root, loc) == nil {
+			t.Fatal("release changed")
+		}
+		if _, err := os.Stat(marker); !os.IsNotExist(err) {
+			t.Fatal("unexpected promotion")
+		}
+		write(pointer, home)
+		for _, fail := range []string{"1", "0"} {
+			t.Setenv("FIXTURE_FAIL", fail)
+			if err := afterFinish(root, loc); (err != nil) != (fail == "1") {
+				t.Fatal("wrong helper result")
+			}
+			if err := os.Remove(marker); err != nil {
+				t.Fatal("not called")
+			}
+		}
+	})
 	for _, args := range [][]string{nil, {"finish"}, {"--home", "extra"}, {"--git-dir", "--home"}, {"git-guard", "commit"}} {
 		check("", args...)
 	}

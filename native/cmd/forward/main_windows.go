@@ -1,5 +1,5 @@
 // Command forward is a Windows development launcher for trusted local
-// data and version directories. Only explicit read-only commands are enabled.
+// data and version directories. Only explicitly listed operations are enabled.
 package main
 
 import (
@@ -94,6 +94,9 @@ func forwarded(name string, args []string) ([]string, error) {
 
 func launch(self string, args []string) error {
 	if strings.EqualFold(filepath.Base(self), "dev.exe") {
+		if len(args) > 0 && args[0] == "finish" {
+			return launchFinish(filepath.Dir(self), args[1:])
+		}
 		if len(args) == 1 && args[0] == "claude-guard" {
 			return launchGuard(self)
 		}

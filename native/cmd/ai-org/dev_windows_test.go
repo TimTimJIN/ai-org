@@ -121,6 +121,9 @@ func TestDevLifecycle(t *testing.T) {
 	if _, e := os.Stat(token); !os.IsNotExist(e) {
 		t.Fatal("missing cleanup")
 	}
+	t.Run("StableFinish", func(t *testing.T) {
+		testStableFinish(t, exe, guardSource, id, token)
+	})
 }
 func TestClaudeGuard(t *testing.T) {
 	id, _ := setup(t)
