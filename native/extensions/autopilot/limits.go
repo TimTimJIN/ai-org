@@ -1,7 +1,6 @@
 package autopilot
 
 import (
-	"bytes"
 	"encoding/json"
 	"os"
 )
@@ -59,22 +58,7 @@ func ShowLimits(root *os.Root) ([]byte, error) {
 	return json.MarshalIndent(l, "", " ")
 }
 
-// SetLimits changes the settings file unless someone else changed it meanwhile.
-// A hand edit between the last check and the replacement can still be lost.
+// SetLimits changes the settings file.
 func SetLimits(root *os.Root, changes map[string]int, windows [][3]string) ([]byte, error) {
-	if root == nil {
-		return nil, ErrBlocked
-	}
-	old, err := read(root, limitsFile, "{}")
-	if err != nil {
-		return nil, ErrBlocked
-	}
-	data, err := EditLimits(old, changes, windows)
-	if err != nil {
-		return nil, err
-	}
-	return data, replaceFile(root, limitsFile, data, func() bool {
-		now, err := read(root, limitsFile, "{}")
-		return err == nil && bytes.Equal(now, old)
-	})
+	return changeFile(root, limitsFile, "{}", func(old []byte) ([]byte, error) { return EditLimits(old, changes, windows) })
 }

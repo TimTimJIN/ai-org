@@ -29,10 +29,12 @@ type limits struct {
 	Reviews int      `json:"max_reviews"`
 }
 type entry struct {
-	Case, Project, Mode string
-	Enabled             bool
-	Task                *string
-	Rounds              int
+	Case    string  `json:"case"`
+	Project string  `json:"project"`
+	Task    *string `json:"task"`
+	Mode    string  `json:"mode"`
+	Rounds  int     `json:"rounds"`
+	Enabled bool    `json:"enabled"`
 }
 type record struct {
 	Event, Case, Day string

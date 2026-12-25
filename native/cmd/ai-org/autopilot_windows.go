@@ -38,6 +38,9 @@ func autopilotCommand(args []string, out io.Writer) error {
 	if len(args) != 0 && args[0] == "limits" {
 		return limitsCommand(args[1:], out)
 	}
+	if len(args) != 0 && args[0] == "schedule" {
+		return scheduleCommand(args[1:], out)
+	}
 	if len(args) == 3 && args[0] == "queue-end" {
 		return endQueueCommand(args, out)
 	}
@@ -123,6 +126,26 @@ func controlCommand(args []string, out io.Writer) error {
 	return json.NewEncoder(out).Encode(result)
 }
 
+// settingsRoot opens the scheduler folder. The root is nil if there is none yet
+// and create is false, so that only looking at the settings writes nothing.
+func settingsRoot(create bool) (*os.Root, error) {
+	cases, err := dataRoot()
+	if err != nil {
+		return nil, err
+	}
+	dir := filepath.Join(filepath.Dir(cases), "autopilot")
+	if create {
+		if err = os.MkdirAll(dir, 0700); err != nil {
+			return nil, err
+		}
+	}
+	root, err := os.OpenRoot(dir)
+	if !create && errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	return root, err
+}
+
 // limitsCommand shows or changes when and how much the scheduler may run.
 // A run started by the scheduler can never widen its own limits.
 func limitsCommand(args []string, out io.Writer) error {
@@ -130,11 +153,6 @@ func limitsCommand(args []string, out io.Writer) error {
 	if len(args) == 0 || args[0] != "show" && args[0] != "set" || args[0] == "show" && len(args) != 1 {
 		return usage
 	}
-	cases, err := dataRoot()
-	if err != nil {
-		return err
-	}
-	dir := filepath.Join(filepath.Dir(cases), "autopilot")
 	changes := map[string]int{}
 	var windows [][3]string
 	if args[0] == "set" {
@@ -160,12 +178,9 @@ func limitsCommand(args []string, out io.Writer) error {
 		if set.Parse(args[1:]) != nil || set.NArg() != 0 || len(changes) == 0 && windows == nil {
 			return usage
 		}
-		if err = os.MkdirAll(dir, 0700); err != nil {
-			return err
-		}
 	}
-	root, err := os.OpenRoot(dir)
-	if err != nil && (args[0] == "set" || !errors.Is(err, os.ErrNotExist)) {
+	root, err := settingsRoot(args[0] == "set")
+	if err != nil {
 		return err
 	}
 	var data []byte
@@ -182,6 +197,75 @@ func limitsCommand(args []string, out io.Writer) error {
 	}
 	_, err = out.Write(append(data, '\n'))
 	return err
+}
+
+// scheduleCommand lists or changes which cases the scheduler may run.
+// A run started by the scheduler can never schedule more work.
+func scheduleCommand(args []string, out io.Writer) error {
+	usage := errors.New("autopilot schedule list | add --case ID --project PATH [--task TEXT] [--mode auto|watch|unattended] [--rounds 1-5] | remove --case ID")
+	if len(args) == 0 || args[0] != "list" && args[0] != "add" && args[0] != "remove" {
+		return usage
+	}
+	set := flag.NewFlagSet("schedule", flag.ContinueOnError)
+	set.SetOutput(io.Discard)
+	var id, project, task, mode string
+	var rounds int
+	if args[0] != "list" {
+		set.StringVar(&id, "case", "", "")
+	}
+	if args[0] == "add" {
+		set.StringVar(&project, "project", "", "")
+		set.StringVar(&task, "task", "", "")
+		set.StringVar(&mode, "mode", "auto", "")
+		set.IntVar(&rounds, "rounds", 1, "")
+	}
+	if set.Parse(args[1:]) != nil || set.NArg() != 0 || args[0] != "list" && id == "" || args[0] == "add" && project == "" {
+		return usage
+	}
+	if args[0] != "list" && os.Getenv("AI_ORG_AUTOPILOT_RUN") != "" {
+		return errors.New("自動運転の実行の中からは、予定を変えられません（利用者が行います）。")
+	}
+	if args[0] == "add" {
+		cases, err := dataRoot()
+		if err != nil {
+			return err
+		}
+		store, err := casestore.Open(cases, id) // The case must exist.
+		if err != nil {
+			return err
+		}
+		store.Close()
+		if project, err = filepath.Abs(project); err != nil {
+			return err
+		}
+		if project, err = filepath.EvalSymlinks(project); err != nil {
+			return err
+		}
+		if st, err := os.Stat(project); err != nil || !st.IsDir() {
+			return errors.New("作業フォルダーがありません：" + project)
+		}
+	}
+	root, err := settingsRoot(args[0] == "add")
+	if err != nil {
+		return err
+	}
+	if root != nil {
+		defer root.Close()
+	}
+	var result any
+	switch args[0] {
+	case "list":
+		result, err = autopilot.ShowSchedule(root)
+	case "add":
+		result, err = autopilot.AddSchedule(root, id, project, task, mode, rounds)
+	default:
+		result = map[string]string{"removed": id}
+		err = autopilot.RemoveSchedule(root, id)
+	}
+	if err != nil {
+		return err
+	}
+	return json.NewEncoder(out).Encode(result)
 }
 
 func endQueueCommand(args []string, out io.Writer) error {

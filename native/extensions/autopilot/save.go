@@ -135,6 +135,29 @@ func savePosition(root *os.Root, id string, pos Position, recheck func() bool) (
 	return pos, nil
 }
 
+// changeFile edits a settings file unless someone else changed it meanwhile.
+// A hand edit between the last check and the replacement can still be lost.
+func changeFile(root *os.Root, name, fallback string, edit func([]byte) ([]byte, error)) ([]byte, error) {
+	if root == nil {
+		return nil, ErrBlocked
+	}
+	old, err := read(root, name, fallback)
+	if err != nil {
+		return nil, ErrBlocked
+	}
+	data, err := edit(old)
+	if err != nil {
+		return nil, err
+	}
+	if err = replaceFile(root, name, data, func() bool {
+		now, err := read(root, name, fallback)
+		return err == nil && bytes.Equal(now, old)
+	}); err != nil {
+		return nil, err
+	}
+	return data, nil
+}
+
 // replaceFile publishes data under name in one step, or leaves name as it was.
 // recheck runs after staging, immediately before the replacement.
 func replaceFile(root *os.Root, name string, data []byte, recheck func() bool) error {

@@ -412,3 +412,41 @@ func TestAutopilotLimits(t *testing.T) {
 	do("", "set", "--max-reviews", "5")
 	do(`"max_reviews": 4`, "show")
 }
+
+func TestAutopilotSchedule(t *testing.T) {
+	id, other := setup(t)
+	folder, project := filepath.Join(os.Getenv("AI_ORG_DATA"), "autopilot"), t.TempDir()
+	do := func(ok bool, want string, args ...string) {
+		t.Helper()
+		var out bytes.Buffer
+		e := run(append([]string{"autopilot", "schedule"}, args...), &out)
+		if (e == nil) != ok || !strings.Contains(out.String(), want) || e != nil && out.Len() != 0 {
+			t.Fatal(args, e, out.String())
+		}
+	}
+	do(true, "[]", "list")
+	do(false, "", "remove", "--case", id)
+	file := filepath.Join(project, "file")
+	check(t, os.WriteFile(file, nil, 0600))
+	for _, args := range [][]string{{}, {"list", "x"}, {"list", "--case", id}, {"add"}, {"add", "--case", id}, {"add", "--project", project}, {"remove"}, {"remove", id}, {"remove", "--case", id, "--project", project},
+		{"add", "--case", "case-" + strings.Repeat("f", 32), "--project", project}, {"add", "--case", "../x", "--project", project},
+		{"add", "--case", id, "--project", filepath.Join(project, "none")}, {"add", "--case", id, "--project", file}} {
+		do(false, "", args...)
+	}
+	if _, e := os.Stat(folder); e == nil {
+		t.Fatal("a refused command created the folder")
+	}
+	do(false, "", "add", "--case", id, "--project", project, "--rounds", "6")
+	do(false, "", "add", "--case", id, "--project", project, "--mode", "night")
+	do(true, `"task":"続き"`, "add", "--case", id, "--project", project, "--task", "続き", "--mode", "watch", "--rounds", "2")
+	do(true, `"task":null`, "add", "--case", other, "--project", project)
+	do(true, `"rounds":2`, "list")
+	t.Setenv("AI_ORG_AUTOPILOT_RUN", "run")
+	do(false, "", "remove", "--case", id)
+	do(false, "", "add", "--case", id, "--project", project)
+	do(true, id, "list")
+	t.Setenv("AI_ORG_AUTOPILOT_RUN", "")
+	do(true, `{"removed":"`+id+`"}`, "remove", "--case", id)
+	do(true, other, "list")
+	do(false, "", "remove", "--case", id)
+}
