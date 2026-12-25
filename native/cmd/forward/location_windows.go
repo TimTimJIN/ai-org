@@ -68,17 +68,17 @@ func stableFile(path string) ([]byte, error) {
 	return b, nil
 }
 
-func stableLookup(root string, args []string, out io.Writer) error {
-	if len(args) != 1 || (args[0] != "--home" && args[0] != "--git-dir") || !strings.EqualFold(filepath.Base(root), "current") || !localDir(root) {
-		return invalid
+func stableHome(root string) (string, error) {
+	if !strings.EqualFold(filepath.Base(root), "current") || !localDir(root) {
+		return "", invalid
 	}
 	config, err := stableFile(filepath.Join(root, "location.json"))
 	if err != nil {
-		return invalid
+		return "", invalid
 	}
 	dec := json.NewDecoder(bytes.NewReader(config))
 	if t, e := dec.Token(); e != nil || t != json.Delim('{') {
-		return invalid
+		return "", invalid
 	}
 	values := map[string]string{}
 	for dec.More() {
@@ -86,26 +86,37 @@ func stableLookup(root string, args []string, out io.Writer) error {
 		k, ok := key.(string)
 		var v string
 		if e != nil || !ok || (k != "data" && k != "project") || values[k] != "" || dec.Decode(&v) != nil || !localDir(v) {
-			return invalid
+			return "", invalid
 		}
 		values[k] = v
 	}
 	if t, e := dec.Token(); e != nil || t != json.Delim('}') || len(values) != 2 || dec.Decode(new(any)) != io.EOF {
-		return invalid
+		return "", invalid
 	}
 	raw, e := stableFile(filepath.Join(values["data"], "ai-org-home.txt"))
 	if e != nil {
-		return invalid
+		return "", invalid
 	}
 	home := strings.TrimSpace(string(raw))
 	tag := filepath.Base(home)
 	if !releaseName.MatchString(tag) || home != filepath.Join(filepath.Dir(root), tag) || !localDir(filepath.Join(home, "native")) {
-		return invalid
+		return "", invalid
 	}
 	exe := filepath.Join(home, "native", "ai-org.exe")
 	st, e := os.Lstat(exe)
 	if e != nil || !regularLocalFile(exe) || !st.Mode().IsRegular() || st.Size() == 0 {
+		return "", invalid
+	}
+	return home, nil
+}
+
+func stableLookup(root string, args []string, out io.Writer) error {
+	if len(args) != 1 || (args[0] != "--home" && args[0] != "--git-dir") {
 		return invalid
+	}
+	home, err := stableHome(root)
+	if err != nil {
+		return err
 	}
 	if args[0] == "--git-dir" {
 		hooks := filepath.Join(home, "extensions", "dev", "githooks")

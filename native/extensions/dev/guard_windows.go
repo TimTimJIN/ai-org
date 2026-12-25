@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"unicode/utf8"
 )
 
 type Runtime struct {
@@ -117,9 +118,9 @@ func targetBinding(target, content string) (project, error) {
 	return p, e
 }
 func (rt Runtime) claudeGuard(in io.Reader, pol policy) error {
-	var v input
+	var v *input
 	b, e := io.ReadAll(io.LimitReader(in, 8<<20+1))
-	if e != nil || len(b) > 8<<20 || json.Unmarshal(b, &v) != nil {
+	if e != nil || len(b) > 8<<20 || !utf8.Valid(b) || json.Unmarshal(b, &v) != nil || v == nil {
 		return errors.New("編集前の入力が不正です。")
 	}
 	path := v.Tool.File

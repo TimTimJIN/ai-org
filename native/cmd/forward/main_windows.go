@@ -3,8 +3,11 @@
 package main
 
 import (
+	"bytes"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -94,6 +97,21 @@ func forwarded(name string, args []string) ([]string, error) {
 
 func launch(self string, args []string) error {
 	if strings.EqualFold(filepath.Base(self), "dev.exe") {
+		if len(args) == 1 && args[0] == "claude-guard" {
+			home, err := stableHome(filepath.Dir(self))
+			if err != nil {
+				return err
+			}
+			cmd := exec.Command(filepath.Join(home, "native", "ai-org.exe"), "dev", "claude-guard")
+			// Older guards may interpret JSON null as an empty event.
+			const limit = 8 << 20
+			raw, err := io.ReadAll(io.LimitReader(os.Stdin, limit+1))
+			if err != nil || len(raw) > limit || !utf8.Valid(raw) || !json.Valid(raw) || bytes.TrimSpace(raw)[0] != '{' {
+				return invalid
+			}
+			cmd.Stdin, cmd.Stderr = bytes.NewReader(raw), os.Stderr
+			return cmd.Run()
+		}
 		return stableLookup(filepath.Dir(self), args, os.Stdout)
 	}
 	args, err := forwarded(filepath.Base(self), args)
@@ -117,6 +135,11 @@ func main() {
 		err = launch(self, os.Args[1:])
 	}
 	if err != nil {
+		// A hook must also block on lookup, launch and argument errors.
+		if len(os.Args) > 1 && os.Args[1] == "claude-guard" {
+			fmt.Fprintln(os.Stderr, "[ai-org] edit check denied or unavailable")
+			os.Exit(2)
+		}
 		var child *exec.ExitError
 		if errors.As(err, &child) {
 			os.Exit(child.ExitCode())
