@@ -314,3 +314,120 @@ func TestClosing(t *testing.T) {
 		}
 	}
 }
+
+func TestProgramRefusesSettings(t *testing.T) {
+	for i, set := range []func(*Program){
+		func(p *Program) { p.Sides = map[string]*CLI{codexSide: p.Sides[codexSide]} },
+		func(p *Program) { p.Sides = map[string]*CLI{claudeSide: p.Sides[claudeSide]} },
+		func(p *Program) { p.Tool = nil }, func(p *Program) { p.Finish = nil },
+		func(p *Program) { p.Head = nil }, func(p *Program) { p.Out = nil },
+		func(p *Program) { p.Rounds = 0 }, func(p *Program) { p.Rounds = 21 },
+		func(p *Program) { p.MaxReviews = 0 }, func(p *Program) { p.MaxReviews = 11 },
+		func(p *Program) { p.MaxInputChars = 0 }, func(p *Program) { p.Limit = 0 }, func(p *Program) { p.Turn = 0 },
+	} {
+		f := newRelay(t, nil, nil)
+		set(f.Program)
+		if err := f.Run(t.Context(), "x"); err == nil || !strings.Contains(err.Error(), "設定が不正") || f.exists("") {
+			t.Error(i, err)
+		}
+	}
+	for task, text := range map[string]string{" \n": "依頼が空", "\xff": "設定が不正"} {
+		f := newRelay(t, nil, nil)
+		if err := f.Run(t.Context(), task); err == nil || !strings.Contains(err.Error(), text) || f.exists("") {
+			t.Error(task, err)
+		}
+	}
+	f := newRelay(t, nil, nil)
+	if err := os.WriteFile(filepath.Join(f.cases, relayCase, "ROLES.json"), []byte("broken"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Run(t.Context(), "x"); err == nil || len(f.prompts) != 0 || f.exists("RUNNING") {
+		t.Error("unknown roles", err)
+	}
+	f = newRelay(t, nil, nil)
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if err := f.Run(ctx, "x"); Classify(err) != "user_stop" || len(f.prompts) != 0 || f.exists("STOP") {
+		t.Error("cancelled before", err)
+	}
+}
+
+// A declined question goes back with the reason, once.
+func TestProgramDeclinesConsult(t *testing.T) {
+	f := newRelay(t, []string{"q\nRELAY: CONSULT {id}", "a\nRELAY: READY_FOR_REVIEW {id}"}, []string{"b\nRELAY: APPROVED {id}"})
+	if err := f.Run(t.Context(), "x"); err != nil {
+		t.Fatal(err)
+	}
+	const note = "規則で断られました"
+	if len(f.prompts) != 3 || strings.Contains(f.prompts[0], note) || !strings.Contains(f.prompts[1], note) || strings.Contains(f.prompts[2], note) {
+		t.Fatal(f.prompts)
+	}
+}
+
+// The state is briefly unreadable while an agent writes it. That does not end
+// its work, but a state that stays unreadable does.
+func TestProgramUnreadableState(t *testing.T) {
+	for _, lasting := range []bool{false, true} {
+		f := newRelay(t, []string{"a\nRELAY: READY_FOR_REVIEW {id}"}, []string{"b\nRELAY: APPROVED {id}"})
+		f.poll = 100 * time.Millisecond
+		f.during = func(side string, ctx context.Context) error {
+			if side != claudeSide {
+				return nil
+			}
+			name := filepath.Join(f.cases, relayCase, ".editing", "work-control.json")
+			if err := os.MkdirAll(filepath.Dir(name), 0700); err != nil {
+				return err
+			}
+			for range 4 { // More failures than allowed, but never in a row.
+				if err := os.WriteFile(name, []byte("broken"), 0600); err != nil {
+					return err
+				}
+				if lasting {
+					<-ctx.Done()
+					return ctx.Err()
+				}
+				time.Sleep(250 * time.Millisecond)
+				if err := os.Remove(name); err != nil {
+					return err
+				}
+				time.Sleep(250 * time.Millisecond)
+			}
+			return ctx.Err()
+		}
+		err := f.Run(t.Context(), "x")
+		if (err != nil) != lasting || f.exists("STOP") != lasting || lasting && (Classify(err) != "error" || strings.Contains(err.Error(), "返答しません")) {
+			t.Error(lasting, err)
+		}
+	}
+}
+
+func TestSetStop(t *testing.T) {
+	f := newRelay(t, nil, nil)
+	path := filepath.Join(f.cases, relayCase, "relay", "STOP")
+	for _, stop := range []bool{false, true} { // Before the first relay.
+		if err := SetStop(f.cases, relayCase, stop); err != nil || f.exists("STOP") != stop {
+			t.Fatal(stop, err)
+		}
+	}
+	if err := os.WriteFile(path, []byte("確認待ち"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := SetStop(f.cases, relayCase, true); err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := os.ReadFile(path); string(b) != "確認待ち" {
+		t.Fatal("evidence replaced", string(b))
+	}
+	if err := SetStop(f.cases, relayCase, false); err != nil || f.exists("STOP") {
+		t.Fatal(err)
+	}
+	if SetStop(f.cases, "case-0000000000000000000000000000000b", true) == nil {
+		t.Fatal("unknown case")
+	}
+	if err := os.MkdirAll(filepath.Join(path, "x"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if SetStop(f.cases, relayCase, false) == nil {
+		t.Fatal("reported a stop as lifted")
+	}
+}

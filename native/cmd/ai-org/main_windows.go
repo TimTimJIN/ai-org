@@ -112,6 +112,9 @@ func dispatch(args []string, out io.Writer, openDesktop func(catalog.Catalog) er
 		if len(args) > 1 && (args[1] == "stop" || args[1] == "clear-stop") {
 			return relayStopCommand(args[1:], out)
 		}
+		if len(args) > 1 && args[1] == "run" {
+			return relayRun(args[1:], out)
+		}
 		return relay.Command(args[1:], os.Stdin, out)
 	case "dev":
 		return (dev.Runtime{ReadToken: readToken, Finish: finish}).Run(args[1:], os.Stdin, out)

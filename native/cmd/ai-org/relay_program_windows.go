@@ -17,8 +17,8 @@ import (
 	"time"
 )
 
-// relayProgram is the relay an unattended turn starts. It has no CLI entry:
-// starting it calls models, which needs a separate approval.
+// relayProgram is the relay an unattended turn starts. relayRun decides who may
+// call it.
 func relayProgram(ctx context.Context, args []string, out io.Writer) error {
 	f := flag.NewFlagSet("relay run", flag.ContinueOnError)
 	f.SetOutput(io.Discard)
@@ -99,7 +99,7 @@ func relayProgram(ctx context.Context, args []string, out io.Writer) error {
 				return errors.New(name + " の実行ファイルが見つかりません。アプリを入れるか、環境変数で場所を指定してください。")
 			}
 			sides[side] = &relay.CLI{Side: side, Program: program, Project: folder, Unattended: *unattended,
-				Writable: []string{folder, filepath.Join(cases, *id), relay.TokenFolder()},
+				Writable: []string{folder, filepath.Join(cases, *id), relay.TokenFolder()}, Status: shellCommand("Claude Code", self) + " status",
 				Run: func(ctx context.Context, dir string, argv, env []string, input string, out, problems io.Writer) error {
 					// The relay's own limit comes first and names the reason.
 					return dev.RunTool(ctx, dir, argv, env, input, out, problems, time.Duration(*turn)*time.Minute+time.Minute)

@@ -29,6 +29,7 @@ type CLI struct {
 	Side, Program, Project string
 	Writable               []string // Folders the implementer may change.
 	Unattended             bool
+	Status                 string // Reads whether the case is stopped. A reviewer may run it.
 	// Run executes one command with the prompt on its standard input. It must
 	// end the whole process tree when ctx ends. The command's own exit code is
 	// reported as an error for which Exited is true.
@@ -77,6 +78,9 @@ func (c *CLI) claude(ctx context.Context, writes bool, prompt string) (string, e
 	} else {
 		// The user's own settings may allow more, so this is not a full barrier.
 		args = append(args, "--allowedTools", "Read", "Glob", "Grep", "Bash(git diff:*)", "Bash(git log:*)", "Bash(git show:*)", "Bash(git status:*)")
+		if c.Status != "" {
+			args = append(args, "Bash("+c.Status+":*)")
+		}
 		denied = append(denied, "Edit", "Write", "NotebookEdit")
 	}
 	if c.Unattended {

@@ -27,7 +27,7 @@ func TestMain(m *testing.M) {
 				os.Exit(3)
 			}
 			os.Exit(0)
-		case "start", "finish", "status", "dev":
+		case "start", "finish", "status", "dev", "relay":
 			if err := run(os.Args[1:], os.Stdout); err != nil {
 				fmt.Fprintln(os.Stderr, err)
 				os.Exit(1)
@@ -93,10 +93,9 @@ func TestRelayChild(t *testing.T) {
 	os.Exit(0)
 }
 
-// One whole unattended turn: reserve, start the relay, let both agents claim,
-// finish and review with the real commands, swap the two and tidy up.
-func TestRelayProgram(t *testing.T) {
-	id, _, cases, folder := scheduledFixture(t)
+// relayFixture lets both agents finish in the project of the schedule.
+func relayFixture(t *testing.T, id, cases, folder string) (dir, roles, exe string) {
+	t.Helper()
 	var plan struct{ Entries []struct{ Project string } }
 	b, err := os.ReadFile(filepath.Join(folder, "schedule.json"))
 	check(t, err)
@@ -106,14 +105,22 @@ func TestRelayProgram(t *testing.T) {
 	if out, err := exec.Command("git", "-C", project, "-c", "user.name=test", "-c", "user.email=test@example.invalid", "-c", "commit.gpgsign=false", "-c", "core.hooksPath="+filepath.Join(project, "no-hooks"), "commit", "-qam", "y").CombinedOutput(); err != nil {
 		t.Fatal(err, string(out))
 	}
-	roles := filepath.Join(cases, id, "ROLES.json")
+	roles = filepath.Join(cases, id, "ROLES.json")
 	putFile(t, roles, `{"case_id":"`+id+`","plan":"claude-implements","implementer":"Claude Code","reviewer":"Codex","alternate":true,"schema_version":1}`)
-	exe, err := os.Executable()
+	exe, err = os.Executable()
 	check(t, err)
-	dir := t.TempDir()
+	dir = t.TempDir()
 	for name, v := range map[string]string{"AI_ORG_TEST_AI": dir, "AI_ORG_RELAY_CLAUDE": exe, "AI_ORG_RELAY_CODEX": exe, "AI_ORG_CONFIG": "", "TEMP": t.TempDir()} {
 		t.Setenv(name, v)
 	}
+	return
+}
+
+// One whole unattended turn: reserve, start the relay, let both agents claim,
+// finish and review with the real commands, swap the two and tidy up.
+func TestRelayProgram(t *testing.T) {
+	id, _, cases, folder := scheduledFixture(t)
+	dir, roles, exe := relayFixture(t, id, cases, folder)
 	r, err := os.OpenRoot(folder)
 	check(t, err)
 	defer r.Close()
@@ -184,7 +191,7 @@ func TestRelayProgramArguments(t *testing.T) {
 	if relayProgram(t.Context(), []string{"stop"}, io.Discard) != errArguments {
 		t.Error("unknown command")
 	}
-	// The user's command line must not start it.
+	// Only the scheduler may start it.
 	if err := run([]string{"relay", "run", "--case", id, "--project", project, "--next"}, io.Discard); err == nil || strings.Contains(err.Error(), "実行ファイル") {
 		t.Error("the relay has an entry", err)
 	}

@@ -11,7 +11,7 @@ import (
 )
 
 // taskCommand shows how the scheduler would be registered and changes nothing.
-// A person runs the command: it replaces the task of the same name.
+// The command replaces the task of the same name.
 func taskCommand(args []string, out io.Writer) error {
 	if len(args) != 0 {
 		return errors.New("autopilot task-command は登録内容を表示するだけです。登録は利用者が行います。")
@@ -23,7 +23,14 @@ func taskCommand(args []string, out io.Writer) error {
 	if self, err = filepath.EvalSymlinks(self); err != nil {
 		return err
 	}
-	command, err := registration(self)
+	program, missing := sibling(self, windowProgram)
+	if missing == nil {
+		_, missing = sibling(self, consoleProgram)
+	}
+	if missing != nil {
+		return missing
+	}
+	command, err := registration(program)
 	if err != nil {
 		return err
 	}
@@ -32,9 +39,7 @@ func taskCommand(args []string, out io.Writer) error {
 	e.SetIndent("", " ")
 	return e.Encode(map[string]any{
 		"command": command, "uses_installed_version": installedVersion(self),
-		// The live tick has no entry yet, so a registered task could only fail.
-		"ready": false,
-		"note":  "表示だけで、登録はしていません。自動運転の本番の起動は未承認のため、まだ登録しないでください。登録すると同じ名前の今のタスクを置き換えます（ログオン中だけ・15分ごと・同時実行しない・電源接続時だけ）。",
+		"note": "表示だけで、登録はしていません。登録すると、予定のある案件で本物の AI が動きます。同じ名前の今のタスクは置き換わります（ログオン中だけ・15分ごと・同時実行しない・電源接続時だけ）。",
 	})
 }
 

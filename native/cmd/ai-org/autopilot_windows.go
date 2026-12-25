@@ -73,7 +73,7 @@ var queueCommands = map[string]struct {
 	"queue-health":  {inspectQueueCommand, []int{1}},
 }
 
-// tickCommand previews a run. There is no entry that performs one.
+// tickCommand previews a run, or performs one with --log.
 func tickCommand(args []string, out io.Writer) error {
 	if len(args) == 4 {
 		id, preview, ok := autopilot.ParseQueueTick(args)
@@ -87,6 +87,9 @@ func tickCommand(args []string, out io.Writer) error {
 			}
 			return json.NewEncoder(out).Encode(d)
 		})
+	}
+	if len(args) == 2 && args[1] == "--log" {
+		return tickLog()
 	}
 	if len(args) != 2 || args[1] != "--dry-run" {
 		return errUsage
@@ -644,8 +647,7 @@ func stageSink(ctx context.Context, root *os.Root, cases string, permit func(str
 }
 
 // relaySink starts the relay program in a job that ends with all its children.
-// relay is the program and its leading arguments. There is no CLI entry: which
-// relay may start, and the model calls it makes, need a separate approval.
+// relay is the program and its leading arguments.
 func relaySink(root *os.Root, cases string, relay []string) func(autopilot.Decision, string) (sink, error) {
 	return func(d autopilot.Decision, project string) (sink, error) {
 		if len(relay) == 0 || !filepath.IsAbs(relay[0]) {
@@ -782,7 +784,6 @@ func tidyRelay(cases, id, run string) ([]string, error) {
 	return notes, nil
 }
 
-// recoverStale has no CLI entry until the live tick is connected.
 func recoverStale(root *os.Root, cases string) (string, error) {
 	folders, err := os.OpenRoot(cases)
 	if err != nil {
@@ -794,7 +795,7 @@ func recoverStale(root *os.Root, cases string) (string, error) {
 
 // turn is one whole scheduler turn. simulateTick has a simulated sink. It does
 // one thing at most: settling a leftover run never starts another in the same
-// turn. It has no CLI entry until a live launch is approved.
+// turn.
 func simulateTick(ctx context.Context, root *os.Root, cases string, permit func(string, string, int) bool, simulate func(context.Context, string, string, int) error) (autopilot.Decision, error) {
 	if simulate == nil {
 		return autopilot.Decision{}, autopilot.ErrBlocked

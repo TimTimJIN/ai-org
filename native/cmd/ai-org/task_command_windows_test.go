@@ -31,6 +31,14 @@ func TestTaskCommand(t *testing.T) {
 	check(t, err)
 	base := filepath.Dir(exe)
 	t.Setenv("PATH", "") // It must not start anything.
+	if run([]string{"autopilot", "task-command"}, io.Discard) == nil {
+		t.Error("registers a program that is not there")
+	}
+	for _, name := range []string{windowProgram, consoleProgram} {
+		path := filepath.Join(base, name)
+		check(t, os.WriteFile(path, nil, 0600))
+		defer os.Remove(path)
+	}
 	for local, want := range map[string]bool{t.TempDir(): false, "": false} {
 		t.Setenv("LOCALAPPDATA", local)
 		var out bytes.Buffer
@@ -38,10 +46,9 @@ func TestTaskCommand(t *testing.T) {
 		var r struct {
 			Command   string
 			Installed bool `json:"uses_installed_version"`
-			Ready     bool
 		}
 		check(t, json.Unmarshal(out.Bytes(), &r))
-		if r.Installed != want || r.Ready || !strings.Contains(r.Command, filepath.Base(base)) {
+		if r.Installed != want || !strings.Contains(r.Command, filepath.Base(base)) || !strings.Contains(r.Command, windowProgram) {
 			t.Error(out.String())
 		}
 	}
@@ -52,8 +59,8 @@ func TestTaskCommand(t *testing.T) {
 	if !installedVersion(filepath.Join(local, "ai-org", "v1", "ai-org.exe")) || installedVersion(filepath.Join(local, "ai-org2", "ai-org.exe")) {
 		t.Error("installed version")
 	}
-	if run([]string{"autopilot", "task-command", "--install"}, io.Discard) == nil || run([]string{"autopilot", "tick", "--log"}, io.Discard) == nil {
-		t.Error("has a live entry")
+	if run([]string{"autopilot", "task-command", "--install"}, io.Discard) == nil {
+		t.Error("registers")
 	}
 }
 
