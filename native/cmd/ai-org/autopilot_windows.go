@@ -30,6 +30,9 @@ func autopilotCommand(args []string, out io.Writer) error {
 			return json.NewEncoder(out).Encode(d)
 		})
 	}
+	if len(args) != 0 && (args[0] == "stop" || args[0] == "resume" || args[0] == "release-hold") {
+		return controlCommand(args, out)
+	}
 	if len(args) == 3 && args[0] == "queue-end" {
 		return endQueueCommand(args, out)
 	}
@@ -52,6 +55,67 @@ func autopilotCommand(args []string, out io.Writer) error {
 		return errors.New("autopilot tick --dry-run only")
 	}
 	return withQueue(args, out, dryRunQueueCommand)
+}
+
+// controlCommand holds the operator's switches. A run started by the scheduler
+// may stop everything, but it can never lift a stop or a hold.
+func controlCommand(args []string, out io.Writer) error {
+	id, note := "", ""
+	switch {
+	case args[0] != "release-hold" && len(args) == 1:
+	case args[0] == "release-hold" && len(args) == 3 && args[1] == "--case":
+		id = args[2]
+	case args[0] == "release-hold" && len(args) == 5 && args[1] == "--case" && args[3] == "--note":
+		id, note = args[2], args[4]
+	default:
+		return errors.New("autopilot stop | resume | release-hold --case ID [--note TEXT]")
+	}
+	if args[0] != "stop" && os.Getenv("AI_ORG_AUTOPILOT_RUN") != "" {
+		return errors.New("自動運転の実行の中からは、保留の解除・再開はできません（利用者が行います）。")
+	}
+	cases, err := dataRoot()
+	if err != nil {
+		return err
+	}
+	dir := filepath.Join(filepath.Dir(cases), "autopilot")
+	if args[0] == "stop" {
+		if err = os.MkdirAll(dir, 0700); err != nil {
+			return err
+		}
+	}
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	folders, err := os.OpenRoot(cases)
+	if err != nil && args[0] != "stop" { // A stop must work regardless.
+		return err
+	}
+	if folders != nil {
+		defer folders.Close()
+	}
+	var result map[string]any
+	switch args[0] {
+	case "stop":
+		placed, e := autopilot.Stop(root, folders, time.Now)
+		if e != nil {
+			return e
+		}
+		result = map[string]any{"stopped": true, "relay_stops": append([]string{}, placed...)}
+	case "resume":
+		placed, e := autopilot.Resume(root, folders)
+		if e != nil {
+			return e
+		}
+		result = map[string]any{"resumed": true, "relay_stops_cleared": append([]string{}, placed...)}
+	default:
+		if err = autopilot.ReleaseHold(root, folders, id, note, time.Now); err != nil {
+			return err
+		}
+		result = map[string]any{"released": id}
+	}
+	return json.NewEncoder(out).Encode(result)
 }
 
 func endQueueCommand(args []string, out io.Writer) error {

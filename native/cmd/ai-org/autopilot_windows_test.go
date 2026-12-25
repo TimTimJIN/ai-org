@@ -354,3 +354,35 @@ func TestQueueLogNotPublic(t *testing.T) {
 		}
 	}
 }
+func TestAutopilotControls(t *testing.T) {
+	id, _ := setup(t)
+	folder := filepath.Join(os.Getenv("AI_ORG_DATA"), "autopilot")
+	stop, hold := filepath.Join(folder, "STOP"), filepath.Join(folder, "holds", id+".json")
+	do := func(want string, args ...string) {
+		t.Helper()
+		var out bytes.Buffer
+		e := run(append([]string{"autopilot"}, args...), &out)
+		if (e == nil) != (want != "") || strings.TrimSpace(out.String()) != want {
+			t.Fatal(args, e, out.String())
+		}
+	}
+	do(`{"relay_stops":[],"stopped":true}`, "stop") // Also creates the folder.
+	check(t, os.MkdirAll(filepath.Dir(hold), 0700))
+	check(t, os.WriteFile(hold, []byte(`{"case":"`+id+`"}`), 0600))
+	t.Setenv("AI_ORG_AUTOPILOT_RUN", "run")
+	do("", "resume")
+	do("", "release-hold", "--case", id)
+	do(`{"relay_stops":[],"stopped":true}`, "stop")
+	t.Setenv("AI_ORG_AUTOPILOT_RUN", "")
+	for _, args := range [][]string{{"stop", "x"}, {"resume", "--force"}, {"release-hold"}, {"release-hold", id}, {"release-hold", "--case", "../x"}, {"release-hold", "--case", id, "--note"}} {
+		do("", args...)
+	}
+	for _, path := range []string{stop, hold} {
+		_, e := os.Stat(path)
+		check(t, e)
+	}
+	do(`{"relay_stops_cleared":[],"resumed":true}`, "resume")
+	do("", "resume")
+	do(`{"released":"`+id+`"}`, "release-hold", "--case", id, "--note", "確認")
+	do("", "release-hold", "--case", id)
+}
