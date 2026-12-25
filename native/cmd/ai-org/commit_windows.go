@@ -16,21 +16,18 @@ import (
 	"time"
 )
 
-// relayCommit commits what a sandboxed agent left in the working folder and
-// returns its claim. The agent still holds the claim, so nobody else can have
-// written since the turn was selected with a clean tree. It runs no code the
-// agent may have written; the hooks of the user's own settings do run.
-func relayCommit(ctx context.Context, id, folder, run, token string, stop func() error) (err error) {
-	if err = sessionCommand([]string{"guard", "--case", id, "--token-file", token}, io.Discard); err != nil {
+// relayCommit commits what a sandboxed agent left in the working folder. The
+// relay has held the claim since before the agent began, so nobody else has
+// written since. It runs no code the agent may have written; the hooks of the
+// user's own settings do run.
+func relayCommit(ctx context.Context, id, folder, run, token string, stop func() error) error {
+	if err := sessionCommand([]string{"guard", "--case", id, "--token-file", token}, io.Discard); err != nil {
 		return err
 	}
-	defer func() {
-		err = errors.Join(err, sessionCommand([]string{"finish", "--case", id, "--token-file", token, "--status-unchanged"}, io.Discard))
-	}()
-	if _, err = os.Stat(filepath.Join(folder, ".ai-org.json")); err != nil {
+	if _, err := os.Stat(filepath.Join(folder, ".ai-org.json")); err != nil {
 		return nil // Not registered: such folders are never committed for anyone.
 	}
-	if err = plainTree(folder); err != nil {
+	if err := plainTree(folder); err != nil {
 		return err
 	}
 	program, err := exec.LookPath("git")

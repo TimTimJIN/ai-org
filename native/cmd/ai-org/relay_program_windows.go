@@ -98,8 +98,12 @@ func relayProgram(ctx context.Context, args []string, out io.Writer) error {
 			if program == "" {
 				return errors.New(name + " の実行ファイルが見つかりません。アプリを入れるか、環境変数で場所を指定してください。")
 			}
+			writable := []string{folder, filepath.Join(cases, *id)}
+			if name != "codex" {
+				writable = append(writable, relay.TokenFolder())
+			}
 			sides[side] = &relay.CLI{Side: side, Program: program, Project: folder, Unattended: *unattended,
-				Writable: []string{folder, filepath.Join(cases, *id), relay.TokenFolder()}, Status: shellCommand("Claude Code", self) + " status",
+				Writable: writable, Status: shellCommand("Claude Code", self) + " status",
 				Run: func(ctx context.Context, dir string, argv, env []string, input string, out, problems io.Writer) error {
 					// The relay's own limit comes first and names the reason.
 					return dev.RunTool(ctx, dir, argv, env, input, out, problems, time.Duration(*turn)*time.Minute+time.Minute)
@@ -110,7 +114,7 @@ func relayProgram(ctx context.Context, args []string, out io.Writer) error {
 		p := &relay.Program{Cases: cases, Case: *id, Project: folder, Sides: sides, Rounds: *rounds, MaxReviews: *reviews, MaxInputChars: *chars,
 			Limit: time.Duration(*minutes) * time.Minute, Turn: time.Duration(*turn) * time.Minute, Tool: tool, Out: out,
 			Finish: func(agent string) string {
-				if _, err := os.Stat(filepath.Join(folder, ".ai-org.json")); err == nil && agent != "Codex" {
+				if _, err := os.Stat(filepath.Join(folder, ".ai-org.json")); err == nil {
 					return tool(agent) + ` dev finish --project "` + folder + `"`
 				}
 				return tool(agent) + " finish --case " + *id
@@ -121,8 +125,16 @@ func relayProgram(ctx context.Context, args []string, out io.Writer) error {
 				}
 				return "HEAD"
 			},
-			Commit: func(ctx context.Context, run, token string, stop func() error) error {
-				return relayCommit(ctx, *id, folder, run, token, stop)
+			Codex: &relay.Custody{
+				Claim: func(agent, token string) error {
+					return sessionCommand([]string{"start", "--case", *id, "--agent", agent, "--token-file", token}, io.Discard)
+				},
+				Commit: func(ctx context.Context, run, token string, stop func() error) error {
+					return relayCommit(ctx, *id, folder, run, token, stop)
+				},
+				Release: func(token string) error {
+					return sessionCommand([]string{"finish", "--case", *id, "--token-file", token, "--status-unchanged"}, io.Discard)
+				},
 			},
 			Started: func(r, d string) {
 				run, dir = r, d

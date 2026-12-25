@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -70,15 +71,17 @@ func fakeAI(dir string, args []string) error {
 		command := line[1]
 		if strings.Contains(command, "dev finish") {
 			command = strings.Replace(command, " --token-file", " --case-status-unchanged --token-file", 1)
-		} else if strings.Contains(command, " finish --") {
-			// Codex implements and leaves its work uncommitted and its claim held.
-			project := regexp.MustCompile(`作業フォルダー: (.+)`).FindStringSubmatch(prompt)[1]
-			if err = os.WriteFile(filepath.Join(strings.TrimSpace(project), "made.txt"), []byte(id), 0600); err != nil {
-				return err
-			}
-			continue
 		}
 		if err = shell(command); err != nil {
+			return err
+		}
+	}
+	if !claude && marker == "READY_FOR_REVIEW" { // The relay holds the claim and commits.
+		if regexp.MustCompile("`[^`]* (start|finish) --").MatchString(prompt) || strings.Contains(prompt, ".token") {
+			return errors.New("Codex was told to claim")
+		}
+		project := regexp.MustCompile(`作業フォルダー: (.+)`).FindStringSubmatch(prompt)[1]
+		if err = os.WriteFile(filepath.Join(strings.TrimSpace(project), "made.txt"), []byte(id), 0600); err != nil {
 			return err
 		}
 	}

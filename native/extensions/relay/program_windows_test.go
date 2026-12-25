@@ -151,6 +151,9 @@ func TestProgramFixThenApprove(t *testing.T) {
 	if !strings.Contains(string(b), "## ← 返答 Codex（") || !strings.Contains(string(b), "ここが違う") {
 		t.Error("transcript")
 	}
+	if b, _ = os.ReadFile(filepath.Join(f.folder, "events.jsonl")); !strings.Contains(string(b), "次の実装担当は Codex") || !strings.Contains(f.prompts[0], "（scratchpad）") {
+		t.Error("the swap or the place of the token is not told")
+	}
 	if f.Run(t.Context(), "x") == nil || len(f.prompts) != 4 {
 		t.Error("used twice")
 	}
@@ -158,7 +161,7 @@ func TestProgramFixThenApprove(t *testing.T) {
 
 func TestProgramRoundsAlternate(t *testing.T) {
 	f := newRelay(t, []string{"a\nRELAY: READY_FOR_REVIEW {id}", "b\nRELAY: APPROVED {id}"}, []string{"c\nRELAY: APPROVED {id}", "d\nRELAY: READY_FOR_REVIEW {id}"})
-	f.Rounds = 2
+	f.Rounds, f.poll = 2, 0 // As in use.
 	if err := f.Run(t.Context(), "一つ目"); err != nil {
 		t.Fatal(err)
 	}
@@ -190,7 +193,7 @@ func TestProgramStops(t *testing.T) {
 		stop          bool
 	}{
 		{"blocked", []string{"x\nRELAY: BLOCKED {id}"}, nil, nil, "blocked", "進められない", 1, false},
-		{"no mark", []string{"印なし"}, nil, nil, "error", "印", 1, false},
+		{"no mark", []string{"印なし"}, nil, nil, "error", "終わりの印", 1, false},
 		{"old reply", []string{"x\nRELAY: READY_FOR_REVIEW 20260101-000000-abcd-1-aaaaaa"}, nil, nil, "error", "印", 1, false},
 		{"wrong mark", []string{"x\nRELAY: APPROVED {id}"}, nil, nil, "error", "想定外", 1, false},
 		{"replan", []string{"x\nRELAY: REPLAN {id}"}, nil, nil, "error", "やり直し", 1, false},
@@ -231,6 +234,10 @@ func TestProgramStops(t *testing.T) {
 				t.Fatal("swapped or left its mark")
 			}
 			if x.stop { // Nothing is sent again until a person has looked.
+				id := regexp.MustCompile(`relay-id: (\S+)`).FindStringSubmatch(f.prompts[0])[1]
+				if b, _ := os.ReadFile(filepath.Join(f.cases, relayCase, "relay", "STOP")); !strings.Contains(string(b), id) {
+					t.Fatal("does not say which request", string(b))
+				}
 				again := newRelay(t, []string{ready}, nil)
 				again.Cases = f.cases
 				if err = again.Run(t.Context(), "x"); Classify(err) != "user_stop" || len(again.prompts) != 0 {
@@ -246,7 +253,7 @@ func TestProgramStopsWhileWaiting(t *testing.T) {
 		name, kind, text string
 		act              func(*fakeRelay, context.CancelFunc)
 	}{
-		{"pause", "user_stop", "一時停止", func(f *fakeRelay, _ context.CancelFunc) {
+		{"pause", "user_stop", "一時停止が要求されました。相手の返答を待つのをやめました。", func(f *fakeRelay, _ context.CancelFunc) {
 			f.manager(func(m *editing.Manager) {
 				if _, err := m.RequestPause(); err != nil {
 					t.Error(err)
@@ -337,14 +344,16 @@ func TestProgramRefusesSettings(t *testing.T) {
 			t.Error(task, err)
 		}
 	}
+	for _, roles := range []string{"broken", strings.Repeat(" ", 1<<20)} {
+		f := newRelay(t, nil, nil)
+		if err := os.WriteFile(filepath.Join(f.cases, relayCase, "ROLES.json"), []byte(roles), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if err := f.Run(t.Context(), "x"); err == nil || len(f.prompts) != 0 || f.exists("RUNNING") {
+			t.Error("unknown roles", err)
+		}
+	}
 	f := newRelay(t, nil, nil)
-	if err := os.WriteFile(filepath.Join(f.cases, relayCase, "ROLES.json"), []byte("broken"), 0600); err != nil {
-		t.Fatal(err)
-	}
-	if err := f.Run(t.Context(), "x"); err == nil || len(f.prompts) != 0 || f.exists("RUNNING") {
-		t.Error("unknown roles", err)
-	}
-	f = newRelay(t, nil, nil)
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 	if err := f.Run(ctx, "x"); Classify(err) != "user_stop" || len(f.prompts) != 0 || f.exists("STOP") {
@@ -432,7 +441,8 @@ func TestSetStop(t *testing.T) {
 	}
 }
 
-// The relay commits for Codex only, before the review and not after a stop.
+// The relay claims and commits for Codex only, before the review and not after
+// a stop, and always returns the claim.
 func TestProgramCommitsForCodex(t *testing.T) {
 	ready, approved := "a\nRELAY: READY_FOR_REVIEW {id}", "b\nRELAY: APPROVED {id}"
 	const asked = "コミットと push はしない"
@@ -440,16 +450,37 @@ func TestProgramCommitsForCodex(t *testing.T) {
 		name    string
 		commits int
 		text    string
-	}{{"both", 1, ""}, {"refused", 1, "refused"}, {"stopped", 0, "停止ファイル"}, {"blocked", 0, "進められない"}} {
+	}{{"both", 1, ""}, {"consult", 1, ""}, {"taken", 0, "編集権を取得できませんでした"}, {"kept", 1, "not returned"}, {"refused", 1, "refused"}, {"stopped", 0, "停止ファイル"}, {"stopped after claim", 0, "停止ファイル"}, {"stopped after commit", 1, "停止ファイル"}, {"blocked", 0, "進められない"}} {
 		f := newRelay(t, []string{ready, approved}, []string{approved, ready})
 		f.Rounds = 2
-		calls := 0
-		f.Commit = func(_ context.Context, run, token string, stop func() error) error {
-			if calls++; run != f.run || len(f.prompts) != 3 || stop() != nil || !strings.HasSuffix(token, "relay-"+run+"-codex.token") {
+		calls, trace := 0, ""
+		f.Codex = &Custody{Claim: func(agent, token string) error {
+			if trace += "claim "; agent != "Codex relay "+f.run || !strings.HasSuffix(token, "relay-"+f.run+"-codex.token") || len(f.prompts) != 2 {
+				t.Error("wrong claim", agent, token, len(f.prompts))
+			}
+			if x.name == "taken" {
+				return errors.New("taken")
+			}
+			if x.name == "stopped after claim" {
+				return SetStop(f.cases, relayCase, true)
+			}
+			return nil
+		}, Release: func(string) error {
+			if trace += "release "; x.name == "kept" {
+				return errors.New("not returned")
+			}
+			return nil
+		}}
+		f.Codex.Commit = func(_ context.Context, run, token string, stop func() error) error {
+			trace += "commit "
+			if calls++; run != f.run || len(f.prompts) != map[bool]int{false: 3, true: 4}[x.name == "consult"] || stop() != nil || !strings.HasSuffix(token, "relay-"+run+"-codex.token") {
 				t.Error("wrong moment", run, len(f.prompts))
 			}
 			if x.name == "refused" {
 				return errors.New("refused")
+			}
+			if x.name == "stopped after commit" {
+				return SetStop(f.cases, relayCase, true)
 			}
 			return nil
 		}
@@ -458,6 +489,8 @@ func TestProgramCommitsForCodex(t *testing.T) {
 				return nil
 			}
 			switch x.name {
+			case "consult":
+				f.replies[side] = append([]string{"x\nRELAY: CONSULT {id}"}, f.replies[side]...)
 			case "blocked":
 				f.replies[side][0] = "x\nRELAY: BLOCKED {id}"
 			case "stopped":
@@ -472,8 +505,130 @@ func TestProgramCommitsForCodex(t *testing.T) {
 		if (err == nil) != (x.text == "") || err != nil && !strings.Contains(err.Error(), x.text) || calls != x.commits {
 			t.Fatal(x.name, err, calls)
 		}
-		if strings.Contains(f.prompts[0], asked) || !strings.Contains(f.prompts[2], asked) || err != nil && len(f.prompts) != 3 {
+		want := map[string]string{"both": "claim commit release ", "consult": "claim commit release ", "refused": "claim commit release ", "kept": "claim commit release ", "stopped after commit": "claim commit release ", "taken": "claim "}[x.name]
+		if want == "" {
+			want = "claim release "
+		}
+		if trace != want {
+			t.Fatal(x.name, trace)
+		}
+		if x.name == "taken" || x.name == "stopped after claim" {
+			if len(f.prompts) != 2 {
+				t.Fatal(x.name, "sent")
+			}
+			continue
+		}
+		if strings.Contains(f.prompts[0], asked) || !strings.Contains(f.prompts[2], asked) || strings.Contains(f.prompts[2], ".token") || err != nil && len(f.prompts) != 3 {
 			t.Fatal(x.name, "prompts")
+		}
+		// What was committed is reviewed before the turn counts.
+		if err == nil && (len(f.prompts) != map[string]int{"both": 4, "consult": 5}[x.name] || !strings.Contains(f.prompts[len(f.prompts)-1], "レビュー担当です") || f.implementer() != "Claude Code") {
+			t.Fatal(x.name, "not reviewed", len(f.prompts))
+		}
+	}
+}
+
+// Another relay's mark stays, even if it appeared during the run.
+func TestProgramKeepsMarkOfAnother(t *testing.T) {
+	f := newRelay(t, []string{"a\nRELAY: BLOCKED {id}"}, nil)
+	mark := filepath.Join(f.cases, relayCase, "relay", "RUNNING")
+	f.during = func(string, context.Context) error { return os.WriteFile(mark, []byte("other"), 0600) }
+	if err := f.Run(t.Context(), "x"); Classify(err) != "blocked" {
+		t.Fatal(err)
+	}
+	if b, _ := os.ReadFile(mark); string(b) != "other" {
+		t.Fatalf("%q", b)
+	}
+}
+
+func TestProgramNeedsItsRecord(t *testing.T) {
+	f := newRelay(t, nil, nil)
+	started := 0
+	f.Started = func(run, dir string) {
+		if started++; run != f.run || dir != f.folder || !f.exists(run) || len(f.prompts) != 0 {
+			t.Error("told too late", run, dir)
+		}
+		if err := os.Mkdir(filepath.Join(dir, "events.jsonl"), 0700); err != nil {
+			t.Error(err)
+		}
+	}
+	if err := f.Run(t.Context(), "x"); err == nil || started != 1 || len(f.prompts) != 0 || f.exists("STOP") || f.exists("RUNNING") {
+		t.Fatal("sent without a record", err, started, len(f.prompts))
+	}
+}
+
+// What a person reads afterwards, and what the agents must not be told.
+func TestProgramRecord(t *testing.T) {
+	read := func(f *fakeRelay, name string) string {
+		b, err := os.ReadFile(filepath.Join(f.folder, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(b)
+	}
+	f := newRelay(t, []string{"a\nRELAY: READY_FOR_REVIEW {id}"}, []string{"b\nRELAY: APPROVED {id}"})
+	f.Sides[claudeSide].Unattended = true
+	roles := filepath.Join(f.cases, relayCase, "ROLES.json")
+	b, _ := os.ReadFile(roles)
+	if err := os.WriteFile(roles, bytes.Replace(b, []byte(`"alternate":true`), []byte(`"alternate":false`), 1), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Run(t.Context(), "x"); err != nil {
+		t.Fatal(err)
+	}
+	events, text := read(f, "events.jsonl"), read(f, "transcript.md")
+	for _, want := range []string{"Claude Code（CLI・無人モード）、Codex（CLI）", "次はClaude Codeで「実装」：", "次はCodexで「コードレビュー」：", "次は「承認・ラウンド終了」："} {
+		if !strings.Contains(text, want) {
+			t.Error("transcript lacks", want)
+		}
+	}
+	if !strings.Contains(events, "交互ではないため") || !strings.Contains(events, `"marker":"APPROVED"`) || strings.Contains(text, "\n##  ") {
+		t.Error(events, text)
+	}
+	for _, p := range f.prompts {
+		if strings.Contains(p, "## 中継から") || strings.Contains(p, "## 前のラウンド") {
+			t.Error("told of nothing", p)
+		}
+	}
+	f = newRelay(t, []string{"a"}, nil)
+	if f.Run(t.Context(), "x") == nil || !strings.Contains(read(f, "events.jsonl"), `"marker":null`) {
+		t.Error("no mark")
+	}
+	f = newRelay(t, []string{"a\nRELAY: READY_FOR_REVIEW {id}"}, []string{"b\nRELAY: READY_FOR_REVIEW {id}"})
+	if err := f.Run(t.Context(), "x"); err == nil || !strings.Contains(err.Error(), "レビューの返答の印が想定外（READY_FOR_REVIEW）") {
+		t.Error(err)
+	}
+	f = newRelay(t, []string{"a\nRELAY: CHANGES_REQUESTED {id}"}, nil)
+	if err := f.Run(t.Context(), "x"); err == nil || !strings.Contains(err.Error(), "実装の返答の印が想定外（CHANGES_REQUESTED）") {
+		t.Error(err)
+	}
+	for _, last := range []string{"RELAY: SOMETHING", "RELAY: APPROVED です"} {
+		if body, marker := closing("a\n"+last, "r-1"); marker != "" || body != "a\n"+last {
+			t.Error(last, body, marker)
+		}
+	}
+}
+
+// A stop that arrives between two messages is seen before the next one, and
+// before the relay claims for Codex.
+func TestProgramStopsBeforeSending(t *testing.T) {
+	for _, codex := range []bool{false, true} {
+		f := newRelay(t, nil, nil)
+		if codex {
+			roles := `{"case_id":"` + relayCase + `","plan":"codex-implements","implementer":"Codex","reviewer":"Claude Code","alternate":true,"schema_version":1}`
+			if err := os.WriteFile(filepath.Join(f.cases, relayCase, "ROLES.json"), []byte(roles), 0600); err != nil {
+				t.Fatal(err)
+			}
+			f.Codex = &Custody{Claim: func(string, string) error { t.Error("claimed after a stop"); return nil }, Release: func(string) error { return nil }}
+		}
+		f.Head = func() string {
+			if err := SetStop(f.cases, relayCase, true); err != nil {
+				t.Error(err)
+			}
+			return "base123"
+		}
+		if err := f.Run(t.Context(), "x"); Classify(err) != "user_stop" || strings.Contains(err.Error(), "待つのをやめ") || len(f.prompts) != 0 || !f.exists("STOP") || slices.Contains(f.kinds(), "send") {
+			t.Error(codex, err, len(f.prompts))
 		}
 	}
 }

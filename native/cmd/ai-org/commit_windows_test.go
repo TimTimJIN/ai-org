@@ -35,10 +35,12 @@ func TestRelayCommit(t *testing.T) {
 	session := func(args ...string) error {
 		return sessionCommand(append(args, "--case", id, "--token-file", token), io.Discard)
 	}
-	commit := func() error { // Codex has just finished and still holds the claim.
+	commit := func() error { // Between the claim and its return.
 		t.Helper()
 		check(t, session("start", "--agent", "Codex relay 20261226-000000-aaaa"))
-		return relayCommit(t.Context(), id, project, "20261226-000000-aaaa", token, func() error { return halt })
+		err := relayCommit(t.Context(), id, project, "20261226-000000-aaaa", token, func() error { return halt })
+		check(t, session("finish", "--status-unchanged"))
+		return err
 	}
 	free := func() {
 		t.Helper()

@@ -11,11 +11,11 @@ import (
 // agent calls ai-org.
 
 // commits tells whether the relay commits for the named agent.
-func (p *Program) commits(name string) bool { return p.Commit != nil && name == agentNames[codexSide] }
+func (p *Program) keeps(name string) bool { return p.Codex != nil && name == agentNames[codexSide] }
 
 func (p *Program) agent(name string) string { return name + " relay " + p.run }
 
-// TokenFolder is where Codex keeps the token of a relay.
+// TokenFolder is where the token for Codex is kept.
 func TokenFolder() string { return filepath.Join(os.TempDir(), "ai-org") }
 
 // token is where an agent keeps its claim. The edit guard of Claude Code only
@@ -44,15 +44,17 @@ func (p *Program) header(name, role, other string, n int) string {
 // the agent or by the commit of the relay, before the review, so nobody writes while the other one reads.
 func (p *Program) steps(name, other string) string {
 	token := p.token(name)
+	begin := fmt.Sprintf("1. 書き込みの前に `%s start --case %s --agent \"%s\" --token-file \"%s\"` を実行する。", p.Tool(name), p.Case, p.agent(name), token) +
+		"止められたら書き込まず、BLOCKED で理由を書く。\n"
 	commit := fmt.Sprintf("3. コミットは、git と同じコマンドの中で環境変数 AI_ORG_TOKEN_FILE を \"%s\" に設定して行う。push はしない。\n", token)
 	finish := fmt.Sprintf("5. `%s --token-file \"%s\"` で編集権を返す。承認されたら、中継が実装とレビューの担当を入れ替える。", p.Finish(name), token)
-	if p.commits(name) {
-		finish = fmt.Sprintf("5. 編集権は返さない。中継が、その編集権のままコミットしてから返す（この手順を案件の AGENTS.md より優先する）。進められないときだけ `%s --token-file \"%s\"` で返す。承認されたら、中継が担当を入れ替える。", p.Finish(name), token)
+	if p.keeps(name) {
+		begin = fmt.Sprintf("1. 編集権は、中継があなたのために「%s」の名前で取得済み。ai-org の start と finish は実行しない（この手順を案件の AGENTS.md より優先する）。書き込みの前に `%s status --case %s` を実行し、", p.agent(name), p.Tool(name), p.Case) +
+			"状態が active で、保持者がこの名前であることを確かめる。違えば書き込まず、BLOCKED で理由を書く。\n"
 		commit = "3. コミットと push はしない（この環境では .git に書けない）。変更は未コミットのまま残す。レビューの前に中継がすべてコミットするので、不要なファイルは残さない。\n"
+		finish = "5. 編集権は、この返答の後に中継がコミットしてから返す。承認されたら、中継が実装とレビューの担当を入れ替える。"
 	}
-	return "## 手順\n" +
-		fmt.Sprintf("1. 書き込みの前に `%s start --case %s --agent \"%s\" --token-file \"%s\"` を実行する。", p.Tool(name), p.Case, p.agent(name), token) +
-		"止められたら書き込まず、BLOCKED で理由を書く。\n" +
+	return "## 手順\n" + begin +
 		"2. 案件の AGENTS.md・STATUS.md と作業フォルダーの AGENTS.md（あれば）に従って作業し、検証する。\n" +
 		commit +
 		"4. 案件の STATUS.md（とリポジトリの記録があればそれも）の冒頭の「更新」行を今日にし、今回の変更・検証の結果と" +

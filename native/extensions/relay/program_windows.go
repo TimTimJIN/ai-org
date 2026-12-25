@@ -38,10 +38,10 @@ type Program struct {
 	// up to the token file.
 	Tool, Finish func(agent string) string
 	Head         func() string // The commit the reviewer compares with.
-	// Commit records the changes of Codex, whose sandbox cannot write to .git,
-	// and returns the claim in the token file. It asks stop once more before it
-	// commits. Without it Codex does both, like Claude Code.
-	Commit  func(ctx context.Context, run, token string, stop func() error) error
+	// Codex, when set, holds the claim for Codex and commits its changes. Its
+	// sandbox cannot write to .git, and runs as a user whose token file the
+	// relay cannot read. Without it Codex does both, like Claude Code.
+	Codex   *Custody
 	Out     io.Writer
 	Started func(run, dir string) // Called once, before anything is sent.
 
@@ -54,6 +54,14 @@ type Program struct {
 	folder     string
 	count, sum int
 	logged     error
+}
+
+// Custody is what the relay does on behalf of a sandboxed agent. The token
+// stays with the relay. Commit asks stop once more before it commits.
+type Custody struct {
+	Claim   func(agent, token string) error
+	Commit  func(ctx context.Context, run, token string, stop func() error) error
+	Release func(token string) error
 }
 
 // stopped is a stop with its own words that Classify knows by kind.
@@ -153,9 +161,17 @@ func (c *CLI) describe() string {
 	return agentNames[c.Side] + "（CLI）"
 }
 
-func (p *Program) round(ctx context.Context, n int, task, previous string) (editing.Plan, error) {
-	plan, err := p.claims.Plan()
-	if err != nil {
+func (p *Program) round(ctx context.Context, n int, task, previous string) (plan editing.Plan, err error) {
+	held := false
+	release := func() error {
+		if !held {
+			return nil
+		}
+		held = false
+		return p.Codex.Release(p.token(agentNames[codexSide]))
+	}
+	defer func() { err = errors.Join(err, release()) }()
+	if plan, err = p.claims.Plan(); err != nil {
 		return plan, err
 	}
 	if plan.Warning != "" {
@@ -200,6 +216,15 @@ func (p *Program) round(ctx context.Context, n int, task, previous string) (edit
 			prompt = p.implementPrompt(plan, n, task, previous, note)
 		}
 		note = ""
+		if target.Step == "implement" && p.keeps(plan.Implementer) && !held {
+			if err = p.stop(false); err != nil {
+				return plan, err
+			}
+			if err = p.Codex.Claim(p.agent(plan.Implementer), p.token(plan.Implementer)); err != nil {
+				return plan, fmt.Errorf("Codex のための編集権を取得できませんでした：%w", err)
+			}
+			held = true
+		}
 		reply, marker, err := p.ask(ctx, target, prompt)
 		if err != nil {
 			return plan, err
@@ -209,12 +234,15 @@ func (p *Program) round(ctx context.Context, n int, task, previous string) (edit
 		} else {
 			// Only the first request of a round tells about the one before.
 			report, previous = reply, ""
-			if marker == "READY_FOR_REVIEW" && p.commits(plan.Implementer) {
+			if marker == "READY_FOR_REVIEW" && held {
 				if err = p.stop(false); err == nil {
-					err = p.Commit(ctx, p.run, p.token(plan.Implementer), func() error { return p.stop(false) })
+					err = p.Codex.Commit(ctx, p.run, p.token(plan.Implementer), func() error { return p.stop(false) })
 				}
 				if err != nil {
 					return plan, fmt.Errorf("Codex の変更をコミットできませんでした：%w", err)
+				}
+				if err = release(); err != nil {
+					return plan, err
 				}
 			}
 		}
