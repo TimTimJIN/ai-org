@@ -165,126 +165,27 @@ func runJob(ctx context.Context, dir string, argv []string, out io.Writer, timeo
 	if e := ordinaryUser(); e != nil {
 		return e
 	}
-	program := argv[0]
-	if strings.ContainsAny(program, "/\\") && !filepath.IsAbs(program) {
-		program = filepath.Join(dir, program)
-	}
-	path, e := exec.LookPath(program)
+	path, line, e := commandLine(dir, argv)
 	if e != nil {
 		return e
 	}
-	args := append([]string{path}, argv[1:]...)
-	if strings.EqualFold(filepath.Base(path), "npm.cmd") {
-		dir := filepath.Dir(path)
-		path = filepath.Join(dir, "node.exe")
-		args = append([]string{path, filepath.Join(dir, "node_modules", "npm", "bin", "npm-cli.js")}, argv[1:]...)
-	}
-	for i := range args {
-		args[i] = syscall.EscapeArg(args[i])
-	}
-	app, e := syscall.UTF16PtrFromString(path)
+	job, e := newJob()
 	if e != nil {
 		return e
-	}
-	line, e := syscall.UTF16PtrFromString(strings.Join(args, " "))
-	if e != nil {
-		return e
-	}
-	cwd, e := syscall.UTF16PtrFromString(dir)
-	if e != nil {
-		return e
-	}
-	job, _, err := createJob.Call(0, 0)
-	if job == 0 {
-		return err
 	}
 	defer syscall.CloseHandle(syscall.Handle(job))
-	var limits extendedLimits
-	limits.basic.flags = 0x2000 // KILL_ON_JOB_CLOSE
-	if ok, _, err := setJob.Call(job, 9, uintptr(unsafe.Pointer(&limits)), unsafe.Sizeof(limits)); ok == 0 {
-		return err
-	}
-
-	reader, writer, e := privatePipe()
+	s, e := openStreams(probe)
+	defer s.close()
 	if e != nil {
 		return e
 	}
-	defer reader.Close()
-	defer writer.Close()
-	current, e := syscall.GetCurrentProcess()
-	if e != nil {
-		return e
-	}
-	var dup syscall.Handle
-	var childIn, childErr, feed, problems *os.File
-	if probe != nil {
-		// Ends the child inherits. A pipe is used only where something flows.
-		childIn, e = os.Open(os.DevNull)
-		if e == nil && probe.input != "" {
-			childIn.Close()
-			childIn, feed, e = privatePipe()
-		}
-		if e != nil {
-			return e
-		}
-		defer childIn.Close()
-		if feed != nil {
-			defer feed.Close()
-		}
-		if probe.problems != nil {
-			problems, childErr, e = privatePipe()
-		} else {
-			childErr, e = os.OpenFile(os.DevNull, os.O_WRONLY, 0)
-		}
-		if e != nil {
-			return e
-		}
-		defer childErr.Close()
-		if problems != nil {
-			defer problems.Close()
-		}
-	}
-	var pi syscall.ProcessInformation
-	var si syscall.StartupInfo
-	si.Cb = uint32(unsafe.Sizeof(si))
-	si.Flags = syscall.STARTF_USESTDHANDLES
-	syscall.ForkLock.Lock()
-	e = syscall.DuplicateHandle(current, syscall.Handle(writer.Fd()), current, &dup, 0, true, syscall.DUPLICATE_SAME_ACCESS)
-	if e == nil {
-		si.StdOutput = dup
-		si.StdErr = dup
-		flags := uint32(4 | syscall.CREATE_UNICODE_ENVIRONMENT)
-		if probe != nil {
-			flags |= 0x08000000 // CREATE_NO_WINDOW
-			si.StdErr = 0
-			e = syscall.DuplicateHandle(current, syscall.Handle(childErr.Fd()), current, &si.StdErr, 0, true, syscall.DUPLICATE_SAME_ACCESS)
-			if e == nil {
-				e = syscall.DuplicateHandle(current, syscall.Handle(childIn.Fd()), current, &si.StdInput, 0, true, syscall.DUPLICATE_SAME_ACCESS)
-			}
-		}
-		if e == nil {
-			e = syscall.CreateProcess(app, line, nil, nil, true, flags, &env[0], cwd, &si, &pi)
-		}
-		if probe != nil {
-			for _, h := range []syscall.Handle{si.StdErr, si.StdInput} {
-				if h != 0 {
-					syscall.CloseHandle(h)
-				}
-			}
-		}
-		syscall.CloseHandle(dup)
-	}
-	syscall.ForkLock.Unlock()
+	pi, e := s.start(path, line, dir, env)
 	if e != nil {
 		return e
 	}
 	defer syscall.CloseHandle(pi.Thread)
 	defer syscall.CloseHandle(pi.Process)
-	writer.Close()
-	if probe != nil {
-		childIn.Close()
-		childErr.Close()
-	}
+	s.closeChild()
 	if ok, _, err := assignJob.Call(job, uintptr(pi.Process)); ok == 0 {
 		syscall.TerminateProcess(pi.Process, 1)
 		syscall.WaitForSingleObject(pi.Process, 5000)
@@ -293,47 +194,16 @@ func runJob(ctx context.Context, dir string, argv []string, out io.Writer, timeo
 	if n, _, err := resumeThread.Call(uintptr(pi.Thread)); uint32(n) == 0xffffffff {
 		return err
 	}
-	copied := make(chan error, 2)
-	go func() { _, err := io.Copy(out, reader); copied <- err }()
-	if problems != nil {
-		go func() { _, err := io.Copy(probe.problems, problems); copied <- err }()
-	} else {
-		copied <- nil
-	}
-	if feed != nil {
-		go func() {
-			io.WriteString(feed, probe.input) // Fails if the program does not read it.
-			feed.Close()
-		}()
-	}
+	copied := s.copy(out, probe)
 	end := time.Now().Add(timeout)
-	var result uint32
-	for {
-		if e = ctx.Err(); e != nil {
-			break
-		}
-		left := time.Until(end)
-		result, e = syscall.WaitForSingleObject(pi.Process, uint32(max(0, min(left.Milliseconds(), 200))))
-		if e != nil || result != syscall.WAIT_TIMEOUT || left <= 0 {
-			break
-		}
+	var grace time.Duration
+	if probe != nil {
+		grace = probe.grace
 	}
-	if e == nil && result != syscall.WAIT_OBJECT_0 {
-		e = errors.New("検証時間を超過しました。")
-	}
-	leftover := false
-	if e == nil && probe != nil && probe.grace > 0 {
-		leftover = waitEmpty(job, time.Now().Add(min(probe.grace, max(0, time.Until(end))))) != nil
-	} else if e == nil {
-		e = waitEmpty(job, end)
-	}
-	if e != nil || leftover {
-		if ok, _, err := killJob.Call(job, 1); ok == 0 {
-			return fmt.Errorf("%w、子プロセス停止失敗 %v", errors.Join(e, errors.New("検証の子プロセスが終了しません。")), err)
-		}
-		if err := waitEmpty(job, time.Now().Add(5*time.Second)); err != nil {
-			return err
-		}
+	e = waitProcess(ctx, pi.Process, end)
+	e, stuck := settle(job, e, end, grace)
+	if stuck != nil {
+		return stuck
 	}
 	if err := errors.Join(<-copied, <-copied); err != nil {
 		return err
@@ -349,4 +219,175 @@ func runJob(ctx context.Context, dir string, argv []string, out io.Writer, timeo
 		return ExitError(code)
 	}
 	return nil
+}
+
+// commandLine finds the program and quotes its arguments. npm is a batch file,
+// so its script is run with node directly.
+func commandLine(dir string, argv []string) (path, line string, err error) {
+	program := argv[0]
+	if strings.ContainsAny(program, "/\\") && !filepath.IsAbs(program) {
+		program = filepath.Join(dir, program)
+	}
+	if path, err = exec.LookPath(program); err != nil {
+		return "", "", err
+	}
+	args := append([]string{path}, argv[1:]...)
+	if strings.EqualFold(filepath.Base(path), "npm.cmd") {
+		dir := filepath.Dir(path)
+		path = filepath.Join(dir, "node.exe")
+		args = append([]string{path, filepath.Join(dir, "node_modules", "npm", "bin", "npm-cli.js")}, argv[1:]...)
+	}
+	for i := range args {
+		args[i] = syscall.EscapeArg(args[i])
+	}
+	return path, strings.Join(args, " "), nil
+}
+
+// newJob makes a process group that ends with its last handle.
+func newJob() (uintptr, error) {
+	job, _, err := createJob.Call(0, 0)
+	if job == 0 {
+		return 0, err
+	}
+	var limits extendedLimits
+	limits.basic.flags = 0x2000 // KILL_ON_JOB_CLOSE
+	if ok, _, err := setJob.Call(job, 9, uintptr(unsafe.Pointer(&limits)), unsafe.Sizeof(limits)); ok == 0 {
+		syscall.CloseHandle(syscall.Handle(job))
+		return 0, err
+	}
+	return job, nil
+}
+
+// streams are both ends of what a child reads and writes. A check has only one
+// output: its input is absent and its errors go to the output.
+type streams struct {
+	childOut, childIn, childErr *os.File
+	out, feed, problems         *os.File // Our ends. Nil where nothing flows.
+}
+
+func openStreams(probe *quiet) (s streams, err error) {
+	if s.out, s.childOut, err = privatePipe(); err != nil || probe == nil {
+		return s, err
+	}
+	if probe.input != "" {
+		s.childIn, s.feed, err = privatePipe()
+	} else {
+		s.childIn, err = os.Open(os.DevNull)
+	}
+	if err != nil {
+		return s, err
+	}
+	if probe.problems != nil {
+		s.problems, s.childErr, err = privatePipe()
+	} else {
+		s.childErr, err = os.OpenFile(os.DevNull, os.O_WRONLY, 0)
+	}
+	return s, err
+}
+
+func closeFiles(files ...*os.File) {
+	for _, f := range files {
+		if f != nil {
+			f.Close()
+		}
+	}
+}
+
+func (s streams) closeChild() { closeFiles(s.childOut, s.childIn, s.childErr) }
+
+func (s streams) close() {
+	s.closeChild()
+	closeFiles(s.out, s.feed, s.problems)
+}
+
+// start creates the process suspended. Only while the lock is held do handles
+// exist that a child may inherit.
+func (s streams) start(path, line, dir string, env []uint16) (pi syscall.ProcessInformation, err error) {
+	var text [3]*uint16
+	for i, v := range []string{path, line, dir} {
+		if text[i], err = syscall.UTF16PtrFromString(v); err != nil {
+			return pi, err
+		}
+	}
+	current, err := syscall.GetCurrentProcess()
+	if err != nil {
+		return pi, err
+	}
+	var si syscall.StartupInfo
+	si.Cb = uint32(unsafe.Sizeof(si))
+	si.Flags = syscall.STARTF_USESTDHANDLES
+	flags := uint32(4 | syscall.CREATE_UNICODE_ENVIRONMENT) // CREATE_SUSPENDED
+	syscall.ForkLock.Lock()
+	defer syscall.ForkLock.Unlock()
+	for _, v := range []struct {
+		from *os.File
+		to   *syscall.Handle
+	}{{s.childOut, &si.StdOutput}, {s.childErr, &si.StdErr}, {s.childIn, &si.StdInput}} {
+		if v.from == nil {
+			continue
+		}
+		if err = syscall.DuplicateHandle(current, syscall.Handle(v.from.Fd()), current, v.to, 0, true, syscall.DUPLICATE_SAME_ACCESS); err != nil {
+			return pi, err
+		}
+		defer syscall.CloseHandle(*v.to)
+	}
+	if s.childErr == nil {
+		si.StdErr = si.StdOutput
+	} else {
+		flags |= 0x08000000 // CREATE_NO_WINDOW
+	}
+	err = syscall.CreateProcess(text[0], text[1], nil, nil, true, flags, &env[0], text[2], &si, &pi)
+	return pi, err
+}
+
+// copy moves the data and reports twice, once for each output.
+func (s streams) copy(out io.Writer, probe *quiet) <-chan error {
+	copied := make(chan error, 2)
+	go func() { _, err := io.Copy(out, s.out); copied <- err }()
+	if s.problems != nil {
+		go func() { _, err := io.Copy(probe.problems, s.problems); copied <- err }()
+	} else {
+		copied <- nil
+	}
+	if s.feed != nil {
+		go func() {
+			io.WriteString(s.feed, probe.input) // Fails if the program does not read it.
+			s.feed.Close()
+		}()
+	}
+	return copied
+}
+
+func waitProcess(ctx context.Context, process syscall.Handle, end time.Time) error {
+	for {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		left := time.Until(end)
+		result, err := syscall.WaitForSingleObject(process, uint32(max(0, min(left.Milliseconds(), 200))))
+		if err != nil || result == syscall.WAIT_OBJECT_0 {
+			return err
+		}
+		if result != syscall.WAIT_TIMEOUT || left <= 0 {
+			return errors.New("検証時間を超過しました。")
+		}
+	}
+}
+
+// settle leaves no process behind. It returns why the run failed, if it did.
+// The second error means the processes could not be ended.
+func settle(job uintptr, e error, end time.Time, grace time.Duration) (failed, stuck error) {
+	leftover := false
+	if e == nil && grace > 0 {
+		leftover = waitEmpty(job, time.Now().Add(min(grace, max(0, time.Until(end))))) != nil
+	} else if e == nil {
+		e = waitEmpty(job, end)
+	}
+	if e == nil && !leftover {
+		return nil, nil
+	}
+	if ok, _, err := killJob.Call(job, 1); ok == 0 {
+		return e, fmt.Errorf("%w、子プロセス停止失敗 %v", errors.Join(e, errors.New("検証の子プロセスが終了しません。")), err)
+	}
+	return e, waitEmpty(job, time.Now().Add(5*time.Second))
 }

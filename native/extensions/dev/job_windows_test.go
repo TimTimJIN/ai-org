@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -73,5 +74,31 @@ func jobTimeout(t *testing.T, probe bool) {
 	b, e := os.Stat(p)
 	if e != nil || b.Size() != a.Size() {
 		t.Fatal("descendant still writing")
+	}
+}
+
+func TestCommandLine(t *testing.T) {
+	dir := t.TempDir()
+	for _, name := range []string{"npm.cmd", "a b.exe"} {
+		if e := os.WriteFile(filepath.Join(dir, name), nil, 0600); e != nil {
+			t.Fatal(e)
+		}
+	}
+	node, script := filepath.Join(dir, "node.exe"), filepath.Join(dir, "node_modules", "npm", "bin", "npm-cli.js")
+	spaced := filepath.Join(dir, "a b.exe")
+	for _, v := range []struct {
+		argv       []string
+		path, line string
+	}{
+		{[]string{filepath.Join(dir, "npm.cmd"), "test"}, node, syscall.EscapeArg(node) + " " + syscall.EscapeArg(script) + " test"},
+		{[]string{`.\a b.exe`, "", `x"y`}, spaced, `"` + spaced + `" "" x\"y`},
+	} {
+		path, line, e := commandLine(dir, v.argv)
+		if e != nil || path != v.path || line != v.line {
+			t.Error(path, line, e)
+		}
+	}
+	if _, _, e := commandLine(dir, []string{`.\none.exe`}); e == nil {
+		t.Error("missing program accepted")
 	}
 }

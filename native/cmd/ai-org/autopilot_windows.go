@@ -22,7 +22,60 @@ import (
 )
 
 func autopilotCommand(args []string, out io.Writer) error {
-	if len(args) == 4 && args[0] == "tick" {
+	if len(args) == 0 {
+		return errUsage
+	}
+	rest := args[1:]
+	switch args[0] {
+	case "stop", "resume", "release-hold":
+		return controlCommand(args, out)
+	case "limits":
+		return limitsCommand(rest, out)
+	case "claude-token":
+		return claudeTokenCommand(rest, os.Stdin, out)
+	case "task-command":
+		return taskCommand(rest, out)
+	case "schedule":
+		return scheduleCommand(rest, out)
+	case "tick":
+		return tickCommand(args, out)
+	case "queue-end":
+		if len(rest) == 2 {
+			return endQueueCommand(args, out)
+		}
+	case "doctor":
+		if len(rest) == 0 || len(rest) == 1 && rest[0] == "--live" {
+			return doctorQueueCommand(args, out)
+		}
+	default:
+		if v, ok := queueCommands[args[0]]; ok && slices.Contains(v.counts, len(rest)) {
+			return withQueue(args, out, v.action)
+		}
+	}
+	return errUsage
+}
+
+var errUsage = errors.New("autopilot tick --dry-run only")
+
+// queueCommands read or reserve one queue. counts are the accepted numbers of
+// arguments.
+var queueCommands = map[string]struct {
+	action queueAction
+	counts []int
+}{
+	"queue-pending": {reserveQueueCommand, []int{3}},
+	"queue-verify":  {reserveQueueCommand, []int{3}},
+	"queue-begin":   {reserveQueueCommand, []int{3}},
+	"queue-confirm": {completeQueueCommand, []int{7}},
+	"queue-save":    {completeQueueCommand, []int{7}},
+	"status":        {statusQueueCommand, []int{1}},
+	"queue-plan":    {inspectQueueCommand, []int{1, 2}},
+	"queue-health":  {inspectQueueCommand, []int{1}},
+}
+
+// tickCommand previews a run. There is no entry that performs one.
+func tickCommand(args []string, out io.Writer) error {
+	if len(args) == 4 {
 		id, preview, ok := autopilot.ParseQueueTick(args)
 		if !ok || !preview {
 			return autopilot.ErrBlocked
@@ -35,41 +88,8 @@ func autopilotCommand(args []string, out io.Writer) error {
 			return json.NewEncoder(out).Encode(d)
 		})
 	}
-	if len(args) != 0 && (args[0] == "stop" || args[0] == "resume" || args[0] == "release-hold") {
-		return controlCommand(args, out)
-	}
-	if len(args) != 0 && args[0] == "limits" {
-		return limitsCommand(args[1:], out)
-	}
-	if len(args) != 0 && args[0] == "claude-token" {
-		return claudeTokenCommand(args[1:], os.Stdin, out)
-	}
-	if len(args) != 0 && args[0] == "task-command" {
-		return taskCommand(args[1:], out)
-	}
-	if len(args) != 0 && args[0] == "schedule" {
-		return scheduleCommand(args[1:], out)
-	}
-	if len(args) == 3 && args[0] == "queue-end" {
-		return endQueueCommand(args, out)
-	}
-	if len(args) == 4 && (args[0] == "queue-pending" || args[0] == "queue-verify" || args[0] == "queue-begin") {
-		return withQueue(args, out, reserveQueueCommand)
-	}
-	if len(args) == 8 && (args[0] == "queue-confirm" || args[0] == "queue-save") {
-		return withQueue(args, out, completeQueueCommand)
-	}
-	if len(args) == 2 && args[0] == "status" {
-		return withQueue(args, out, statusQueueCommand)
-	}
-	if (len(args) == 2 || len(args) == 3) && args[0] == "queue-plan" || len(args) == 2 && args[0] == "queue-health" {
-		return withQueue(args, out, inspectQueueCommand)
-	}
-	if (len(args) == 1 || len(args) == 2 && args[1] == "--live") && args[0] == "doctor" {
-		return doctorQueueCommand(args, out)
-	}
-	if len(args) != 2 || args[0] != "tick" || args[1] != "--dry-run" {
-		return errors.New("autopilot tick --dry-run only")
+	if len(args) != 2 || args[1] != "--dry-run" {
+		return errUsage
 	}
 	return withQueue(args, out, dryRunQueueCommand)
 }

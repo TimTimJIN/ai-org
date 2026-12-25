@@ -71,6 +71,10 @@ func git(dir string, args ...string) (string, error) {
 	b, e := cmd.Output()
 	return strings.TrimSpace(string(b)), e
 }
+
+// Head is the commit checked out in dir.
+func Head(dir string) (string, error) { return git(dir, "rev-parse", "HEAD") }
+
 func decode(b []byte) (project, error) {
 	var p project
 	if json.Unmarshal(bytes.TrimPrefix(b, []byte{239, 187, 191}), &p) != nil || !casePattern.MatchString(p.Case) {

@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -53,5 +54,27 @@ func TestTaskCommand(t *testing.T) {
 	}
 	if run([]string{"autopilot", "task-command", "--install"}, io.Discard) == nil || run([]string{"autopilot", "tick", "--log"}, io.Discard) == nil {
 		t.Error("has a live entry")
+	}
+}
+
+// Every command states how many arguments it takes. Anything else is refused
+// before a file is opened.
+func TestAutopilotArguments(t *testing.T) {
+	t.Setenv("AI_ORG_DATA", t.TempDir())
+	accepted := map[string][]int{
+		"tick": {1, 3}, "status": {1}, "queue-plan": {1, 2}, "queue-health": {1}, "queue-end": {2},
+		"queue-pending": {3}, "queue-verify": {3}, "queue-begin": {3}, "queue-confirm": {7}, "queue-save": {7}, "unknown": {},
+	}
+	for name, counts := range accepted {
+		for n := range 10 {
+			args := append([]string{name}, strings.Split(strings.Repeat("--dry-run,", n), ",")[:n]...)
+			err := autopilotCommand(args, io.Discard)
+			if err == nil || (err != errUsage) != slices.Contains(counts, n) {
+				t.Error(name, n, err)
+			}
+		}
+	}
+	if autopilotCommand(nil, io.Discard) != errUsage || autopilotCommand([]string{"doctor", "--other"}, io.Discard) != errUsage {
+		t.Error("usage")
 	}
 }

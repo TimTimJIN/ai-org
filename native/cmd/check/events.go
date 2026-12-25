@@ -28,7 +28,10 @@ func standalonePlan(env func(string) string) map[string]string {
 	for _, name := range []string{"TestRedaction", "TestQueueSample", "TestQueueMetricsContract"} {
 		plan["cmd/measure/"+name] = "pass"
 	}
-	plan["cmd/ai-org/TestQueueSyntheticChild"] = "skip"
+	// Parent tests start these as separate programs. Run directly they skip.
+	for _, name := range strings.Fields("QueueSyntheticChild GrantSyntheticIssuer StaleChild HiddenChild RelayChild FakeRelay") {
+		plan["cmd/ai-org/Test"+name] = "skip"
+	}
 	for _, mode := range strings.Fields("retasked advanced second stale no-selection pending-selection tick-ok tick-stop tick-cancel tick-denied tick-stale tick-git tick-missing tick-midnight tick-preview-rollover") {
 		plan["cmd/ai-org/TestAutopilotDryRun/BoundRelay/"+mode] = "pass"
 	}

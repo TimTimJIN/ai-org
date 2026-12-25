@@ -12,7 +12,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"time"
@@ -117,8 +116,7 @@ func relayProgram(ctx context.Context, args []string, out io.Writer) error {
 				return tool(agent) + " finish --case " + *id
 			},
 			Head: func() string {
-				b, err := exec.Command("git", "-C", folder, "rev-parse", "HEAD").Output()
-				if head := strings.TrimSpace(string(b)); err == nil && head != "" {
+				if head, err := dev.Head(folder); err == nil && head != "" {
 					return head
 				}
 				return "HEAD"
