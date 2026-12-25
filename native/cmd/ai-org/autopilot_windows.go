@@ -13,6 +13,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -424,4 +425,51 @@ func stageReserved(ctx context.Context, root *os.Root, cases string, permit func
 			return autopilot.SimulateWhileEligible(c, 250*time.Millisecond, eligible, func(c context.Context) error { return simulate(c, id, mode, minutes) })
 		}, end, hold)
 	})
+}
+
+// tidyRelay returns only what a finished relay left behind under its own run
+// ID: its RUNNING mark and the claim carrying its name. Other owners are kept.
+func tidyRelay(cases, id, run string) ([]string, error) {
+	if run == "" {
+		return nil, nil
+	}
+	store, err := casestore.Open(cases, id)
+	if err != nil {
+		return nil, err
+	}
+	defer store.Close()
+	var notes []string
+	raw, err := store.Read("relay/RUNNING")
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return nil, err
+	}
+	var mark struct{ Run string }
+	if err == nil && json.Unmarshal(raw, &mark) == nil && mark.Run == run {
+		if err = store.Remove("relay/RUNNING"); err != nil {
+			return nil, err
+		}
+		notes = append(notes, "中継の実行中の印（RUNNING、"+run+"）を消しました。")
+	}
+	m := editing.New(store)
+	owner, err := m.InspectOwner()
+	if err != nil {
+		return nil, err
+	}
+	if owner != nil && strings.HasSuffix(owner.Agent, " relay "+run) {
+		if _, err = m.Recover(owner.Claim, "ai-org autopilot", "自動運転の中継 "+run+" が終わった後も、"+owner.Agent+" の編集権が残っていたため返却。"); err != nil {
+			return nil, err
+		}
+		notes = append(notes, owner.Agent+" の編集権を返却しました（作業途中の変更は作業フォルダーに残っています）。")
+	}
+	return notes, nil
+}
+
+// recoverStale has no CLI entry until the live tick is connected.
+func recoverStale(root *os.Root, cases string) (string, error) {
+	folders, err := os.OpenRoot(cases)
+	if err != nil {
+		return "review", err
+	}
+	defer folders.Close()
+	return autopilot.RecoverStale(root, folders, time.Now, func(id, run string) ([]string, error) { return tidyRelay(cases, id, run) })
 }

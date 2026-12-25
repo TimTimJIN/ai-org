@@ -18,28 +18,39 @@ var ErrNothing = errors.New("autopilot: nothing to release")
 
 const stampLayout = "2006-01-02T15:04:05"
 
-// lockAlive reports whether the process that wrote LOCK may still be running.
-// Anything uncertain counts as alive.
-func lockAlive(pid int, started json.RawMessage) bool {
+// processCreated reports when a running process was created. The time is zero
+// if it cannot be read. Anything uncertain counts as running.
+func processCreated(pid int) (time.Time, bool) {
 	const queryLimited, invalidParameter, stillActive = 0x1000, syscall.Errno(87), 259
 	if pid <= 0 {
-		return false
+		return time.Time{}, false
 	}
 	h, e := syscall.OpenProcess(queryLimited, false, uint32(pid))
 	if e != nil {
-		return !errors.Is(e, invalidParameter) // No such process.
+		return time.Time{}, !errors.Is(e, invalidParameter) // No such process.
 	}
 	defer syscall.CloseHandle(h)
 	var code uint32
 	if syscall.GetExitCodeProcess(h, &code) == nil && code != stillActive {
-		return false
+		return time.Time{}, false
 	}
-	want, e := strconv.ParseUint(string(started), 10, 64)
 	var created, exit, kernel, user syscall.Filetime
-	if e != nil || syscall.GetProcessTimes(h, &created, &exit, &kernel, &user) != nil {
-		return true
+	if syscall.GetProcessTimes(h, &created, &exit, &kernel, &user) != nil {
+		return time.Time{}, true
 	}
-	return want == uint64(created.HighDateTime)<<32|uint64(created.LowDateTime)
+	return time.Unix(0, created.Nanoseconds()), true
+}
+
+// lockAlive reports whether the process that wrote LOCK may still be running.
+// started is its creation time as a Windows file time.
+func lockAlive(pid int, started json.RawMessage) bool {
+	created, alive := processCreated(pid)
+	want, e := strconv.ParseUint(string(started), 10, 64)
+	if !alive || created.IsZero() || e != nil {
+		return alive
+	}
+	have := syscall.NsecToFiletime(created.UnixNano())
+	return want == uint64(have.HighDateTime)<<32|uint64(have.LowDateTime)
 }
 
 func stoppedRelays(root *os.Root) []string {
