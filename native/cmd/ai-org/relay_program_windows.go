@@ -110,7 +110,7 @@ func relayProgram(ctx context.Context, args []string, out io.Writer) error {
 		p := &relay.Program{Cases: cases, Case: *id, Project: folder, Sides: sides, Rounds: *rounds, MaxReviews: *reviews, MaxInputChars: *chars,
 			Limit: time.Duration(*minutes) * time.Minute, Turn: time.Duration(*turn) * time.Minute, Tool: tool, Out: out,
 			Finish: func(agent string) string {
-				if _, err := os.Stat(filepath.Join(folder, ".ai-org.json")); err == nil {
+				if _, err := os.Stat(filepath.Join(folder, ".ai-org.json")); err == nil && agent != "Codex" {
 					return tool(agent) + ` dev finish --project "` + folder + `"`
 				}
 				return tool(agent) + " finish --case " + *id
@@ -120,6 +120,9 @@ func relayProgram(ctx context.Context, args []string, out io.Writer) error {
 					return head
 				}
 				return "HEAD"
+			},
+			Commit: func(ctx context.Context, run, token string, stop func() error) error {
+				return relayCommit(ctx, *id, folder, run, token, stop)
 			},
 			Started: func(r, d string) {
 				run, dir = r, d

@@ -67,7 +67,18 @@ func fakeAI(dir string, args []string) error {
 		return nil
 	}
 	for _, line := range regexp.MustCompile("`([^`]* (?:status --case|start --case|finish --)[^`]*)`").FindAllStringSubmatch(prompt, -1) {
-		if err = shell(strings.Replace(line[1], " --token-file", map[bool]string{true: " --case-status-unchanged --token-file", false: " --token-file"}[strings.Contains(line[1], "dev finish")], 1)); err != nil {
+		command := line[1]
+		if strings.Contains(command, "dev finish") {
+			command = strings.Replace(command, " --token-file", " --case-status-unchanged --token-file", 1)
+		} else if strings.Contains(command, " finish --") {
+			// Codex implements and leaves its work uncommitted and its claim held.
+			project := regexp.MustCompile(`作業フォルダー: (.+)`).FindStringSubmatch(prompt)[1]
+			if err = os.WriteFile(filepath.Join(strings.TrimSpace(project), "made.txt"), []byte(id), 0600); err != nil {
+				return err
+			}
+			continue
+		}
+		if err = shell(command); err != nil {
 			return err
 		}
 	}
@@ -93,24 +104,32 @@ func TestRelayChild(t *testing.T) {
 	os.Exit(0)
 }
 
-// relayFixture lets both agents finish in the project of the schedule.
-func relayFixture(t *testing.T, id, cases, folder string) (dir, roles, exe string) {
+func projectOf(t *testing.T, folder string) string {
 	t.Helper()
 	var plan struct{ Entries []struct{ Project string } }
 	b, err := os.ReadFile(filepath.Join(folder, "schedule.json"))
 	check(t, err)
 	check(t, json.Unmarshal(b, &plan))
-	project := plan.Entries[0].Project
+	return plan.Entries[0].Project
+}
+
+// relayFixture lets both agents finish in the project of the schedule.
+func relayFixture(t *testing.T, id, cases, folder string) (dir, roles, exe string) {
+	t.Helper()
+	project := projectOf(t, folder)
 	putFile(t, filepath.Join(project, ".ai-org.json"), `{"case":"`+id+`","status_files":[],"check":["git","rev-parse","--verify","HEAD"]}`)
 	if out, err := exec.Command("git", "-C", project, "-c", "user.name=test", "-c", "user.email=test@example.invalid", "-c", "commit.gpgsign=false", "-c", "core.hooksPath="+filepath.Join(project, "no-hooks"), "commit", "-qam", "y").CombinedOutput(); err != nil {
 		t.Fatal(err, string(out))
 	}
 	roles = filepath.Join(cases, id, "ROLES.json")
 	putFile(t, roles, `{"case_id":"`+id+`","plan":"claude-implements","implementer":"Claude Code","reviewer":"Codex","alternate":true,"schema_version":1}`)
-	exe, err = os.Executable()
+	exe, err := os.Executable()
 	check(t, err)
 	dir = t.TempDir()
-	for name, v := range map[string]string{"AI_ORG_TEST_AI": dir, "AI_ORG_RELAY_CLAUDE": exe, "AI_ORG_RELAY_CODEX": exe, "AI_ORG_CONFIG": "", "TEMP": t.TempDir()} {
+	temp := t.TempDir()
+	settings := filepath.Join(t.TempDir(), "gitconfig") // Not the hooks of this machine.
+	putFile(t, settings, "[user]\n\tname = test\n\temail = test@example.invalid\n")
+	for name, v := range map[string]string{"GIT_CONFIG_GLOBAL": settings, "TMP": temp, "AI_ORG_TEST_AI": dir, "AI_ORG_RELAY_CLAUDE": exe, "AI_ORG_RELAY_CODEX": exe, "AI_ORG_CONFIG": "", "TEMP": temp} {
 		t.Setenv(name, v)
 	}
 	return
@@ -144,6 +163,16 @@ func TestRelayProgram(t *testing.T) {
 		for _, name := range []string{filepath.Join(cases, id, "relay", "RUNNING"), filepath.Join(cases, id, "relay", "STOP"), filepath.Join(cases, id, ".editing", "owner.json"), filepath.Join(folder, "LOCK"), filepath.Join(folder, "holds", id+".json")} {
 			if _, err := os.Stat(name); err == nil {
 				t.Fatal("left", name)
+			}
+		}
+		if i == 1 {
+			project := projectOf(t, folder)
+			state, err := exec.Command("git", "-C", project, "status", "--porcelain").Output()
+			check(t, err)
+			last, err := exec.Command("git", "-C", project, "log", "-1", "--format=%s", "--", "made.txt").Output()
+			check(t, err)
+			if len(state) != 0 || !strings.HasPrefix(string(last), "Apply Codex changes from relay ") {
+				t.Fatal("not committed", string(state), string(last))
 			}
 		}
 		prompts, _ := filepath.Glob(filepath.Join(dir, "*.prompt"))

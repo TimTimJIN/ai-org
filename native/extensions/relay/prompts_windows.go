@@ -10,6 +10,9 @@ import (
 // The requests are those of the Python relay, word for word, except for how an
 // agent calls ai-org.
 
+// commits tells whether the relay commits for the named agent.
+func (p *Program) commits(name string) bool { return p.Commit != nil && name == agentNames[codexSide] }
+
 func (p *Program) agent(name string) string { return name + " relay " + p.run }
 
 // TokenFolder is where Codex keeps the token of a relay.
@@ -37,18 +40,24 @@ func (p *Program) header(name, role, other string, n int) string {
 		"どちらも中継の規則が認めたときだけ通ります。\n"
 }
 
-// steps are the same for new work and corrections: the claim is returned
-// before the review, so nobody writes while the other one reads.
+// steps are the same for new work and corrections: the claim is returned, by
+// the agent or by the commit of the relay, before the review, so nobody writes while the other one reads.
 func (p *Program) steps(name, other string) string {
 	token := p.token(name)
+	commit := fmt.Sprintf("3. コミットは、git と同じコマンドの中で環境変数 AI_ORG_TOKEN_FILE を \"%s\" に設定して行う。push はしない。\n", token)
+	finish := fmt.Sprintf("5. `%s --token-file \"%s\"` で編集権を返す。承認されたら、中継が実装とレビューの担当を入れ替える。", p.Finish(name), token)
+	if p.commits(name) {
+		finish = fmt.Sprintf("5. 編集権は返さない。中継が、その編集権のままコミットしてから返す（この手順を案件の AGENTS.md より優先する）。進められないときだけ `%s --token-file \"%s\"` で返す。承認されたら、中継が担当を入れ替える。", p.Finish(name), token)
+		commit = "3. コミットと push はしない（この環境では .git に書けない）。変更は未コミットのまま残す。レビューの前に中継がすべてコミットするので、不要なファイルは残さない。\n"
+	}
 	return "## 手順\n" +
 		fmt.Sprintf("1. 書き込みの前に `%s start --case %s --agent \"%s\" --token-file \"%s\"` を実行する。", p.Tool(name), p.Case, p.agent(name), token) +
 		"止められたら書き込まず、BLOCKED で理由を書く。\n" +
 		"2. 案件の AGENTS.md・STATUS.md と作業フォルダーの AGENTS.md（あれば）に従って作業し、検証する。\n" +
-		fmt.Sprintf("3. コミットは、git と同じコマンドの中で環境変数 AI_ORG_TOKEN_FILE を \"%s\" に設定して行う。push はしない。\n", token) +
+		commit +
 		"4. 案件の STATUS.md（とリポジトリの記録があればそれも）の冒頭の「更新」行を今日にし、今回の変更・検証の結果と" +
 		fmt.Sprintf("「%s のレビュー待ち（中継 %s）」を書く。\n", other, p.run) +
-		fmt.Sprintf("5. `%s --token-file \"%s\"` で編集権を返す。承認されたら、中継が実装とレビューの担当を入れ替える。", p.Finish(name), token) +
+		finish +
 		"直す点があれば、もう一度依頼が届く。\n" +
 		"6. 返答に、変更の要約・コミットID・検証の結果を書く。最後の行は、レビューに回せるなら " +
 		"`RELAY: READY_FOR_REVIEW`、進められないなら `RELAY: BLOCKED`。\n"

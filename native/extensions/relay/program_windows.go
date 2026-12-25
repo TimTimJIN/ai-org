@@ -38,8 +38,12 @@ type Program struct {
 	// up to the token file.
 	Tool, Finish func(agent string) string
 	Head         func() string // The commit the reviewer compares with.
-	Out          io.Writer
-	Started      func(run, dir string) // Called once, before anything is sent.
+	// Commit records the changes of Codex, whose sandbox cannot write to .git,
+	// and returns the claim in the token file. It asks stop once more before it
+	// commits. Without it Codex does both, like Claude Code.
+	Commit  func(ctx context.Context, run, token string, stop func() error) error
+	Out     io.Writer
+	Started func(run, dir string) // Called once, before anything is sent.
 
 	poll       time.Duration
 	run        string
@@ -205,6 +209,14 @@ func (p *Program) round(ctx context.Context, n int, task, previous string) (edit
 		} else {
 			// Only the first request of a round tells about the one before.
 			report, previous = reply, ""
+			if marker == "READY_FOR_REVIEW" && p.commits(plan.Implementer) {
+				if err = p.stop(false); err == nil {
+					err = p.Commit(ctx, p.run, p.token(plan.Implementer), func() error { return p.stop(false) })
+				}
+				if err != nil {
+					return plan, fmt.Errorf("Codex の変更をコミットできませんでした：%w", err)
+				}
+			}
 		}
 		next := r.next(target, marker)
 		why = r.why(target, marker, next)

@@ -431,3 +431,49 @@ func TestSetStop(t *testing.T) {
 		t.Fatal("reported a stop as lifted")
 	}
 }
+
+// The relay commits for Codex only, before the review and not after a stop.
+func TestProgramCommitsForCodex(t *testing.T) {
+	ready, approved := "a\nRELAY: READY_FOR_REVIEW {id}", "b\nRELAY: APPROVED {id}"
+	const asked = "コミットと push はしない"
+	for _, x := range []struct {
+		name    string
+		commits int
+		text    string
+	}{{"both", 1, ""}, {"refused", 1, "refused"}, {"stopped", 0, "停止ファイル"}, {"blocked", 0, "進められない"}} {
+		f := newRelay(t, []string{ready, approved}, []string{approved, ready})
+		f.Rounds = 2
+		calls := 0
+		f.Commit = func(_ context.Context, run, token string, stop func() error) error {
+			if calls++; run != f.run || len(f.prompts) != 3 || stop() != nil || !strings.HasSuffix(token, "relay-"+run+"-codex.token") {
+				t.Error("wrong moment", run, len(f.prompts))
+			}
+			if x.name == "refused" {
+				return errors.New("refused")
+			}
+			return nil
+		}
+		f.during = func(side string, _ context.Context) error {
+			if len(f.prompts) != 3 {
+				return nil
+			}
+			switch x.name {
+			case "blocked":
+				f.replies[side][0] = "x\nRELAY: BLOCKED {id}"
+			case "stopped":
+				return os.WriteFile(filepath.Join(f.cases, relayCase, "relay", "STOP"), nil, 0600)
+			}
+			return nil
+		}
+		if x.name == "stopped" {
+			f.poll = time.Hour // Only the check before the commit can see it.
+		}
+		err := f.Run(t.Context(), "x")
+		if (err == nil) != (x.text == "") || err != nil && !strings.Contains(err.Error(), x.text) || calls != x.commits {
+			t.Fatal(x.name, err, calls)
+		}
+		if strings.Contains(f.prompts[0], asked) || !strings.Contains(f.prompts[2], asked) || err != nil && len(f.prompts) != 3 {
+			t.Fatal(x.name, "prompts")
+		}
+	}
+}
