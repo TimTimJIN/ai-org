@@ -48,7 +48,11 @@ const statusHead = 64 << 10
 var decisionHeading = regexp.MustCompile(`^##+\s*(?:利用者の判断待ち|判断待ち|未解決事項（利用者の判断・操作）)\s*$`)
 var similarHeading = regexp.MustCompile(`^#+.*(?:判断待ち|利用者の判断)`)
 var listMark = regexp.MustCompile(`^(?:[-*・]|[0-9]+[.．)])\s*`)
-var settled = regexp.MustCompile(`^(?:（済）|\(済\)|\[x\]|\[X\]|~~)`)
+
+var settled = regexp.MustCompile(`^(?:[（(]済[）)。、，：:,]|\[[xX]\]|~~[^~]+~~[。.]?$)`)
+
+// A settled entry that may still ask something stays in the list.
+var unsure = regexp.MustCompile(`未|[?？]|待ち|要確認|確認(?:が|は)?必要|保留|検討|宿題|ください|どちら|か(?:[。、，,）)]|$)|\[ \]`)
 var nothing = regexp.MustCompile(`^(?:なし|無し|ありません)[。.]?$`)
 
 // decisions returns the open entries of the first list of decisions in STATUS.md, and
@@ -56,7 +60,7 @@ var nothing = regexp.MustCompile(`^(?:なし|無し|ありません)[。.]?$`)
 // before the file does.
 func decisions(text string, cut bool) (out []string, doubt string) {
 	found, whole := false, false
-	inside, begun := false, false
+	inside, begun, done := false, false, ""
 	for _, line := range strings.Split(strings.TrimPrefix(text, "\ufeff"), "\n") {
 		line = strings.TrimRight(line, " \t\r")
 		if strings.HasPrefix(line, "#") {
@@ -72,12 +76,22 @@ func decisions(text string, cut bool) (out []string, doubt string) {
 			continue
 		}
 		text := strings.TrimLeft(line, " \t")
-		if !inside || text == "" || begun && text != line {
-			continue // An indented line says more about the entry above.
+		if !inside || text == "" {
+			continue
 		}
-		begun = true
+		if begun && text != line { // It says more about the entry above.
+			if done != "" && unsure.MatchString(text) {
+				out, done = append(out, done), ""
+			}
+			continue
+		}
+		begun, done = true, ""
 		entry := strings.TrimSpace(text[len(listMark.FindString(text)):])
-		if entry == "" || settled.MatchString(entry) || nothing.MatchString(entry) {
+		if entry == "" || nothing.MatchString(entry) {
+			continue
+		}
+		if settled.MatchString(entry) && !unsure.MatchString(entry) {
+			done = entry
 			continue
 		}
 		out = append(out, entry)
