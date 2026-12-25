@@ -37,6 +37,10 @@ func internalPolicy(layer string) importRule {
 			}
 			return false
 		}
+	case "receipt":
+		return func(dep string) bool {
+			return slices.Contains([]string{"os", "io", "bytes", "syscall", "path/filepath", "unsafe"}, dep)
+		}
 	case "casestore":
 		return func(dep string) bool {
 			return !strings.HasPrefix(dep, "ai-org/")
@@ -62,11 +66,11 @@ func internalPolicy(layer string) importRule {
 // The CLI composes extensions. Only the queue host uses development
 // preflight directly. Tests may use additional fixture dependencies.
 var extensionImports = map[string][]string{
-	"autopilot": {"extensions/dev", "internal/policy"},
+	"autopilot": {"internal/receipt", "extensions/dev", "internal/policy"},
 	"desktop":   {"internal/casestore", "internal/catalog", "internal/editing"},
 	"dev":       {"internal/casestore", "internal/editing"},
 	"mcp":       {"internal/casestore", "internal/catalog", "internal/editing"},
-	"relay":     {"internal/casestore", "internal/editing"},
+	"relay":     {"internal/receipt", "internal/casestore", "internal/editing"},
 }
 
 func extensionPolicy(layer string) importRule {
@@ -142,6 +146,8 @@ func TestBoundaries(t *testing.T) {
 func TestInternalFiles(t *testing.T) {
 	checkLayerFiles(t, "internal", internalPolicy, []layerFixture{
 		{"policy/empty.go", "", true},
+		{"receipt/unsafe.go", "import \"os/exec\"", false},
+		{"receipt/record.go", "import \"os\"", true},
 		{"catalog/ok.go", `import "ai-org/native/internal/editing"`, true},
 		{"unknown/empty.go", "", false},
 		{"unknown/nested/empty_linux.go", "", false},

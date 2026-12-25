@@ -26,7 +26,7 @@ func TestQueueRelayStep(t *testing.T) {
 		}
 		return err == nil
 	}
-	for _, mode := range []string{"ok", "reverse", "stop", "relay-stop", "pending", "deny", "lost", "cancel", "bad", "hold", "late", "elapsed", "foreign", "recreated", "owner", "missing", "receipt", "budget", "process-ok", "process-interrupt", "process-review-interrupt", "process-exit", "process-review-exit", "process-truncated", "busy-relay", "pin-impl", "pin-review", "reader-remains"} {
+	for _, mode := range []string{"ok", "reverse", "stop", "relay-stop", "pending", "deny", "lost", "cancel", "bad", "hold", "late", "elapsed", "foreign", "recreated", "owner", "missing", "receipt", "budget", "process-ok", "process-interrupt", "process-review-interrupt", "process-exit", "process-review-exit", "process-truncated", "busy-relay", "pin-impl", "pin-review", "pending-reader", "pending-linked", "reader-remains", "wait-stop", "wait-relay", "wait-hold", "wait-case", "wait-review", "wait-continuous", "process-stop", "process-review-stop"} {
 		t.Run(mode, func(t *testing.T) {
 			open := func() *os.Root {
 				r, e := os.OpenRoot(t.TempDir())
@@ -47,6 +47,7 @@ func TestQueueRelayStep(t *testing.T) {
 			if e := cases.MkdirAll(a+"/relay", 0700); e != nil {
 				t.Fatal(e)
 			}
+			put(cases, a+"/TASK.json", fmt.Sprintf(`{"id":"%s","title":"sample","created_at":"t","objective":"o","acceptance":"a","schema_version":1}`, a))
 			tasks := `{"case":"` + a + `","project":"fixture","steps":[{"id":"one","task":"sample"}]}`
 			base := "queue-" + a
 			put(root, base+".json", tasks)
@@ -67,8 +68,36 @@ func TestQueueRelayStep(t *testing.T) {
 						t.Fatal("delivery guard")
 					}
 					sent++
+					if strings.HasPrefix(mode, "wait-") && (mode != "wait-review" || sent == 2) {
+						switch mode {
+						case "wait-stop", "wait-review":
+							put(root, "STOP", "")
+						case "wait-relay":
+							put(cases, path+"STOP", "")
+						case "wait-continuous":
+							put(root, "continuous-"+a+".lock", "")
+						case "wait-hold":
+							check(t, root.MkdirAll("holds", 0700))
+							put(root, "holds/"+a+".json", "{}")
+						case "wait-case":
+							store, e := casestore.Open(cases.Name(), a)
+							check(t, e)
+							_, e = editing.New(store).RequestPause()
+							check(t, e)
+							check(t, store.Close())
+						}
+						select {
+						case <-turn.Done():
+							if turn.Err() != context.Canceled {
+								t.Fatal("not canceled")
+							}
+						case <-time.After(3 * time.Second):
+							t.Fatal("delivery did not observe stop")
+						}
+						// A late well-formed answer must not acknowledge this turn.
+					}
 					if strings.HasPrefix(mode, "process-") {
-						return queueProcess(t, turn, mode, target, prompt)
+						return queueProcess(t, turn, mode, target, prompt, func() { put(root, "STOP", "") })
 					}
 					if (mode == "pin-impl" && sent == 1) || (mode == "pin-review" && sent == 2) {
 						name := path + "RUNNING"
@@ -115,6 +144,16 @@ func TestQueueRelayStep(t *testing.T) {
 							return "invalid", nil
 						case "elapsed":
 							at = at.Add(time.Hour)
+						case "pending-reader":
+							f, err := cases.Open(path + "PENDING")
+							if err != nil {
+								t.Fatal(err)
+							}
+							t.Cleanup(func() { f.Close() })
+						case "pending-linked":
+							if err := cases.Link(path+"PENDING", path+"receipt-copy"); err != nil {
+								t.Fatal(err)
+							}
 						case "recreated":
 							raw, e := cases.ReadFile(path + "PENDING")
 							if e != nil || cases.Rename(path+"PENDING", path+"prior") != nil {
@@ -158,7 +197,7 @@ func TestQueueRelayStep(t *testing.T) {
 			pos, err := executeRelay(ctx, h, s)
 			ok := mode == "ok" || mode == "reverse" || mode == "process-ok" || mode == "pin-impl" || mode == "pin-review"
 			expected := 1
-			if ok || mode == "reader-remains" || strings.HasPrefix(mode, "process-review-") {
+			if ok || mode == "wait-review" || mode == "reader-remains" || strings.HasPrefix(mode, "process-review-") {
 				expected = 2
 			} else if mode == "pending" || mode == "missing" || mode == "budget" || mode == "busy-relay" {
 				expected = 0

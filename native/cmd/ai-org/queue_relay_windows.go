@@ -4,7 +4,10 @@ import (
 	"ai-org/native/extensions/autopilot"
 	"ai-org/native/extensions/dev"
 	"ai-org/native/extensions/relay"
+	"ai-org/native/internal/casestore"
+	"ai-org/native/internal/editing"
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"time"
@@ -21,6 +24,49 @@ type RelayStep struct {
 	Codex, Claude relay.Send
 }
 
+// Only observe stop conditions here. The caller retains all authorization
+// checks on its own goroutine, including those that probe the checkout.
+func relayInterrupted(h autopilot.QueueHost, dir *os.Root) bool {
+	controls, err := autopilot.ObserveControls(h.Root, h.Case)
+	if err != nil || controls.Stopped || controls.Held || controls.Continuous || !controls.Locked {
+		return true
+	}
+	if _, err = dir.Lstat("STOP"); !errors.Is(err, os.ErrNotExist) {
+		return true
+	}
+	store, err := casestore.Open(h.Cases.Name(), h.Case)
+	if err != nil {
+		return true
+	}
+	defer store.Close()
+	status, err := editing.New(store).Observe()
+	return err != nil || status.State != "active" || status.Needs
+}
+
+// Cancellation is cooperative. Do not release the reservation while the
+// transport is still running, even when it ignores cancellation.
+func watchDelivery(ctx context.Context, cancel context.CancelFunc, h autopilot.QueueHost, dir *os.Root) func() {
+	watch, stop := context.WithCancel(ctx)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		ticker := time.NewTicker(250 * time.Millisecond)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-watch.Done():
+				return
+			case <-ticker.C:
+				if relayInterrupted(h, dir) {
+					cancel()
+					return
+				}
+			}
+		}
+	}()
+	return func() { stop(); <-done }
+}
+
 func executeRelay(ctx context.Context, h autopilot.QueueHost, s RelayStep) (autopilot.Position, error) {
 	if s.Codex == nil || s.Claude == nil || s.MaxInputChars < 1 || (s.Implementer != "codex" && s.Implementer != "claude-code") {
 		return autopilot.Position{}, autopilot.ErrBlocked
@@ -28,13 +74,19 @@ func executeRelay(ctx context.Context, h autopilot.QueueHost, s RelayStep) (auto
 	return h.ExecuteRelay(ctx, s.Selected, s.Permit, func(ctx context.Context, dir *os.Root, job autopilot.Invocation, allowed func() bool) error {
 		send := func(endpoint relay.Send) relay.Send {
 			return func(parent context.Context, target relay.Target, prompt string) (string, error) {
-				if !allowed() {
+				if !allowed() || relayInterrupted(h, dir) {
 					return "", autopilot.ErrBlocked
 				}
 				turn, cancel := context.WithTimeout(parent, time.Duration(job.TurnMinutes)*time.Minute)
 				defer cancel()
+				join := watchDelivery(turn, cancel, h, dir)
+				defer join()
 				reply, err := endpoint(turn, target, prompt)
-				if err != nil || turn.Err() != nil || !allowed() {
+				if err != nil || turn.Err() != nil || !allowed() || relayInterrupted(h, dir) {
+					return "", autopilot.ErrBlocked
+				}
+				join()
+				if turn.Err() != nil {
 					return "", autopilot.ErrBlocked
 				}
 				return reply, nil

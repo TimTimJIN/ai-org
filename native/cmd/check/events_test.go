@@ -27,7 +27,7 @@ func TestStandaloneResults(t *testing.T) {
 				count++
 			}
 		}
-		if len(p) != 67 || (value == "" && count != 24) || (value == "1" && count != 21) {
+		if len(p) != 75 || (value == "" && count != 24) || (value == "1" && count != 21) {
 			t.Fatal(value, count)
 		}
 	}
@@ -96,7 +96,7 @@ func TestEachExpectedResult(t *testing.T) {
 
 func TestRelayAndLauncherEvidence(t *testing.T) {
 	for _, group := range []struct{ prefix, tests string }{
-		{"cmd/ai-org/TestQueueRelayStep/", "busy-relay pin-impl pin-review reader-remains"},
+		{"cmd/ai-org/TestQueueRelayStep/", "busy-relay pin-impl pin-review reader-remains wait-stop wait-hold wait-relay wait-case wait-review wait-continuous process-stop process-review-stop"},
 		{"extensions/autopilot/TestPinRejectsStaleRelay/", "missing replaced edited writer"},
 		{"extensions/autopilot/", "TestReleaseRelay TestRelayCheckedHandleBlocksReplacement"},
 		{"cmd/ai-org/TestAutopilotDryRun/BoundRelay/", "retasked advanced second stale no-selection pending-selection"},

@@ -1,16 +1,13 @@
 package autopilot
 
 import (
+	records "ai-org/native/internal/receipt"
 	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
-	"io"
 	"os"
-	"path/filepath"
-	"syscall"
-	"unsafe"
 )
 
 // ExecuteRelay owns the queue reservation and writes the immutable receipt.
@@ -53,7 +50,7 @@ func (h QueueHost) ExecuteRelay(ctx context.Context, selected Position, permit f
 			}
 		}()
 		// Keep observers read-only across both turns and receipt persistence.
-		pin := checkedRelayHandle(dir, orig, lock, syscall.GENERIC_READ, syscall.FILE_SHARE_READ)
+		pin := records.Pin(dir, "RUNNING", orig, lock)
 		if pin == nil {
 			return "", ErrBlocked
 		}
@@ -89,63 +86,6 @@ func (h QueueHost) ExecuteRelay(ctx context.Context, selected Position, permit f
 	return h.execute(ctx, &selected)
 }
 
-var setRelayFileInfo = syscall.NewLazyDLL("kernel32.dll").NewProc("SetFileInformationByHandle")
-
-// Verify and mark the same exclusive handle for deletion. A replacement
-// must never be removed by a later path-based unlink.
 func releaseRelay(dir *os.Root, original os.FileInfo, lock []byte) (ok bool) {
-	return releaseOwnedRecord(dir, "RUNNING", original, lock)
-}
-
-func releaseOwnedRecord(dir *os.Root, name string, original os.FileInfo, lock []byte) (ok bool) {
-	const deleteAccess = 0x10000
-	f := checkedRecordHandle(dir, name, original, lock, syscall.GENERIC_READ|deleteAccess, 0)
-	if f == nil {
-		return false
-	}
-	defer func() {
-		if f.Close() != nil {
-			ok = false
-		}
-	}()
-	const fileDispositionInfo = 4
-	remove := uint32(1)
-	r, _, _ := setRelayFileInfo.Call(f.Fd(), fileDispositionInfo, uintptr(unsafe.Pointer(&remove)), unsafe.Sizeof(remove))
-	return r != 0
-}
-
-func openOwnedRelay(dir *os.Root, original os.FileInfo, lock []byte) *os.File {
-	const deleteAccess = 0x10000
-	return checkedRelayHandle(dir, original, lock, syscall.GENERIC_READ|deleteAccess, 0)
-}
-
-func checkedRelayHandle(dir *os.Root, original os.FileInfo, lock []byte, access, share uint32) *os.File {
-	return checkedRecordHandle(dir, "RUNNING", original, lock, access, share)
-}
-
-func checkedRecordHandle(dir *os.Root, record string, original os.FileInfo, lock []byte, access, share uint32) *os.File {
-	if record != "RUNNING" && record != "LOCK" {
-		return nil
-	}
-	path := filepath.Join(dir.Name(), record)
-	name, err := syscall.UTF16PtrFromString(path)
-	if err != nil {
-		return nil
-	}
-	h, err := syscall.CreateFile(name, access, share, nil, syscall.OPEN_EXISTING, syscall.FILE_FLAG_OPEN_REPARSE_POINT, 0)
-	if err != nil {
-		return nil
-	}
-	f := os.NewFile(uintptr(h), path)
-	st, err := f.Stat()
-	if err != nil || !st.Mode().IsRegular() || !os.SameFile(st, original) || !singleLink(f) || st.Size() != int64(len(lock)) {
-		f.Close()
-		return nil
-	}
-	raw, err := io.ReadAll(io.LimitReader(f, int64(len(lock))+1))
-	if err != nil || !bytes.Equal(raw, lock) {
-		f.Close()
-		return nil
-	}
-	return f
+	return records.Release(dir, "RUNNING", original, lock)
 }

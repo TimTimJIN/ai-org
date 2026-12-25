@@ -40,7 +40,7 @@ func standalonePlan(env func(string) string) map[string]string {
 	plan["cmd/forward/TestStableLookup"] = "pass"
 	plan["cmd/forward/TestForward/Autopilot"] = "pass"
 	plan["cmd/forward/TestAutopilotDenied"] = "pass"
-	for _, mode := range strings.Fields("busy-relay pin-impl pin-review reader-remains") {
+	for _, mode := range strings.Fields("busy-relay pin-impl pin-review reader-remains wait-stop wait-hold wait-relay wait-case wait-review wait-continuous process-stop process-review-stop") {
 		plan["cmd/ai-org/TestQueueRelayStep/"+mode] = "pass"
 	}
 	for _, mode := range strings.Fields("missing replaced edited writer") {

@@ -1,6 +1,7 @@
 package autopilot
 
 import (
+	"ai-org/native/internal/receipt"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -61,10 +62,10 @@ func (h QueueHost) acquire(at time.Time, run, result string) (owned, release fun
 		return nil, nil, ErrBlocked
 	}
 	owned = func() bool {
-		f := checkedRecordHandle(h.Root, "LOCK", original, lock, syscall.GENERIC_READ, syscall.FILE_SHARE_READ)
+		f := receipt.Pin(h.Root, "LOCK", original, lock)
 		return f != nil && f.Close() == nil
 	}
-	release = func() bool { return releaseOwnedRecord(h.Root, "LOCK", original, lock) }
+	release = func() bool { return receipt.Release(h.Root, "LOCK", original, lock) }
 	return owned, release, nil
 }
 

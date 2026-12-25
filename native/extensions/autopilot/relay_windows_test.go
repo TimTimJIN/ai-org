@@ -1,8 +1,8 @@
 package autopilot
 
 import (
+	"ai-org/native/internal/receipt"
 	"os"
-	"syscall"
 	"testing"
 )
 
@@ -56,7 +56,7 @@ func TestRelayCheckedHandleBlocksReplacement(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	f := openOwnedRelay(dir, orig, data)
+	f := receipt.Exclusive(dir, "RUNNING", orig, data)
 	if f == nil {
 		t.Fatal("open")
 	}
@@ -115,7 +115,7 @@ func TestPinRejectsStaleRelay(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if f := checkedRelayHandle(dir, orig, data, syscall.GENERIC_READ, syscall.FILE_SHARE_READ); f != nil {
+			if f := receipt.Pin(dir, "RUNNING", orig, data); f != nil {
 				f.Close()
 				t.Fatal("pinned stale or writable ticket")
 			}

@@ -32,7 +32,7 @@ func TestQueueSyntheticChild(t *testing.T) {
 		marker = "APPROVED"
 	}
 	fmt.Println("started", os.Getpid(), step)
-	if mode == "process-interrupt" || mode == "process-review-interrupt" && step == "review" {
+	if mode == "process-interrupt" || mode == "process-review-interrupt" && step == "review" || stopDuringChild(mode, step) {
 		time.Sleep(30 * time.Second)
 		os.Exit(9)
 	}
@@ -48,7 +48,11 @@ func TestQueueSyntheticChild(t *testing.T) {
 	os.Exit(0)
 }
 
-func queueProcess(t *testing.T, ctx context.Context, mode string, target relay.Target, prompt string) (string, error) {
+func stopDuringChild(mode, step string) bool {
+	return mode == "process-stop" || mode == "process-review-stop" && step == "review"
+}
+
+func queueProcess(t *testing.T, ctx context.Context, mode string, target relay.Target, prompt string, stop func()) (string, error) {
 	t.Helper()
 	exe, e := os.Executable()
 	if e != nil {
@@ -73,13 +77,18 @@ func queueProcess(t *testing.T, ctx context.Context, mode string, target relay.T
 	interrupt := mode == "process-interrupt" || mode == "process-review-interrupt" && target.Step == "review"
 	if interrupt || !started {
 		cancel()
+	} else if stopDuringChild(mode, target.Step) {
+		stop()
 	}
 	reply, readErr := io.ReadAll(r)
 	waitErr := cmd.Wait()
 	if !started || cmd.ProcessState == nil || child.Err() == context.DeadlineExceeded {
 		t.Fatalf("child did not acknowledge %s", target.Step)
 	}
-	if interrupt {
+	if stopDuringChild(mode, target.Step) && ctx.Err() != context.Canceled {
+		t.Fatal("stop not propagated to child context")
+	}
+	if interrupt || stopDuringChild(mode, target.Step) {
 		if waitErr == nil || cmd.ProcessState.Success() || len(reply) != 0 {
 			t.Fatal("interruption failed")
 		}
