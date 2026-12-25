@@ -44,6 +44,9 @@ func autopilotCommand(args []string, out io.Writer) error {
 	if len(args) != 0 && args[0] == "claude-token" {
 		return claudeTokenCommand(args[1:], os.Stdin, out)
 	}
+	if len(args) != 0 && args[0] == "task-command" {
+		return taskCommand(args[1:], out)
+	}
 	if len(args) != 0 && args[0] == "schedule" {
 		return scheduleCommand(args[1:], out)
 	}
