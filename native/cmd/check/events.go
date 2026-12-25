@@ -29,7 +29,7 @@ func standalonePlan(env func(string) string) map[string]string {
 		plan["cmd/measure/"+name] = "pass"
 	}
 	plan["cmd/ai-org/TestQueueSyntheticChild"] = "skip"
-	for _, mode := range strings.Fields("retasked advanced second stale no-selection pending-selection") {
+	for _, mode := range strings.Fields("retasked advanced second stale no-selection pending-selection tick-ok tick-stop tick-cancel tick-denied tick-stale tick-git tick-missing tick-midnight tick-preview-rollover") {
 		plan["cmd/ai-org/TestAutopilotDryRun/BoundRelay/"+mode] = "pass"
 	}
 	plan["cmd/ai-org/TestDevLifecycle/StableGuards"] = "pass"

@@ -27,7 +27,7 @@ func TestStandaloneResults(t *testing.T) {
 				count++
 			}
 		}
-		if len(p) != 78 || (value == "" && count != 24) || (value == "1" && count != 21) {
+		if len(p) != 87 || (value == "" && count != 24) || (value == "1" && count != 21) {
 			t.Fatal(value, count)
 		}
 	}
@@ -99,7 +99,7 @@ func TestRelayAndLauncherEvidence(t *testing.T) {
 		{"cmd/ai-org/TestQueueRelayStep/", "busy-relay pin-impl pin-review reader-remains wait-stop wait-hold wait-relay wait-case wait-review wait-continuous process-stop process-review-stop"},
 		{"extensions/autopilot/TestPinRejectsStaleRelay/", "missing replaced edited writer"},
 		{"extensions/autopilot/", "TestReleaseRelay TestRelayCheckedHandleBlocksReplacement"},
-		{"cmd/ai-org/TestAutopilotDryRun/BoundRelay/", "retasked advanced second stale no-selection pending-selection"},
+		{"cmd/ai-org/TestAutopilotDryRun/BoundRelay/", "retasked advanced second stale no-selection pending-selection tick-ok tick-stop tick-cancel tick-denied tick-stale tick-git tick-missing tick-midnight tick-preview-rollover"},
 		{"cmd/ai-org/", "TestDevLifecycle/StableGuards TestDevLifecycle/StableFinish TestStableClaudeGuard TestAutopilotDryRun/ScheduleRevoked"},
 		{"cmd/measure/", "TestRedaction TestQueueSample TestQueueMetricsContract"},
 		{"cmd/forward/", "TestStableLookup/Routine"},

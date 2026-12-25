@@ -271,7 +271,7 @@ func TestQueueRelayStep(t *testing.T) {
 func checkRelayBinding(t *testing.T, project, id string) {
 	state, err := dev.ReadLaunchState(project)
 	check(t, err)
-	for _, mode := range []string{"clean", "fingerprint", "wrong-case", "busy", "dirty", "pause", "revoked", "interloper", "retasked", "advanced", "second", "stale", "no-selection", "pending-selection"} {
+	for _, mode := range []string{"clean", "fingerprint", "wrong-case", "busy", "dirty", "pause", "revoked", "interloper", "retasked", "advanced", "second", "stale", "no-selection", "pending-selection", "tick-ok", "tick-stop", "tick-cancel", "tick-denied", "tick-stale", "tick-git", "tick-missing", "tick-midnight", "tick-preview-rollover"} {
 		t.Run(mode, func(t *testing.T) {
 			id := id
 			dir := t.TempDir()
@@ -347,6 +347,57 @@ func checkRelayBinding(t *testing.T, project, id string) {
 				if _, err := root.Lstat("results"); !os.IsNotExist(err) {
 					t.Fatal("preview created results")
 				}
+			}
+			if strings.HasPrefix(mode, "tick-") {
+				ctx, cancel := context.WithCancel(context.Background())
+				defer cancel()
+				switch mode {
+				case "tick-stop":
+					check(t, root.WriteFile("STOP", nil, 0600))
+				case "tick-cancel":
+					cancel()
+				case "tick-denied":
+					step.Permit = nil
+				case "tick-stale":
+					step.Selected.Next++
+				case "tick-git":
+					fingerprint = "changed"
+				case "tick-missing":
+					step.Claude = nil
+				case "tick-midnight", "tick-preview-rollover":
+					at := host.Now()
+					reads := 0
+					host.Now = func() time.Time {
+						reads++
+						if reads > 3 || (reads == 3 && mode == "tick-preview-rollover") {
+							return at.AddDate(0, 0, 1)
+						}
+						return at
+					}
+				}
+				decision, pos, err := runQueueTick(ctx, host, step, project, fingerprint)
+				if mode == "tick-ok" {
+					if err != nil || calls != 2 || pos.Next != 1 || decision.Action != "would_run" {
+						t.Fatalf("tick %v %v %d", decision, err, calls)
+					}
+				} else {
+					if mode == "tick-stop" || mode == "tick-preview-rollover" {
+						if err != nil || decision.Action != "none" || decision.Why == "" {
+							t.Fatalf("stop %v %v", decision, err)
+						}
+					} else if err == nil {
+						t.Fatal("expected rejection")
+					}
+					if calls != 0 || pos != (autopilot.Position{}) {
+						t.Fatal("unexpected delivery")
+					}
+					for _, name := range []string{"LOCK", "runs", "results", "holds"} {
+						if _, e := root.Lstat(name); !os.IsNotExist(e) {
+							t.Fatal("reservation", name)
+						}
+					}
+				}
+				return
 			}
 			h, s, e := bindQueueRelay(host, step, project, fingerprint)
 			if mode == "fingerprint" || mode == "wrong-case" || mode == "busy" || mode == "stale" || mode == "no-selection" || mode == "pending-selection" {

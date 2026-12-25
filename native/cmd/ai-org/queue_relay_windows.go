@@ -134,3 +134,31 @@ func bindQueueRelay(h autopilot.QueueHost, step RelayStep, project, fingerprint 
 	}
 	return h, step, nil
 }
+
+// runQueueTick executes at most the caller-approved position. A skipped tick
+// returns the preview reason. A failed attempt is never retried here.
+func runQueueTick(ctx context.Context, host autopilot.QueueHost, step RelayStep, project, fingerprint string) (autopilot.Decision, autopilot.Position, error) {
+	var d autopilot.Decision
+	var pos autopilot.Position
+	if ctx == nil || ctx.Err() != nil || host.Root == nil || host.Cases == nil || host.Now == nil || host.Ready != nil || host.Run != nil || step.Permit == nil || step.Codex == nil || step.Claude == nil {
+		return d, pos, autopilot.ErrBlocked
+	}
+	day := host.Now().Format(time.DateOnly)
+	d, err := previewQueue(host.Root, host.Cases.Name(), host.Case, host.Now)
+	if err != nil || d.Action == "none" {
+		return d, pos, err
+	}
+	if d.Action != "would_run" || d.Mode != "unattended" || d.Minutes <= 0 || ctx.Err() != nil {
+		return d, pos, autopilot.ErrBlocked
+	}
+	h, s, err := bindQueueRelay(host, step, project, fingerprint)
+	if err != nil || ctx.Err() != nil || host.Now().Format(time.DateOnly) != day {
+		return d, pos, autopilot.ErrBlocked
+	}
+	permit := s.Permit
+	s.Permit = func(j autopilot.Invocation) bool {
+		return j.Minutes == d.Minutes && host.Now().Format(time.DateOnly) == day && permit(j)
+	}
+	pos, err = executeRelay(ctx, h, s)
+	return d, pos, err
+}
