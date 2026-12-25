@@ -151,12 +151,12 @@ func TestNextOffers(t *testing.T) {
 		}
 	}
 }
-func TestOriginOffer(t *testing.T) {
-	q := prompt([]string{"origin"})
-	if catalog["origin"] == "" || strings.Count(q, "origin: ") != 1 {
-		t.Fatal("missing origin")
+func TestBundleOffer(t *testing.T) {
+	q := prompt([]string{"bundle"})
+	if catalog["bundle"] == "" || strings.Count(q, "bundle: ") != 1 {
+		t.Fatal("missing bundle")
 	}
-	for _, id := range []string{"dispatch", "receipt", "grant", "intent"} {
+	for _, id := range []string{"dispatch", "receipt", "grant", "intent", "origin"} {
 		if strings.Contains(q, id+": ") {
 			t.Fatal("completed")
 		}

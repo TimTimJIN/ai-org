@@ -98,6 +98,7 @@ func (c config) pulse() error {
 
 // Fixed synthetic specifications only. A rearm cannot repeat a receipt.
 var catalog = map[string]string{
+	"bundle":   "Synthetic Go offline scheduling service. Implement pure Go package autopilot function ReadGrantBundle(r io.Reader) (ticket,window,signature []byte, err error) to decode one bounded binary stdin frame for a signed approval. Exact ASCII header QGB1 followed by 2 uint32 big-endian lengths for ticket and window (each 1..4096), raw ticket then raw window then exactly 64 bytes detached signature then EOF. Reject truncation, trailing content, nil reader, read errors. Return nil slices on failure; bound allocations before reading bodies. No filesystem, tools, network, model calls, parsing payload or verification; signed bytes remain unchanged. Standard library only.",
 	"origin":   "Implement synthetic offline queue approval verification in Go package autopilot. Function VerifiedGrant(key ed25519.PublicKey, ticket, window, signature []byte) ([]byte, []byte, bool) checks a detached signature with the standard library crypto/ed25519 only. Trusted pinned public key comes separately from the caller. Verify exact bytes of ASCII queue-grant-v1: followed by ticket then window, each prefixed by its uint32 big endian byte length. Require each length 1..4096, valid key and signature lengths before calling Verify. Return independent copies of the two verified byte slices on success, nil nil false on failure. No key generation, signing, IO, parsing, tools or third-party libraries. This checks origin only, not content or authorization.",
 	"grant":    "Synthetic offline scheduler. Implement pure Go package autopilot function ValidateWindow(raw []byte, expected string, now time.Time) bool. Require exactly one JSON object with exactly fields scope matching nonempty expected, starts and expires as strict whole second UTC strings YYYY-MM-DDTHH:MM:SSZ and revoked equal boolean false. Require starts <= now < expires and nonzero now. Reject duplicated decoded keys, invalid UTF8, null, unknown fields, extra content or >4096 bytes. Only checks scope/time, never establishes authenticity. Standard library only.",
 	"intent":   "Implement pure Go package autopilot function QueueIntent(job,project,revision,digest string,index int)(string,error). Produce a stable scope for manual approval by canonical length-prefixing each UTF8 field and decimal index with byte lengths and colon, prefixed by fixed literal queue-v1: then SHA256 lower hex. Reject empty, NUL, invalid UTF8 or over 4096 byte fields, digest not exactly 64 lower hex, negative index. This is a comparison key, not proof of approval.",
@@ -205,7 +206,7 @@ func (c config) tick() error {
 		return nil
 	}
 	var ids []string
-	for _, id := range []string{"dispatch", "receipt", "grant", "intent", "origin"} {
+	for _, id := range []string{"dispatch", "receipt", "grant", "intent", "origin", "bundle"} {
 		if !exists(id+".proposal.txt") && !exists(id+".done") {
 			ids = append(ids, id)
 		}

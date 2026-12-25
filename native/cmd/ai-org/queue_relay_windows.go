@@ -7,6 +7,7 @@ import (
 	"ai-org/native/internal/casestore"
 	"ai-org/native/internal/editing"
 	"context"
+	"crypto/ed25519"
 	"errors"
 	"os"
 	"path/filepath"
@@ -135,21 +136,34 @@ func bindQueueRelay(h autopilot.QueueHost, step RelayStep, project, fingerprint 
 	return h, step, nil
 }
 
-// readGrant must obtain a fresh independent decision and authenticate its
-// origin. The scheduler never infers trust from the contents of a record.
-type readGrant func() (approval, window []byte, verified bool)
+// The host pins the independent issuer before reading any untrusted record.
+// A decision must be obtained again at each delivery boundary.
+type readGrant struct {
+	key   [ed25519.PublicKeySize]byte
+	fetch func() (ticket, window, signature []byte, err error)
+}
 
-func (read readGrant) allows(scope string, selected autopilot.Position, now func() time.Time) bool {
-	if read == nil {
+func pinGrant(key ed25519.PublicKey, fetch func() ([]byte, []byte, []byte, error)) *readGrant {
+	if len(key) != ed25519.PublicKeySize || fetch == nil {
+		return nil
+	}
+	return &readGrant{key: [ed25519.PublicKeySize]byte(key), fetch: fetch}
+}
+func (read *readGrant) allows(scope string, selected autopilot.Position, now func() time.Time) bool {
+	if read == nil || read.fetch == nil {
 		return false
 	}
-	approval, window, verified := read()
-	return verified && autopilot.VerifyStepApproval(approval, selected.Digest, selected.Next) && autopilot.ValidateWindow(window, scope, now())
+	ticket, window, sig, e := read.fetch()
+	if e != nil {
+		return false
+	}
+	approval, interval, verified := autopilot.VerifiedGrant(read.key[:], ticket, window, sig)
+	return verified && autopilot.VerifyStepApproval(approval, selected.Digest, selected.Next) && autopilot.ValidateWindow(interval, scope, now())
 }
 
 // runQueueTick executes at most the caller-approved position. A skipped tick
 // returns the preview reason. A failed attempt is never retried here.
-func runQueueTick(ctx context.Context, args []string, host autopilot.QueueHost, step RelayStep, project, fingerprint string, source readGrant) (autopilot.Decision, autopilot.Position, error) {
+func runQueueTick(ctx context.Context, args []string, host autopilot.QueueHost, step RelayStep, project, fingerprint string, source *readGrant) (autopilot.Decision, autopilot.Position, error) {
 	var d autopilot.Decision
 	var pos autopilot.Position
 	id, preview, ok := autopilot.ParseQueueTick(args)

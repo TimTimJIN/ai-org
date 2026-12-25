@@ -6,8 +6,11 @@ import (
 	"ai-org/native/extensions/relay"
 	"ai-org/native/internal/casestore"
 	"ai-org/native/internal/editing"
+	"bytes"
 	"context"
+	"crypto/ed25519"
 	"crypto/sha256"
+	"encoding/binary"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -271,7 +274,7 @@ func TestQueueRelayStep(t *testing.T) {
 func checkRelayBinding(t *testing.T, project, id string) {
 	state, err := dev.ReadLaunchState(project)
 	check(t, err)
-	for _, mode := range []string{"clean", "fingerprint", "wrong-case", "busy", "dirty", "pause", "revoked", "interloper", "retasked", "advanced", "second", "stale", "no-selection", "pending-selection", "tick-ok", "tick-other-project", "tick-other-revision", "tick-case-only", "tick-no-source", "tick-unverified", "tick-expired", "tick-withdraw", "tick-preview", "tick-other", "tick-extra", "tick-unapproved", "tick-wrong-index", "tick-stop", "tick-cancel", "tick-denied", "tick-stale", "tick-git", "tick-missing", "tick-midnight", "tick-preview-rollover"} {
+	for _, mode := range []string{"clean", "fingerprint", "wrong-case", "busy", "dirty", "pause", "revoked", "interloper", "retasked", "advanced", "second", "stale", "no-selection", "pending-selection", "tick-ok", "tick-wrong-key", "tick-lost-proof", "tick-read-error", "tick-other-project", "tick-other-revision", "tick-case-only", "tick-no-source", "tick-unverified", "tick-expired", "tick-withdraw", "tick-preview", "tick-other", "tick-extra", "tick-unapproved", "tick-wrong-index", "tick-stop", "tick-cancel", "tick-denied", "tick-stale", "tick-git", "tick-missing", "tick-midnight", "tick-preview-rollover"} {
 		t.Run(mode, func(t *testing.T) {
 			id := id
 			dir := t.TempDir()
@@ -304,7 +307,7 @@ func checkRelayBinding(t *testing.T, project, id string) {
 			check(t, root.WriteFile(base+".state.json", []byte(fmt.Sprintf(`{"next":%d,"pending":"","digest":"%x"}`, start, sha256.Sum256(tasks))), 0600))
 			host := autopilot.QueueHost{Root: root, Cases: cases, Case: id, Now: func() time.Time { return time.Date(2026, 12, 23, 2, 0, 0, 0, time.Local) }}
 			calls := 0
-			send := func(_ context.Context, target relay.Target, prompt string) (string, error) {
+			send := func(ctx context.Context, target relay.Target, prompt string) (string, error) {
 				calls++
 				raw, e := cases.ReadFile(id + "/relay/RUNNING")
 				check(t, e)
@@ -314,6 +317,9 @@ func checkRelayBinding(t *testing.T, project, id string) {
 				}
 				if json.Unmarshal(raw, &lock) != nil || lock.Run == "" || lock.PID != os.Getpid() {
 					t.Fatal("not reserved")
+				}
+				if mode == "tick-ok" || mode == "tick-lost-proof" {
+					return queueProcess(t, ctx, "process-ok", target, prompt, nil)
 				}
 				mark := "READY_FOR_REVIEW"
 				if target.Step == "review" {
@@ -403,20 +409,39 @@ func checkRelayBinding(t *testing.T, project, id string) {
 				if mode == "tick-case-only" {
 					scope = id
 				}
-				source := readGrant(func() ([]byte, []byte, bool) {
+				key, sk, e := ed25519.GenerateKey(nil)
+				check(t, e)
+				other, _, e := ed25519.GenerateKey(nil)
+				check(t, e)
+				if mode == "tick-wrong-key" {
+					key = other
+				}
+				source := pinGrant(key, func() ([]byte, []byte, []byte, error) {
 					starts, expires := "2026-12-20T00:00:00Z", "2026-12-25T00:00:00Z"
 					if mode == "tick-expired" {
 						expires = "2026-12-21T00:00:00Z"
 					}
 					revoked := mode == "tick-withdraw" && calls > 0
 					window := []byte(fmt.Sprintf(`{"scope":"%s","starts":"%s","expires":"%s","revoked":%t}`, scope, starts, expires, revoked))
-					return approval, window, mode != "tick-unverified"
+					msg := bytes.NewBufferString("queue-grant-v1:")
+					for _, part := range [][]byte{approval, window} {
+						check(t, binary.Write(msg, binary.BigEndian, uint32(len(part))))
+						msg.Write(part)
+					}
+					sig := ed25519.Sign(sk, msg.Bytes())
+					if mode == "tick-unverified" || mode == "tick-lost-proof" && calls > 0 {
+						sig = nil
+					}
+					if mode == "tick-read-error" {
+						return approval, window, sig, autopilot.ErrBlocked
+					}
+					return approval, window, sig, nil
 				})
 				if mode == "tick-no-source" {
 					source = nil
 				}
 				decision, pos, err := runQueueTick(ctx, args, host, step, project, fingerprint, source)
-				if mode == "tick-withdraw" {
+				if mode == "tick-withdraw" || mode == "tick-lost-proof" {
 					var saved autopilot.Position
 					data, e := root.ReadFile(base + ".state.json")
 					check(t, e)
