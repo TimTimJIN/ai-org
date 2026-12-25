@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"strings"
 )
@@ -123,8 +124,39 @@ func checkEvents(raw io.Reader, out io.Writer, plan map[string]string) error {
 }
 
 func standaloneTests() {
+	snapshot := func() suiteSnapshot {
+		raw := run("", "", 0, "go", "list", "-json=ImportPath,Dir,TestGoFiles,XTestGoFiles", "./...")
+		s, err := snapshotSuites(strings.NewReader(raw))
+		if err != nil {
+			panic(err)
+		}
+		return s
+	}
+	before := snapshot()
+	list := run("", "", 0, "go", "test", "-json", "-count=1", "-timeout=5m", "-list", "^Test", "./...")
+	want, err := before.parents(strings.NewReader(list), true)
+	if err != nil {
+		panic(err)
+	}
 	raw := run("", "", 0, "go", "test", "-json", "-count=1", "-timeout=5m", "./...")
+	if !before.same(snapshot()) {
+		panic("test sources or packages changed during validation")
+	}
+	got, err := before.parents(strings.NewReader(raw), false)
+	if err != nil {
+		panic(err)
+	}
+	if !maps.Equal(want, got) {
+		panic("listed and executed top-level tests differ")
+	}
 	if err := checkEvents(strings.NewReader(raw), os.Stdout, standalonePlan(os.Getenv)); err != nil {
 		panic(err)
 	}
+	empty := 0
+	for _, has := range before.packages {
+		if !has {
+			empty++
+		}
+	}
+	fmt.Printf("Verified %d top-level results in %d packages (%d without tests), %d test files unchanged\n", len(got), len(before.packages), empty, len(before.files))
 }
