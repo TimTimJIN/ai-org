@@ -8,6 +8,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -64,6 +65,11 @@ func (r release) valid() bool {
 }
 func (r release) check(tag string) error {
 	home := filepath.Join(r.Base, tag)
+	for _, path := range []string{home, filepath.Join(home, "native", "ai-org.exe")} {
+		if e := inPlace(path); e != nil {
+			return e
+		}
+	}
 	rev := git("", "rev-parse", "refs/tags/"+tag+"^{commit}")
 	if !plain(home, true) || !commitRE.MatchString(rev) || git(home, "rev-parse", "HEAD") != rev || git(home, "status", "--porcelain", "--untracked-files=all") != "?? native/ai-org.exe" {
 		return invalid
@@ -77,6 +83,9 @@ func (r release) check(tag string) error {
 		path := filepath.Join(home, rel)
 		if !plain(path, false) {
 			return invalid
+		}
+		if e := inPlace(path); e != nil {
+			return e
 		}
 		if _, e := command(home, "python", "-B", path, "--help"); e != nil {
 			return invalid
@@ -93,6 +102,9 @@ func (r release) prepare() error {
 		tmp, e := os.MkdirTemp(r.Base, ".candidate-")
 		if e != nil {
 			return e
+		}
+		if e = inPlace(tmp); e != nil {
+			return errors.Join(e, os.Remove(tmp))
 		}
 		repo, e := os.Getwd()
 		if e != nil {
