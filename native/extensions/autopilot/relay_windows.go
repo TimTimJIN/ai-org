@@ -94,7 +94,12 @@ var setRelayFileInfo = syscall.NewLazyDLL("kernel32.dll").NewProc("SetFileInform
 // Verify and mark the same exclusive handle for deletion. A replacement
 // must never be removed by a later path-based unlink.
 func releaseRelay(dir *os.Root, original os.FileInfo, lock []byte) (ok bool) {
-	f := openOwnedRelay(dir, original, lock)
+	return releaseOwnedRecord(dir, "RUNNING", original, lock)
+}
+
+func releaseOwnedRecord(dir *os.Root, name string, original os.FileInfo, lock []byte) (ok bool) {
+	const deleteAccess = 0x10000
+	f := checkedRecordHandle(dir, name, original, lock, syscall.GENERIC_READ|deleteAccess, 0)
 	if f == nil {
 		return false
 	}
@@ -115,7 +120,14 @@ func openOwnedRelay(dir *os.Root, original os.FileInfo, lock []byte) *os.File {
 }
 
 func checkedRelayHandle(dir *os.Root, original os.FileInfo, lock []byte, access, share uint32) *os.File {
-	path := filepath.Join(dir.Name(), "RUNNING")
+	return checkedRecordHandle(dir, "RUNNING", original, lock, access, share)
+}
+
+func checkedRecordHandle(dir *os.Root, record string, original os.FileInfo, lock []byte, access, share uint32) *os.File {
+	if record != "RUNNING" && record != "LOCK" {
+		return nil
+	}
+	path := filepath.Join(dir.Name(), record)
 	name, err := syscall.UTF16PtrFromString(path)
 	if err != nil {
 		return nil

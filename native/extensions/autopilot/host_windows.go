@@ -1,7 +1,6 @@
 package autopilot
 
 import (
-	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -46,26 +45,27 @@ func exclusiveRecord(root *os.Root, name string, data []byte) (os.FileInfo, erro
 	return st, nil
 }
 
-func (h QueueHost) acquire(at time.Time, run, result string) (func() bool, error) {
+func (h QueueHost) acquire(at time.Time, run, result string) (owned, release func() bool, err error) {
 	proc, e := syscall.GetCurrentProcess()
 	var created, exit, kernel, user syscall.Filetime
 	if e != nil || syscall.GetProcessTimes(proc, &created, &exit, &kernel, &user) != nil {
-		return nil, ErrBlocked
+		return nil, nil, ErrBlocked
 	}
 	started := uint64(created.HighDateTime)<<32 | uint64(created.LowDateTime)
 	lock, e := json.Marshal(map[string]any{"case": h.Case, "run_id": run, "pid": os.Getpid(), "started": started, "day": at.Format("2006-01-02"), "at": at.Format("2006-01-02T15:04:05"), "result_file": result})
 	if e != nil {
-		return nil, ErrBlocked
+		return nil, nil, ErrBlocked
 	}
 	original, e := exclusiveRecord(h.Root, "LOCK", lock)
 	if e != nil {
-		return nil, ErrBlocked
+		return nil, nil, ErrBlocked
 	}
-	return func() bool {
-		st, e := h.Root.Lstat("LOCK")
-		raw, err := read(h.Root, "LOCK", "")
-		return e == nil && err == nil && st.Mode().IsRegular() && os.SameFile(st, original) && bytes.Equal(raw, lock)
-	}, nil
+	owned = func() bool {
+		f := checkedRecordHandle(h.Root, "LOCK", original, lock, syscall.GENERIC_READ, syscall.FILE_SHARE_READ)
+		return f != nil && f.Close() == nil
+	}
+	release = func() bool { return releaseOwnedRecord(h.Root, "LOCK", original, lock) }
+	return owned, release, nil
 }
 
 // Drain advances only within the initially selected queue. A pause or
@@ -115,16 +115,14 @@ func (h QueueHost) execute(ctx context.Context, expected *Position) (pos Positio
 	if e != nil {
 		return Position{}, e
 	}
-	owned, e := h.acquire(at, job.Run, job.ResultPath)
+	owned, release, e := h.acquire(at, job.Run, job.ResultPath)
 	if e != nil {
 		return Position{}, e
 	}
 	defer func() {
-		if !owned() {
+		if !release() {
 			err = errors.Join(err, ErrBlocked)
-			return
 		}
-		err = errors.Join(err, h.Root.Remove("LOCK"))
 	}()
 	ready := func(project string) bool {
 		return ctx.Err() == nil && owned() && h.Ready(project) && ctx.Err() == nil && owned()

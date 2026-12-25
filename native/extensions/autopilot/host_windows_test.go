@@ -306,3 +306,60 @@ func TestDispatchBoundary(t *testing.T) {
 		})
 	}
 }
+func TestReleaseHostLock(t *testing.T) {
+	for _, mode := range []string{"owned", "busy", "identical-replacement", "tampered", "linked"} {
+		t.Run(mode, func(t *testing.T) {
+			root, err := os.OpenRoot(t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer root.Close()
+			h := QueueHost{Root: root, Case: a}
+			owned, release, err := h.acquire(time.Now(), "fixture", "result")
+			if err != nil || !owned() {
+				t.Fatal("acquire")
+			}
+			original, err := root.ReadFile("LOCK")
+			if err != nil {
+				t.Fatal(err)
+			}
+			switch mode {
+			case "busy":
+				reader, err := root.Open("LOCK")
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer reader.Close()
+			case "identical-replacement":
+				if err := root.Rename("LOCK", "prior"); err != nil {
+					t.Fatal(err)
+				}
+				if err := root.WriteFile("LOCK", original, 0600); err != nil {
+					t.Fatal(err)
+				}
+			case "tampered":
+				original[0] = '!'
+				if err := root.WriteFile("LOCK", original, 0600); err != nil {
+					t.Fatal(err)
+				}
+			case "linked":
+				if err := root.Link("LOCK", "alias"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if owned() != (mode == "owned" || mode == "busy") {
+				t.Fatal("ownership decision")
+			}
+			if release() != (mode == "owned") {
+				t.Fatal("release decision")
+			}
+			if mode == "owned" {
+				if present(root, "LOCK") || release() {
+					t.Fatal("release must be single-use")
+				}
+			} else if got, err := root.ReadFile("LOCK"); err != nil || string(got) != string(original) {
+				t.Fatal("unexpected change")
+			}
+		})
+	}
+}
