@@ -9,8 +9,9 @@ import (
 
 // ScheduledJournal writes the ordinary scheduler's start, end and hold in the
 // layout shared with queue runs. The callbacks serve one held reservation and
-// are not safe for concurrent use. Nothing is dispatched here.
-func ScheduledJournal(root, cases *os.Root, d Decision, project string, now func() time.Time) (begin func() error, end func(bool, time.Duration) error, hold func() error) {
+// are not safe for concurrent use. Nothing is dispatched here. outcome is read
+// when the run ends and may be nil for a simulation.
+func ScheduledJournal(root, cases *os.Root, d Decision, project string, outcome *Outcome, now func() time.Time) (begin func() error, end func(bool, time.Duration) error, hold func() error) {
 	var lock, start []byte
 	var l struct {
 		Day, At, Case string
@@ -68,19 +69,46 @@ func ScheduledJournal(root, cases *os.Root, d Decision, project string, now func
 		if e != nil || !bytes.Equal(matchingStart(old, endRecord{Case: d.Case, Run: l.Run, Day: l.Day, Mode: d.Mode}), start) {
 			return ErrBlocked
 		}
-		kind, code := "interrupted", 1
-		if ok {
-			kind, code = "done", 0
+		o := Outcome{Kind: "done", Exit: new(int)}
+		if outcome != nil {
+			o = *outcome
+		} else if !ok {
+			*o.Exit = 1
+		}
+		if !ok && (o.Continue || o.Kind == "" || outcome == nil) {
+			o.Kind = "interrupted" // The run itself was fine, but it lost its ground.
+		}
+		if ok && !o.Continue && outcome != nil {
+			return ErrBlocked
 		}
 		// The day is that of the start, even past midnight.
-		row, e := json.Marshal(map[string]any{"event": "end", "day": l.Day, "at": now().Format("2006-01-02T15:04:05"), "run_id": l.Run, "case": d.Case, "mode": d.Mode, "exit_code": code, "kind": kind, "reason": "", "minutes": min(1440, int(elapsed.Round(time.Minute)/time.Minute)), "relay_run_id": nil, "notes": []string{}, "hold": !ok})
+		row, e := json.Marshal(map[string]any{"event": "end", "day": l.Day, "at": now().Format("2006-01-02T15:04:05"), "run_id": l.Run, "case": d.Case, "mode": d.Mode, "exit_code": o.Exit, "kind": o.Kind, "reason": clip(o.Reason, 2000), "minutes": min(1440, int(elapsed.Round(time.Minute)/time.Minute)), "relay_run_id": orNull(o.Relay), "relay_run_dir": orNull(o.Dir), "notes": append([]string{}, o.Notes...), "hold": !ok})
 		if e != nil || len(old)+len(row)+1 > 8<<20 {
 			return ErrBlocked
 		}
 		return write(old, row, start, func() bool { return true })
 	}
 	hold = func() error {
-		return QueueHost{Root: root, Case: d.Case, Now: now}.hold(Invocation{Case: d.Case, Run: l.Run})
+		job := Invocation{Case: d.Case, Run: l.Run}
+		h := QueueHost{Root: root, Case: d.Case, Now: now}
+		if outcome == nil || outcome.Continue || outcome.Kind == "" {
+			return h.hold(job)
+		}
+		return h.holdFor(job, outcome.Kind, clip(outcome.Reason, 2000))
 	}
 	return
+}
+
+func clip(s string, n int) string {
+	if r := []rune(s); len(r) > n {
+		return string(r[:n])
+	}
+	return s
+}
+
+func orNull(s string) any {
+	if s == "" {
+		return nil
+	}
+	return s
 }

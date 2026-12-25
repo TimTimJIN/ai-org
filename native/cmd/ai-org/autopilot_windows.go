@@ -13,8 +13,11 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"runtime"
+	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -537,9 +540,25 @@ func stageCandidate(ctx context.Context, root *os.Root, cases string, reserve fu
 	return autopilot.StageScheduled(ctx, d.Case, d.Mode, d.Minutes, verify, reserve, permit, simulate)
 }
 
+// sink is what a reserved turn hands over to. A simulation is watched closely.
+// A relay stops by itself at a stop request, so while it works only a lost
+// reservation or the time limit ends it by force.
+type sink struct {
+	outcome *autopilot.Outcome // Filled by run. Nil for a simulation.
+	slack   time.Duration
+	run     func(ctx context.Context, id, mode string, minutes int) error
+}
+
 // stageReserved is restricted to isolated simulations and has no CLI entry.
 func stageReserved(ctx context.Context, root *os.Root, cases string, permit func(string, string, int) bool, simulate func(context.Context, string, string, int) error) error {
-	if simulate == nil || ctx == nil || ctx.Err() != nil || root == nil || cases == "" {
+	if simulate == nil {
+		return autopilot.ErrBlocked
+	}
+	return stageSink(ctx, root, cases, permit, func(autopilot.Decision, string) (sink, error) { return sink{run: simulate}, nil })
+}
+
+func stageSink(ctx context.Context, root *os.Root, cases string, permit func(string, string, int) bool, prepare func(autopilot.Decision, string) (sink, error)) error {
+	if ctx == nil || ctx.Err() != nil || root == nil || cases == "" {
 		return autopilot.ErrBlocked
 	}
 	folders, err := os.OpenRoot(cases)
@@ -554,6 +573,10 @@ func stageReserved(ctx context.Context, root *os.Root, cases string, permit func
 	if d.Action != "would_run" {
 		return autopilot.ErrBlocked
 	}
+	to, err := prepare(d, project) // Bound to the selection by verify below.
+	if err != nil {
+		return err
+	}
 	guard, reserve := autopilot.ScheduledReservation(root, d.Case)
 	return autopilot.StageScheduled(ctx, d.Case, d.Mode, d.Minutes, func() error {
 		if err := verify(); err != nil {
@@ -561,19 +584,125 @@ func stageReserved(ctx context.Context, root *os.Root, cases string, permit func
 		}
 		return guard()
 	}, reserve, permit, func(ctx context.Context, id, mode string, minutes int) error {
+		run, owned, err := autopilot.LockedRun(root)
+		if err != nil {
+			return err
+		}
 		// The start record changes the inputs bound by verify, so only the
 		// controls, the case and the reservation are rechecked from here.
+		launched := false
 		eligible := func() error {
+			if launched && to.outcome != nil {
+				return owned()
+			}
 			if !caseAvailable(cases, id) {
 				return autopilot.ErrBlocked
 			}
 			return guard()
 		}
-		begin, end, hold := autopilot.ScheduledJournal(root, folders, d, project, time.Now)
-		return autopilot.JournalScheduled(ctx, time.Duration(minutes)*time.Minute, begin, eligible, func(c context.Context) error {
-			return autopilot.SimulateWhileEligible(c, 250*time.Millisecond, eligible, func(c context.Context) error { return simulate(c, id, mode, minutes) })
-		}, end, hold)
+		begin, end, hold := autopilot.ScheduledJournal(root, folders, d, project, to.outcome, time.Now)
+		recorded := false
+		err = autopilot.JournalScheduled(ctx, time.Duration(minutes)*time.Minute+to.slack, begin, eligible, func(c context.Context) error {
+			launched = true
+			return autopilot.SimulateWhileEligible(c, 250*time.Millisecond, eligible, func(c context.Context) error { return to.run(c, id, mode, minutes) })
+		}, func(ok bool, elapsed time.Duration) error {
+			e := end(ok, elapsed)
+			recorded = e == nil
+			return e
+		}, hold)
+		if recorded && to.outcome != nil {
+			err = errors.Join(err, autopilot.DropResult(root, run))
+		}
+		return err
 	})
+}
+
+// relaySink starts the relay program in a job that ends with all its children.
+// relay is the program and its leading arguments. There is no CLI entry: which
+// relay may start, and the model calls it makes, need a separate approval.
+func relaySink(root *os.Root, cases string, relay []string) func(autopilot.Decision, string) (sink, error) {
+	return func(d autopilot.Decision, project string) (sink, error) {
+		if len(relay) == 0 || !filepath.IsAbs(relay[0]) {
+			return sink{}, autopilot.ErrBlocked
+		}
+		args, err := autopilot.RelayArgs(root, d)
+		if err != nil {
+			return sink{}, err
+		}
+		o := &autopilot.Outcome{}
+		return sink{outcome: o, slack: autopilot.RelaySlack, run: func(ctx context.Context, id, _ string, minutes int) error {
+			run, owned, err := autopilot.LockedRun(root)
+			if err != nil {
+				return err
+			}
+			path, err := autopilot.PrepareResult(root, run)
+			if err != nil {
+				return err
+			}
+			env := slices.DeleteFunc(os.Environ(), func(v string) bool {
+				name, _, _ := strings.Cut(v, "=")
+				return strings.EqualFold(name, "AI_ORG_AUTOPILOT_RUN") || strings.EqualFold(name, "PYTHONUTF8")
+			})
+			env = append(env, "AI_ORG_AUTOPILOT_RUN="+run, "PYTHONUTF8=1")
+			output := &tail{limit: 1500}
+			err = awake(func() error {
+				return dev.RunProbe(ctx, project, append(slices.Clone(relay), args(path)...), env, output, time.Duration(minutes)*time.Minute+autopilot.RelaySlack)
+			})
+			var exit dev.ExitError
+			switch {
+			case err == nil || errors.As(err, &exit):
+				*o = autopilot.ReadOutcome(autopilot.TakeResult(root, run), int(exit), output.String())
+			default:
+				// It did not end by itself. The result may still name its relay.
+				*o = autopilot.ReadOutcome(autopilot.TakeResult(root, run), 1, "")
+				o.Kind, o.Reason, o.Exit, o.Continue = "interrupted", err.Error(), nil, false
+				if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+					o.Kind = "timeout"
+				}
+			}
+			if err = owned(); err != nil {
+				o.Continue = false
+				return err // Someone else decides now. Everything stays as evidence.
+			}
+			if o.Notes, err = tidyRelay(cases, id, o.Relay); err != nil {
+				if o.Continue {
+					o.Kind = "cleanup_failed"
+				}
+				o.Continue = false
+				o.Notes = append(o.Notes, "後片付けに失敗しました（"+err.Error()+"）。")
+			}
+			if !o.Continue {
+				return errors.New("自動運転の中継が止まりました：" + o.Kind)
+			}
+			return nil
+		}}, nil
+	}
+}
+
+// tail keeps the last bytes of a stream.
+type tail struct {
+	limit int
+	data  []byte
+}
+
+func (t *tail) Write(p []byte) (int, error) {
+	t.data = append(t.data, p...)
+	if over := len(t.data) - t.limit; over > 0 {
+		t.data = append(t.data[:0], t.data[over:]...)
+	}
+	return len(p), nil
+}
+func (t *tail) String() string { return strings.ToValidUTF8(string(t.data), "") }
+
+// awake keeps the computer from sleeping while work runs on this thread.
+func awake(work func() error) error {
+	const continuous, system = 0x80000000, 1
+	state := syscall.NewLazyDLL("kernel32.dll").NewProc("SetThreadExecutionState")
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	state.Call(continuous | system)
+	defer state.Call(continuous)
+	return work()
 }
 
 // tidyRelay returns only what a finished relay left behind under its own run
@@ -623,11 +752,18 @@ func recoverStale(root *os.Root, cases string) (string, error) {
 	return autopilot.RecoverStale(root, folders, time.Now, func(id, run string) ([]string, error) { return tidyRelay(cases, id, run) })
 }
 
-// simulateTick is one whole scheduler turn against a simulated sink. It does
+// turn is one whole scheduler turn. simulateTick has a simulated sink. It does
 // one thing at most: settling a leftover run never starts another in the same
 // turn. It has no CLI entry until a live launch is approved.
 func simulateTick(ctx context.Context, root *os.Root, cases string, permit func(string, string, int) bool, simulate func(context.Context, string, string, int) error) (autopilot.Decision, error) {
-	if ctx == nil || ctx.Err() != nil || root == nil || cases == "" || permit == nil || simulate == nil {
+	if simulate == nil {
+		return autopilot.Decision{}, autopilot.ErrBlocked
+	}
+	return turn(ctx, root, cases, permit, func(autopilot.Decision, string) (sink, error) { return sink{run: simulate}, nil })
+}
+
+func turn(ctx context.Context, root *os.Root, cases string, permit func(string, string, int) bool, prepare func(autopilot.Decision, string) (sink, error)) (autopilot.Decision, error) {
+	if ctx == nil || ctx.Err() != nil || root == nil || cases == "" || permit == nil || prepare == nil {
 		return autopilot.Decision{}, autopilot.ErrBlocked
 	}
 	d, _, err := selectCandidate(root, cases)
@@ -650,9 +786,19 @@ func simulateTick(ctx context.Context, root *os.Root, cases string, permit func(
 		return d, nil
 	}
 	ran := autopilot.Decision{}
-	err = stageReserved(ctx, root, cases, permit, func(ctx context.Context, id, mode string, minutes int) error {
-		ran = autopilot.Decision{Action: "ran", Case: id, Mode: mode, Minutes: minutes, Skipped: d.Skipped}
-		return simulate(ctx, id, mode, minutes)
+	var outcome *autopilot.Outcome
+	err = stageSink(ctx, root, cases, permit, func(d autopilot.Decision, project string) (sink, error) {
+		to, err := prepare(d, project)
+		run := to.run
+		outcome = to.outcome
+		to.run = func(ctx context.Context, id, mode string, minutes int) error {
+			ran = autopilot.Decision{Action: "ran", Case: id, Mode: mode, Minutes: minutes, Skipped: d.Skipped}
+			return run(ctx, id, mode, minutes)
+		}
+		return to, err
 	})
+	if outcome != nil && ran.Action == "ran" {
+		ran.Why = outcome.Kind
+	}
 	return ran, err
 }

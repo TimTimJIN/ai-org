@@ -18,7 +18,7 @@ import (
 func JournalScheduled(ctx context.Context, budget time.Duration, begin func() error, eligible func() error, simulate func(context.Context) error, end func(bool, time.Duration) error, hold func() error) (err error) {
 	start := time.Now()
 	if ctx == nil || begin == nil || eligible == nil || simulate == nil || end == nil || hold == nil ||
-		budget < time.Millisecond || budget > 4*time.Hour {
+		budget < time.Millisecond || budget > 4*time.Hour+RelaySlack {
 		return ErrBlocked
 	}
 	child, cancel := context.WithDeadline(ctx, start.Add(budget))

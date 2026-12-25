@@ -141,7 +141,7 @@ func TestJournalInputs(t *testing.T) {
 		JournalScheduled(context.Background(), time.Second, f, f, sim, nil, f),
 		JournalScheduled(context.Background(), time.Second, f, f, sim, end, nil),
 		JournalScheduled(context.Background(), 0, f, f, sim, end, f),
-		JournalScheduled(context.Background(), 4*time.Hour+1, f, f, sim, end, f),
+		JournalScheduled(context.Background(), 4*time.Hour+RelaySlack+1, f, f, sim, end, f),
 	} {
 		if e != ErrBlocked || strings.Contains(called, "x") {
 			t.Fatal(i, e, called)

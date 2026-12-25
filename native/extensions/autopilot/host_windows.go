@@ -293,6 +293,10 @@ func (h QueueHost) dispatch(ctx context.Context, job Invocation, at time.Time, p
 }
 
 func (h QueueHost) hold(job Invocation) error {
+	return h.holdFor(job, "interrupted", "Check reservation and relay before resuming")
+}
+
+func (h QueueHost) holdFor(job Invocation, kind, reason string) error {
 	if e := h.Root.MkdirAll("holds", 0700); e != nil {
 		return ErrBlocked
 	}
@@ -303,7 +307,7 @@ func (h QueueHost) hold(job Invocation) error {
 	if present(h.Root, name) {
 		return nil
 	}
-	row, e := json.Marshal(map[string]string{"case": job.Case, "kind": "interrupted", "reason": "Check reservation and relay before resuming", "run_id": job.Run, "at": h.Now().Format("2006-01-02T15:04:05")})
+	row, e := json.Marshal(map[string]string{"case": job.Case, "kind": kind, "reason": reason, "run_id": job.Run, "at": h.Now().Format("2006-01-02T15:04:05")})
 	if e != nil {
 		return ErrBlocked
 	}

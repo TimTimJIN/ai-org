@@ -113,6 +113,12 @@ func RunProbe(ctx context.Context, dir string, argv, environment []string, out i
 	}
 	return runJob(ctx, dir, argv, out, timeout, append(env, 0), true)
 }
+
+// ExitError is the code of a command that ran to its own end.
+type ExitError uint32
+
+func (e ExitError) Error() string { return fmt.Sprintf("検証の終了コード %d", uint32(e)) }
+
 func runJob(ctx context.Context, dir string, argv []string, out io.Writer, timeout time.Duration, env []uint16, probe bool) error {
 	if e := ordinaryUser(); e != nil {
 		return e
@@ -254,7 +260,7 @@ func runJob(ctx context.Context, dir string, argv []string, out io.Writer, timeo
 		return e
 	}
 	if code != 0 {
-		return fmt.Errorf("検証の終了コード %d", code)
+		return ExitError(code)
 	}
 	return nil
 }
