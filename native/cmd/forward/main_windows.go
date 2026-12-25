@@ -1,5 +1,5 @@
 // Command forward is a Windows development launcher for trusted local
-// data and version directories. Only two read-only entry points are enabled.
+// data and version directories. Only explicit read-only commands are enabled.
 package main
 
 import (
@@ -76,8 +76,25 @@ func destination(data string) (string, error) {
 	return target, nil
 }
 
+// The local control flags are a subset of the Python status report.
+// Never dispatch an unqualified tick or accept arbitrary native arguments.
+func forwarded(name string, args []string) ([]string, error) {
+	if strings.EqualFold(name, "autopilot.exe") {
+		if len(args) == 2 && args[0] == "tick" && args[1] == "--dry-run" {
+			return []string{"autopilot", "tick", "--dry-run"}, nil
+		}
+		if len(args) == 3 && args[0] == "controls" && args[1] == "--case" && caseName.MatchString(args[2]) {
+			return []string{"autopilot", "status", args[2]}, nil
+		}
+	} else if allowed(name, args) {
+		return args, nil
+	}
+	return nil, invalid
+}
+
 func launch(self string, args []string) error {
-	if !filepath.IsAbs(self) || !allowed(filepath.Base(self), args) {
+	args, err := forwarded(filepath.Base(self), args)
+	if !filepath.IsAbs(self) || err != nil {
 		return invalid
 	}
 	data := filepath.Dir(self)

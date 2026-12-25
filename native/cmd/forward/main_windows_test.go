@@ -79,6 +79,45 @@ func TestForward(t *testing.T) {
 	invoke(hub, "work-state", true)
 	write(pointer, []byte(first))
 	invoke(ai, "status", true)
+	t.Run("Autopilot", func(t *testing.T) {
+		exe := filepath.Join(data, "autopilot.exe")
+		forward, err := os.ReadFile(ai)
+		if err != nil {
+			t.Fatal(err)
+		}
+		write(exe, forward)
+		root := filepath.Join(data, "autopilot")
+		if e := os.MkdirAll(filepath.Join(root, "holds"), 0700); e != nil {
+			t.Fatal(e)
+		}
+		write(filepath.Join(root, "STOP"), nil)
+		write(filepath.Join(root, "holds", sampleID+".json"), []byte("{}"))
+		probe := func(path string, args ...string) []byte {
+			c := exec.Command(path, args...)
+			c.Dir = base
+			c.Env = []string{"SYSTEMROOT=" + os.Getenv("SYSTEMROOT"), "PATH=" + data, "USERPROFILE=" + base, "TEMP=" + base, "TMP=" + base, "AI_ORG_DATA=" + base}
+			raw, err := c.Output()
+			if err != nil {
+				t.Fatal(args, err)
+			}
+			return raw
+		}
+		for _, dir := range []string{first, second, first} {
+			write(pointer, []byte(dir))
+			var v struct{ Stopped, Held bool }
+			if json.Unmarshal(probe(exe, "controls", "--case", sampleID), &v) != nil || !v.Stopped || !v.Held {
+				t.Fatal("controls")
+			}
+			var d struct{ Action, Why string }
+			if json.Unmarshal(probe(exe, "tick", "--dry-run"), &d) != nil || d.Action != "none" || d.Why != "stop" {
+				t.Fatal("tick")
+			}
+		}
+		files, e := os.ReadDir(root)
+		if e != nil || len(files) != 2 {
+			t.Fatal("unexpected side effects")
+		}
+	})
 	invoke(ai, "work-state", false)
 	invoke(hub, "status", false)
 	invoke(hub, "recover", false)
@@ -96,5 +135,18 @@ func TestReadOnlyNames(t *testing.T) {
 	}
 	if allowed("other.exe", []string{"status", "--case", sampleID}) {
 		t.Fatal("unknown launcher")
+	}
+}
+
+func TestAutopilotDenied(t *testing.T) {
+	for _, args := range [][]string{nil, {"tick"}, {"tick", "--log"}, {"tick", "--dry-run", "--log"}, {"tick", "--live"}, {"status", "--case", sampleID}, {"controls", "--case", "invalid"}, {"controls", "--case", sampleID, "extra"}, {"queue-begin", sampleID}, {"doctor", "--live"}, {"autopilot", "tick", "--dry-run"}, {"recover", "--case", sampleID}} {
+		if v, e := forwarded("autopilot.exe", args); e == nil || v != nil {
+			t.Fatal(args)
+		}
+	}
+	for _, name := range []string{"other.exe", "ai_org.exe", "workspace_hub.exe"} {
+		if _, e := forwarded(name, []string{"tick", "--dry-run"}); e == nil {
+			t.Fatal(name)
+		}
 	}
 }
