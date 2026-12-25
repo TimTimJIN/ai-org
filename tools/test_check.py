@@ -10,6 +10,13 @@ import check
 
 
 class CheckTests(unittest.TestCase):
+    def test_default_jobs(self):
+        for platform, count, expected in (("nt", None, 3), ("nt", 15, 3),
+                                          ("nt", 16, 4), ("posix", 16, 3)):
+            with patch.object(check.os, "name", platform), \
+                    patch.object(check.os, "process_cpu_count", return_value=count, create=True):
+                self.assertEqual(check.default_jobs(), expected)
+
     def test_selection(self):
         for paths in (None, [], ["hub/session.py"], ["unknown"], ["README.md", "tools/check.py"]):
             self.assertEqual(check.select(paths), set(check.SUITES))
@@ -30,7 +37,7 @@ class CheckTests(unittest.TestCase):
                 run.return_value.stdout = b"sample"
                 run.return_value.returncode = int(failure)
                 status = check.main()
-                self.assertEqual(run.call_count, len(check.SUITES) - 1 + int(jobs == 3))
+                self.assertEqual(run.call_count, len(check.SUITES) - 1 + int(jobs >= 3))
             self.assertNotIn("すべて成功", output.getvalue())
             data = json.loads(report.read_text())
             self.assertEqual(data["jobs"], jobs)
@@ -50,9 +57,11 @@ class CheckTests(unittest.TestCase):
         self.assertIn("hub", missed)
 
     def test_parallel_failure(self):
-        status, missed = self.simulate(failure=True, jobs=3)
-        self.assertEqual(status, 1)
-        self.assertIn("hub", missed)
+        for jobs in (3, 4):
+            with self.subTest(jobs=jobs):
+                status, missed = self.simulate(failure=True, jobs=jobs)
+                self.assertEqual(status, 1)
+                self.assertIn("hub", missed)
 
     def test_dev_inventory(self):
         def part(names, ran):

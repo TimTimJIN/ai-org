@@ -138,11 +138,17 @@ def merge_dev(parts):
     return "passed", seconds, "".join(clean) + f"Dev verified {len(names)} tests\n"
 
 
+def default_jobs():
+    # The four-worker profile was measured on a 16-thread Windows host.
+    count = getattr(os, "process_cpu_count", os.cpu_count)()
+    return 4 if os.name == "nt" and (count or 0) >= 16 else 3
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--report", type=Path, help="新規JSONに結果を保存")
     parser.add_argument("--require-mcp", action="store_true")
-    parser.add_argument("--jobs", type=int, choices=(1, 2, 3), default=3)
+    parser.add_argument("--jobs", type=int, choices=(1, 2, 3, 4), default=default_jobs())
     args = parser.parse_args()
     out = None
     if args.report:
@@ -164,7 +170,10 @@ def run(args, out):
     results = []
     mcp = os.environ.get("AI_ORG_MCP_PYTHON")
     order = sorted(SUITES, key=lambda f: f not in ("extensions/dev", MCP, "hub")) if args.jobs > 1 else SUITES
-    split = args.jobs == 3
+    if args.jobs == 4:
+        # Start the longer relay suite as soon as one of the four slots frees up.
+        order = sorted(order, key=lambda f: f in ("tools", "extensions/autopilot"))
+    split = args.jobs >= 3
     with ThreadPoolExecutor(max_workers=args.jobs) as pool:
         if split:
             dev = [pool.submit(execute, "extensions/dev", mcp, i) for i in range(2)]
