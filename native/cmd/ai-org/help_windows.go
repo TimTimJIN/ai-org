@@ -18,7 +18,7 @@ func commandHelp(args []string) (string, bool) {
 		return "", false
 	}
 	if len(args) == 1 {
-		return "使い方: ai-org <コマンド> [引数]\n案件操作: start / status / guard / pause-ack / finish / report / attention / acceptance\n上記の詳細は ai-org <コマンド> --help\nその他: create / queue-draft / draft-status / confirm-draft / search / details / comment / acknowledge / handoff / snapshot / review-note / recover / work-state / confirm-direction / history / knowledge / desktop / autopilot / relay / mcp / dev", true
+		return "使い方: ai-org <コマンド> [引数]\n案件操作: start / status / guard / pause-ack / finish / report / attention / acceptance / template / intake\n上記の詳細は ai-org <コマンド> --help\nその他: create / queue-draft / draft-status / confirm-draft / search / details / comment / acknowledge / handoff / snapshot / review-note / recover / work-state / confirm-direction / history / knowledge / desktop / autopilot / relay / mcp / dev", true
 	}
 	const shared = " --case <案件ID> [--token-file <ファイル>]"
 	prefix := "使い方: ai-org " + args[0]
@@ -35,6 +35,10 @@ func commandHelp(args []string) (string, bool) {
 		return prefix + " [--out <ファイル>] [--include-status]", true
 	case "attention":
 		return prefix + " [--json]", true
+	case "intake":
+		return prefix + " --request <依頼文のファイル> --record <整理の JSON> [--answers <回答のファイル>]", true
+	case "template":
+		return prefix + " list | show (--id <種別> | --file <JSON>) | draft (--id <種別> | --file <JSON>) [--value <名前>=<値>]... [--queue]", true
 	case "acceptance":
 		return prefix + " --case <案件ID> [--json | --template]", true
 	}
@@ -46,7 +50,7 @@ func mixedHelp(args []string) bool {
 		return false
 	}
 	switch args[0] {
-	case "start", "status", "guard", "pause-ack", "finish", "report", "attention", "acceptance":
+	case "start", "status", "guard", "pause-ack", "finish", "report", "attention", "acceptance", "template", "intake":
 		return slices.Contains(args[1:], "--help") || slices.Contains(args[1:], "-h")
 	}
 	return false

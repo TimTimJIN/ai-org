@@ -37,6 +37,10 @@ func internalPolicy(layer string) importRule {
 			}
 			return false
 		}
+	case "casetemplate", "intake": // They judge values. The command reads and writes.
+		return func(dep string) bool {
+			return slices.Contains([]string{"bytes", "encoding/json", "errors", "fmt", "io", "regexp", "slices", "strings", "unicode", "unicode/utf8"}, dep)
+		}
 	case "receipt":
 		return func(dep string) bool {
 			return slices.Contains([]string{"os", "io", "bytes", "syscall", "path/filepath", "unsafe"}, dep)
@@ -148,6 +152,9 @@ func TestInternalFiles(t *testing.T) {
 		{"policy/empty.go", "", true},
 		{"receipt/unsafe.go", "import \"os/exec\"", false},
 		{"receipt/record.go", "import \"os\"", true},
+		{"intake/ok.go", `import "io"`, true},
+		{"intake/bad.go", `import "os"`, false},
+		{"casetemplate/bad.go", `import "ai-org/native/internal/casestore"`, false},
 		{"catalog/ok.go", `import "ai-org/native/internal/editing"`, true},
 		{"unknown/empty.go", "", false},
 		{"unknown/nested/empty_linux.go", "", false},
