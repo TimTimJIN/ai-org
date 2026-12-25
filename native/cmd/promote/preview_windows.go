@@ -16,7 +16,20 @@ import (
 
 // No scheduler or relay is started. Use the same release gate as tick and
 // publish the prediction only after the selected installation is rechecked.
-func previewNative(data, base, want string, out io.Writer) error {
+func previewNative(data, base, want string, out io.Writer, options ...string) error {
+	args := []string{"autopilot", "tick", "--dry-run"}
+	validate := autopilot.ValidPreview
+	if len(options) != 0 {
+		if len(options) != 2 || options[0] != "--queue" {
+			return invalid
+		}
+		args = append(args, options...)
+		id, dry, ok := autopilot.ParseQueueTick(args[1:])
+		if !ok || !dry {
+			return invalid
+		}
+		validate = func(raw []byte) bool { return autopilot.ValidQueuePreview(raw, id) }
+	}
 	for _, dir := range []string{base, data} {
 		if !filepath.IsAbs(dir) || filepath.Clean(dir) != dir || strings.TrimSpace(dir) != dir || len(filepath.VolumeName(dir)) != 2 {
 			return invalid
@@ -80,11 +93,11 @@ func previewNative(data, base, want string, out io.Writer) error {
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 		defer cancel()
-		cmd := exec.CommandContext(ctx, exe, "autopilot", "tick", "--dry-run")
+		cmd := exec.CommandContext(ctx, exe, args...)
 		cmd.Dir = home
 		cmd.Env = append(os.Environ(), "AI_ORG_DATA="+data, "AI_ORG_TOKEN_FILE=")
 		cmd.Stdout = &response
-		if cmd.Run() != nil || !autopilot.ValidPreview(response.raw) {
+		if cmd.Run() != nil || !validate(response.raw) {
 			return invalid
 		}
 		if !unchanged() {

@@ -34,6 +34,17 @@ func TestNativePreview(t *testing.T) {
 		}
 	}
 	call("selected", want, nil)
+	id := "case-" + strings.Repeat("a", 32)
+	var named bytes.Buffer
+	if err := previewNative(r.Data, r.Base, want, &named, "--queue", id); err != nil || !strings.Contains(named.String(), "\"why\":\"stopped\"") || !strings.Contains(named.String(), "\"case\":\""+id+"\"") {
+		t.Fatal("named", err, named.String())
+	}
+	for _, opts := range [][]string{{"--queue"}, {"--queue", "bad"}, {"--queue", id, "--log"}, {"--log", id}, {"--queue", ""}} {
+		named.Reset()
+		if err := previewNative(r.Data, r.Base, want, &named, opts...); err != invalid || named.Len() != 0 {
+			t.Fatal(opts, err)
+		}
+	}
 	call("hash", strings.Repeat("0", 64), invalid)
 	call("missing", "", invalid)
 	pending := filepath.Join(r.Base, "release-pending.json")
@@ -56,6 +67,9 @@ import ("fmt";"os";"path/filepath")
 func main(){
  wd,_:=os.Getwd()
  base:=filepath.Dir(wd)
+ if len(os.Args)==6 && os.Args[3]=="--dry-run" && os.Args[4]=="--queue" {
+ fmt.Println("{\"action\":\"none\",\"why\":\"held\",\"case\":\"case-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\"}"); return
+ }
  if len(os.Args)!=4 || os.Args[1]!="autopilot" || os.Args[2]!="tick" || os.Args[3]!="--dry-run" || os.Getenv("AI_ORG_TOKEN_FILE")!="" {os.Exit(2)}
  if _,err:=os.Stat(filepath.Join(base,"release.lock"));err!=nil{os.Exit(3)}
  switch os.Getenv("PREVIEW_TEST"){
@@ -70,6 +84,10 @@ func main(){
 }`), 0600))
 	build(src)
 	sum := digest(exe)
+	named.Reset()
+	if err := previewNative(r.Data, r.Base, sum, &named, "--queue", id); err != invalid || named.Len() != 0 {
+		t.Fatal("other case", err)
+	}
 	t.Setenv("AI_ORG_TOKEN_FILE", "synthetic")
 	for _, mode := range []string{"duplicate", "large", "invalid", "failed", "pointer", "pending"} {
 		t.Setenv("PREVIEW_TEST", mode)

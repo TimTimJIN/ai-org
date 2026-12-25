@@ -190,8 +190,8 @@ func execute(mode string, r release) error {
 	})
 }
 func main() {
-	if len(os.Args) == 5 && os.Args[1] == "preview-native" {
-		if e := previewNative(os.Args[2], os.Args[3], os.Args[4], os.Stdout); e != nil {
+	if len(os.Args) >= 5 && os.Args[1] == "preview-native" {
+		if e := previewNative(os.Args[2], os.Args[3], os.Args[4], os.Stdout, os.Args[5:]...); e != nil {
 			fmt.Fprintln(os.Stderr, e)
 			os.Exit(1)
 		}

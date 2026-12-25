@@ -24,3 +24,5 @@ Windows では %LOCALAPPDATA%/ai-org/current に固定の入口を置く。dev.p
 対象は README、STATUS、docs の Markdown、native/cmd 内の phase-report、runstats、watch-report、complexity、impact の Go ファイルに限定する。使用版から候補までの差分に対象外の変更が混じる場合は個別の反映手順に戻す。既存の main と HEAD、タグのコミットが一致することも必要。必要なローカルタグは担当AIが事前に作成する。GitHub への push はタグも含めて別途利用者の承認が必要。
 
 ai-org 本体で --project を明示した通常の finish 成功後だけ routine が動く。対象版を隔離配置し Python 全体試験、Go vet と Go 全体試験を実行する。ロック取得後に申請内容・差分と編集状況を再確認する。成功時は申請をコミット別の .applied に変更する。失敗時は履歴・現在版・申請を照合してから次の処理を判断する。編集権返却済みの finish をやり直さない。Git の操作や commit 単独では動かない。
+
+隔離試験で指定キューの予測を調べるには、preview-native DATA BASE SHA256 の末尾に `--queue case-<小文字16進数32桁>` を付ける。指定した案件に一致する読取専用の応答だけを返す。通常予測と指定キューの予測は別々に検証し、いずれも実行を許可しない。

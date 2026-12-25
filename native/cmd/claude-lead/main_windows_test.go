@@ -184,3 +184,14 @@ func TestNamedOffer(t *testing.T) {
 		}
 	}
 }
+func TestStagedOffer(t *testing.T) {
+	q := prompt([]string{"staged"})
+	if catalog["staged"] == "" || strings.Count(q, "staged: ") != 1 {
+		t.Fatal("missing staged")
+	}
+	for id := range catalog {
+		if id != "staged" && strings.Contains(q, id+": ") {
+			t.Fatal("unexpected offer", id)
+		}
+	}
+}
