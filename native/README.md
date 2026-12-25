@@ -76,6 +76,7 @@ Go 単独で確認するときは go test -c で各パッケージの検証用 e
 この開発版は本番未接続。rc.8 と同じ案件には書き込まない。切替時には旧プロセスと自動再起動元の停止を機械的に確認し、確認不能なら切替を中止する。
 
 - native で CORPUS と TLA_JAR に絶対パスを設定し、Go、Java、z3 が使える端末で go run ./cmd/check を実行する。固定ファイルのバイト列、7操作、直列・並行各4,437件、TLC、Z3、逆依存、規則の欠落、Go overlay を使った実操作試験を検査する。旧Pythonとの相互試験は別に実施する。
+- Git for Windows のある隔離機では、外部でハッシュを照合した配布試験キット（verify.ps1、forward.exe、old.exe、new.exe）と同じ場所に cmd/forward/verify-git.ps1、cmd/forward/guard.sh、extensions/dev/githooks/_chain.sh を置く。Windows PowerShell 5.1 で .\verify-git.ps1 を実行すると、通常の配布試験後に一時リポジトリで旧版→新版→旧版の順に Git の hook run で5種を検査する。PATH の先頭の Git のみ。コミットやネットワーク送信は行わない。
 - 隔離試験用の `current/dev.exe` は `cmd/forward` からビルドする。信頼できるローカル配置で `--home` と `--git-dir` の照会、`claude-guard` の編集前確認を受け付ける。隣接する location.json の data と project、データ側の ai-org-home.txt、選択版の native/ai-org.exe を確認する。Git用のパスは選択版に githooks ディレクトリがある場合に返す。実環境の共通入口は引き続き dev.py を使う。署名や同時変更への耐性、実環境での更新は未検証。
 - 隔離試験用の `dev.exe finish --project 絶対パス --token-file 絶対パス` は location.json の project と一致する場合に限る。追加指定は `--turn-done` のみ。選択版で検証と両 STATUS の確認を行い、未コミットの変更があれば編集権を保持する。成功後にトークンファイルが消え、隣の ready.json があり、配置の再確認に通った場合だけ、隣の promote.exe に routine を依頼する。反映の失敗時は警告し、成功した finish をやり直さない。試験では仮の更新プログラムを使う。
 - 隔離試験用の `dev.exe claude-guard` は標準入力から8 MiB以内のUTF-8 JSONオブジェクトを読み、選択版の `native/ai-org.exe dev claude-guard` へ渡す。拒否・入力異常・起動失敗時は終了コード2を返す。実際のClaude Code設定には接続しない。
