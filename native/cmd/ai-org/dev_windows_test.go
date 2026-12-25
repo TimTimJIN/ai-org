@@ -24,6 +24,8 @@ func TestDevLifecycle(t *testing.T) {
 	if b, e := exec.Command("go", "build", "-o", exe, ".").CombinedOutput(); e != nil {
 		t.Fatal(e, string(b))
 	}
+	guardSource, e := os.Getwd()
+	check(t, e)
 	t.Chdir(dir)
 	policy := filepath.Join(t.TempDir(), "policy.json")
 	data, _ := json.Marshal(map[string]any{"dev_roots": []string{dir}, "data": os.Getenv("AI_ORG_DATA")})
@@ -85,6 +87,7 @@ func TestDevLifecycle(t *testing.T) {
 	command(t, "finish", other, "--status-unchanged")
 	t.Setenv("AI_ORG_TOKEN_FILE", token)
 	prePush(true)
+	t.Run("StableGuards", func(t *testing.T) { testStableGitGuards(t, exe, guardSource) })
 	store, err := casestore.Open(filepath.Join(os.Getenv("AI_ORG_DATA"), "cases"), id)
 	check(t, err)
 	defer store.Close()
