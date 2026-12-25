@@ -622,3 +622,37 @@ func recoverStale(root *os.Root, cases string) (string, error) {
 	defer folders.Close()
 	return autopilot.RecoverStale(root, folders, time.Now, func(id, run string) ([]string, error) { return tidyRelay(cases, id, run) })
 }
+
+// simulateTick is one whole scheduler turn against a simulated sink. It does
+// one thing at most: settling a leftover run never starts another in the same
+// turn. It has no CLI entry until a live launch is approved.
+func simulateTick(ctx context.Context, root *os.Root, cases string, permit func(string, string, int) bool, simulate func(context.Context, string, string, int) error) (autopilot.Decision, error) {
+	if ctx == nil || ctx.Err() != nil || root == nil || cases == "" || permit == nil || simulate == nil {
+		return autopilot.Decision{}, autopilot.ErrBlocked
+	}
+	d, _, err := selectCandidate(root, cases)
+	if err != nil {
+		return autopilot.Decision{}, err
+	}
+	if d.Action == "none" && d.Why == "lock" {
+		// A global stop is reported first and leaves everything alone. A closed
+		// window does not: settling starts nothing and returns the claim sooner.
+		action, err := recoverStale(root, cases)
+		if err != nil {
+			return autopilot.Decision{}, err
+		}
+		if action == "recover" {
+			return autopilot.Decision{Action: "recovered"}, nil
+		}
+		return d, nil
+	}
+	if d.Action != "would_run" {
+		return d, nil
+	}
+	ran := autopilot.Decision{}
+	err = stageReserved(ctx, root, cases, permit, func(ctx context.Context, id, mode string, minutes int) error {
+		ran = autopilot.Decision{Action: "ran", Case: id, Mode: mode, Minutes: minutes, Skipped: d.Skipped}
+		return simulate(ctx, id, mode, minutes)
+	})
+	return ran, err
+}

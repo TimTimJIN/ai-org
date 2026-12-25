@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 // TestStaleChild is the scheduler process that TestRecoverKilled kills.
@@ -30,22 +31,30 @@ func TestStaleChild(t *testing.T) {
 	t.Fatal("returned", e)
 }
 
-func TestRecoverKilled(t *testing.T) {
-	id, other := setup(t)
-	data := os.Getenv("AI_ORG_DATA")
-	cases, folder, project := filepath.Join(data, "cases"), filepath.Join(data, "autopilot"), t.TempDir()
-	put := func(path, text string) {
-		t.Helper()
-		check(t, os.MkdirAll(filepath.Dir(path), 0700))
-		check(t, os.WriteFile(path, []byte(text), 0600))
-	}
-	put(filepath.Join(project, ".ai-org.json"), `{"case":"`+id+`"}`)
+// scheduledFixture is one scheduled case with a bound, committed project.
+func scheduledFixture(t *testing.T) (id, other, cases, folder string) {
+	t.Helper()
+	id, other = setup(t)
+	data, project := os.Getenv("AI_ORG_DATA"), t.TempDir()
+	cases, folder = filepath.Join(data, "cases"), filepath.Join(data, "autopilot")
+	putFile(t, filepath.Join(project, ".ai-org.json"), `{"case":"`+id+`"}`)
 	for _, args := range [][]string{{"init", "-q"}, {"add", "."}, {"commit", "-q", "-m", "x"}} {
 		check(t, exec.Command("git", append([]string{"-C", project, "-c", "user.name=test", "-c", "user.email=test@example.invalid", "-c", "commit.gpgsign=false", "-c", "core.hooksPath=" + filepath.Join(project, "no-hooks")}, args...)...).Run())
 	}
-	put(filepath.Join(folder, "limits.json"), `{"windows":[{"start":"00:00","end":"12:00","mode":"watch"},{"start":"12:00","end":"00:00","mode":"watch"}]}`)
+	putFile(t, filepath.Join(folder, "limits.json"), `{"windows":[{"start":"00:00","end":"12:00","mode":"watch"},{"start":"12:00","end":"00:00","mode":"watch"}]}`)
 	b, _ := json.Marshal(map[string]any{"entries": []any{map[string]any{"case": id, "project": project}}})
-	put(filepath.Join(folder, "schedule.json"), string(b))
+	putFile(t, filepath.Join(folder, "schedule.json"), string(b))
+	return
+}
+
+func putFile(t *testing.T, path, text string) {
+	t.Helper()
+	check(t, os.MkdirAll(filepath.Dir(path), 0700))
+	check(t, os.WriteFile(path, []byte(text), 0600))
+}
+
+func TestRecoverKilled(t *testing.T) {
+	id, other, cases, folder := scheduledFixture(t)
 
 	child := exec.Command(os.Args[0], "-test.run=^TestStaleChild$", "-test.v")
 	child.Env = append(os.Environ(), "AI_ORG_TEST_STALE="+id)
@@ -78,9 +87,9 @@ func TestRecoverKilled(t *testing.T) {
 		Run string `json:"run_id"`
 	}
 	check(t, json.Unmarshal(raw, &l))
-	put(filepath.Join(folder, "results", l.Run+".json"), `{"outcome":"started","run_id":"relay9"}`)
+	putFile(t, filepath.Join(folder, "results", l.Run+".json"), `{"outcome":"started","run_id":"relay9"}`)
 	mark := filepath.Join(cases, id, "relay", "RUNNING")
-	put(mark, `{"run":"relay9","pid":`+fmt.Sprint(child.Process.Pid)+`,"at":"2020-01-01T00:00:00"}`)
+	putFile(t, mark, `{"run":"relay9","pid":`+fmt.Sprint(child.Process.Pid)+`,"at":"2020-01-01T00:00:00"}`)
 	owner := func(id string) string {
 		store, e := casestore.Open(cases, id)
 		check(t, e)
@@ -134,4 +143,79 @@ func TestTidyRelayKeepsOthers(t *testing.T) {
 			t.Fatal(run, notes, e, stat)
 		}
 	}
+}
+
+func TestSimulateTick(t *testing.T) {
+	id, _, cases, folder := scheduledFixture(t)
+	r, e := os.OpenRoot(folder)
+	check(t, e)
+	defer r.Close()
+	ctx, runs, allow, result := context.Background(), 0, true, error(nil)
+	turn := func(ok bool, action, why string, ran int) {
+		t.Helper()
+		before := runs
+		d, e := simulateTick(ctx, r, cases, func(string, string, int) bool { return allow }, func(_ context.Context, got, _ string, _ int) error {
+			if got != id {
+				t.Error("wrong case", got)
+			}
+			runs++
+			return result
+		})
+		if (e == nil) != ok || d.Action != action || d.Why != why || runs-before != ran {
+			t.Fatal(d, e, runs-before)
+		}
+	}
+	lock, stop, hold := filepath.Join(folder, "LOCK"), filepath.Join(folder, "STOP"), filepath.Join(folder, "holds", id+".json")
+	turn(true, "ran", "", 1)
+	allow = false
+	turn(false, "", "", 0) // Without permission nothing is reserved either.
+	if _, e = os.Stat(lock); e == nil {
+		t.Fatal("LOCK left")
+	}
+	allow = true
+
+	// A leftover of a dead scheduler, seen while stopped, then outside the window.
+	stale := `{"pid":0,"started":1,"run_id":"r1","case":"` + id + `","day":"2026-01-02"}`
+	putFile(t, lock, stale)
+	putFile(t, stop, "{}")
+	turn(true, "none", "stop", 0)
+	check(t, os.Remove(stop))
+	limits := filepath.Join(folder, "limits.json")
+	open, e := os.ReadFile(limits)
+	check(t, e)
+	putFile(t, limits, `{"windows":[]}`)
+	if b, _ := os.ReadFile(lock); string(b) != stale {
+		t.Fatal("settled while stopped")
+	}
+	turn(true, "recovered", "", 0)
+	turn(true, "none", "outside", 0)
+	check(t, os.WriteFile(limits, open, 0600))
+	turn(true, "none", "no_candidate", 0) // Held.
+	check(t, os.Remove(hold))
+
+	// A live scheduler, or a record that cannot be read, is left alone.
+	putFile(t, lock, `{"pid":`+fmt.Sprint(os.Getpid())+`,"started":"unknown","run_id":"r2","case":"`+id+`","day":"2026-01-02"}`)
+	turn(true, "none", "lock", 0)
+	putFile(t, lock, "{")
+	turn(true, "none", "lock", 0) // Still young.
+	old := time.Now().Add(-time.Hour)
+	check(t, os.Chtimes(lock, old, old))
+	turn(false, "", "", 0)
+	turn(false, "", "", 0)
+	if b, _ := os.ReadFile(lock); string(b) != "{" {
+		t.Fatal("damaged record changed")
+	}
+	check(t, os.Remove(lock))
+
+	result = context.DeadlineExceeded // A failed run holds its case.
+	turn(false, "ran", "", 1)
+	turn(true, "none", "no_candidate", 0)
+	if _, e = os.Stat(hold); e != nil {
+		t.Fatal("not held")
+	}
+	cancelled, cancel := context.WithCancel(ctx)
+	cancel()
+	check(t, os.Remove(hold))
+	ctx = cancelled
+	turn(false, "", "", 0)
 }
