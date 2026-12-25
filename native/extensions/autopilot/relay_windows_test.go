@@ -2,6 +2,7 @@ package autopilot
 
 import (
 	"os"
+	"syscall"
 	"testing"
 )
 
@@ -78,5 +79,46 @@ func TestRelayCheckedHandleBlocksReplacement(t *testing.T) {
 	}
 	if err = dir.Remove("other"); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestPinRejectsStaleRelay(t *testing.T) {
+	for _, mode := range []string{"missing", "replaced", "edited", "writer"} {
+		t.Run(mode, func(t *testing.T) {
+			dir, err := os.OpenRoot(t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer dir.Close()
+			data := []byte("test")
+			orig, err := exclusiveRecord(dir, "RUNNING", data)
+			if err != nil {
+				t.Fatal(err)
+			}
+			switch mode {
+			case "missing":
+				err = dir.Remove("RUNNING")
+			case "replaced":
+				if err = dir.Rename("RUNNING", "old"); err != nil {
+					t.Fatal(err)
+				}
+				_, err = exclusiveRecord(dir, "RUNNING", data)
+			case "edited":
+				err = dir.WriteFile("RUNNING", []byte("fake"), 0600)
+			case "writer":
+				w, e := dir.OpenFile("RUNNING", os.O_WRONLY, 0)
+				if e != nil {
+					t.Fatal(e)
+				}
+				defer w.Close()
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if f := checkedRelayHandle(dir, orig, data, syscall.GENERIC_READ, syscall.FILE_SHARE_READ); f != nil {
+				f.Close()
+				t.Fatal("pinned stale or writable ticket")
+			}
+		})
 	}
 }

@@ -26,7 +26,7 @@ func TestQueueRelayStep(t *testing.T) {
 		}
 		return err == nil
 	}
-	for _, mode := range []string{"ok", "reverse", "stop", "relay-stop", "pending", "deny", "lost", "cancel", "bad", "hold", "late", "elapsed", "foreign", "recreated", "owner", "missing", "receipt", "budget", "process-ok", "process-interrupt", "process-review-interrupt", "process-exit", "process-review-exit", "process-truncated", "busy-relay", "lost-relay", "swap-relay", "edited-relay"} {
+	for _, mode := range []string{"ok", "reverse", "stop", "relay-stop", "pending", "deny", "lost", "cancel", "bad", "hold", "late", "elapsed", "foreign", "recreated", "owner", "missing", "receipt", "budget", "process-ok", "process-interrupt", "process-review-interrupt", "process-exit", "process-review-exit", "process-truncated", "busy-relay", "pin-impl", "pin-review", "reader-remains"} {
 		t.Run(mode, func(t *testing.T) {
 			open := func() *os.Root {
 				r, e := os.OpenRoot(t.TempDir())
@@ -59,6 +59,7 @@ func TestQueueRelayStep(t *testing.T) {
 			allowed := true
 			var job autopilot.Invocation
 			var replacement os.FileInfo
+			var reader *os.File
 			send := func(endpoint string) relay.Send {
 				return func(turn context.Context, target relay.Target, prompt string) (string, error) {
 					deadline, ok := turn.Deadline()
@@ -69,20 +70,32 @@ func TestQueueRelayStep(t *testing.T) {
 					if strings.HasPrefix(mode, "process-") {
 						return queueProcess(t, turn, mode, target, prompt)
 					}
+					if (mode == "pin-impl" && sent == 1) || (mode == "pin-review" && sent == 2) {
+						name := path + "RUNNING"
+						if _, e := cases.ReadFile(name); e != nil {
+							t.Fatal(e)
+						}
+						if cases.Remove(name) == nil {
+							t.Fatal("deleted during delivery")
+						}
+						if cases.Rename(name, path+"other") == nil {
+							t.Fatal("renamed during delivery")
+						}
+						if f, e := cases.OpenFile(name, os.O_WRONLY, 0); e == nil {
+							f.Close()
+							t.Fatal("writable during delivery")
+						}
+					}
+					if mode == "reader-remains" && sent == 2 {
+						f, e := cases.Open(path + "RUNNING")
+						if e != nil {
+							t.Fatal(e)
+						}
+						reader = f
+						t.Cleanup(func() { f.Close() })
+					}
 					if sent == 1 {
 						switch mode {
-						case "lost-relay":
-							if err := cases.Remove(path + "RUNNING"); err != nil {
-								t.Fatal(err)
-							}
-						case "swap-relay":
-							b, e := cases.ReadFile(path + "RUNNING")
-							if e != nil || cases.Rename(path+"RUNNING", path+"prior-running") != nil {
-								t.Fatal("replace")
-							}
-							put(cases, path+"RUNNING", string(b))
-						case "edited-relay":
-							put(cases, path+"RUNNING", "foreign")
 						case "stop":
 							put(root, "STOP", "")
 						case "relay-stop":
@@ -143,9 +156,9 @@ func TestQueueRelayStep(t *testing.T) {
 				s.MaxInputChars = 1
 			}
 			pos, err := executeRelay(ctx, h, s)
-			ok := mode == "ok" || mode == "reverse" || mode == "process-ok"
+			ok := mode == "ok" || mode == "reverse" || mode == "process-ok" || mode == "pin-impl" || mode == "pin-review"
 			expected := 1
-			if ok || strings.HasPrefix(mode, "process-review-") {
+			if ok || mode == "reader-remains" || strings.HasPrefix(mode, "process-review-") {
 				expected = 2
 			} else if mode == "pending" || mode == "missing" || mode == "budget" || mode == "busy-relay" {
 				expected = 0
@@ -162,17 +175,20 @@ func TestQueueRelayStep(t *testing.T) {
 				if state != pos || pos.Next != 1 || pos.Pending != "" || present(cases, path+"PENDING") {
 					t.Fatal("completion")
 				}
-			} else if state.Next != 0 || sent > 0 && !present(cases, path+"PENDING") {
+			} else if state.Next != 0 || sent > 0 && mode != "reader-remains" && !present(cases, path+"PENDING") {
 				t.Fatal("failed delivery")
 			}
 			switch mode {
-			case "busy-relay", "edited-relay":
+			case "busy-relay":
 				if b, _ := cases.ReadFile(path + "RUNNING"); string(b) != "foreign" {
 					t.Fatal("lost foreign owner")
 				}
-			case "swap-relay":
+			case "reader-remains":
+				if reader == nil || reader.Close() != nil || !present(root, "holds/"+a+".json") || present(cases, path+"PENDING") || !present(root, "results/"+job.Run+".json") {
+					t.Fatal("missing hold or evidence")
+				}
 				if !present(cases, path+"RUNNING") {
-					t.Fatal("removed replacement")
+					t.Fatal("removed busy reservation")
 				}
 			default:
 				if present(cases, path+"RUNNING") {

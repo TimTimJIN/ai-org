@@ -52,6 +52,16 @@ func (h QueueHost) ExecuteRelay(ctx context.Context, permit func(Invocation) boo
 				receipt, failure = "", ErrBlocked
 			}
 		}()
+		// Keep observers read-only across both turns and receipt persistence.
+		pin := checkedRelayHandle(dir, orig, lock, syscall.GENERIC_READ, syscall.FILE_SHARE_READ)
+		if pin == nil {
+			return "", ErrBlocked
+		}
+		defer func() {
+			if pin.Close() != nil {
+				receipt, failure = "", ErrBlocked
+			}
+		}()
 		allowed := func() bool {
 			return ctx.Err() == nil && permit(job) && job.permit() && owned() && !present(dir, "STOP") && ctx.Err() == nil
 		}
@@ -100,13 +110,17 @@ func releaseRelay(dir *os.Root, original os.FileInfo, lock []byte) (ok bool) {
 }
 
 func openOwnedRelay(dir *os.Root, original os.FileInfo, lock []byte) *os.File {
+	const deleteAccess = 0x10000
+	return checkedRelayHandle(dir, original, lock, syscall.GENERIC_READ|deleteAccess, 0)
+}
+
+func checkedRelayHandle(dir *os.Root, original os.FileInfo, lock []byte, access, share uint32) *os.File {
 	path := filepath.Join(dir.Name(), "RUNNING")
 	name, err := syscall.UTF16PtrFromString(path)
 	if err != nil {
 		return nil
 	}
-	const deleteAccess = 0x10000
-	h, err := syscall.CreateFile(name, syscall.GENERIC_READ|deleteAccess, 0, nil, syscall.OPEN_EXISTING, syscall.FILE_FLAG_OPEN_REPARSE_POINT, 0)
+	h, err := syscall.CreateFile(name, access, share, nil, syscall.OPEN_EXISTING, syscall.FILE_FLAG_OPEN_REPARSE_POINT, 0)
 	if err != nil {
 		return nil
 	}
