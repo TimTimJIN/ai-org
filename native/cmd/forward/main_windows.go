@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"unicode/utf8"
 )
@@ -17,17 +18,33 @@ var invalid = errors.New("invalid launcher settings or unsupported command")
 var caseName = regexp.MustCompile("^case-[a-f0-9]{32}$")
 var variable = regexp.MustCompile("%[A-Za-z_][A-Za-z0-9_]*%")
 
-func allowed(name string, args []string) bool {
-	if len(args) < 3 || args[1] != "--case" || !caseName.MatchString(args[2]) {
-		return false
+// commands are the names each fixed entry accepts. The selected version checks
+// the arguments, so an entry never needs replacing when an option is added.
+var commands = map[string][]string{
+	"ai_org.exe":        {"start", "status", "guard", "pause-ack", "finish", "report"},
+	"workspace_hub.exe": {"queue-draft", "draft-status", "confirm-draft", "acknowledge", "snapshot", "review-note", "recover", "work-state", "confirm-direction"},
+}
+
+var errToken = errors.New("トークンを引数に書く claim・release は使えません。ai_org.exe の start・finish を使ってください。")
+
+func casework(name string, args []string) ([]string, error) {
+	name = strings.ToLower(name)
+	if len(args) == 0 {
+		if name == "workspace_hub.exe" || name == "hub_ui.exe" || name == "app.exe" {
+			return []string{"desktop"}, nil
+		}
+		return nil, invalid
 	}
-	switch strings.ToLower(name) {
-	case "ai_org.exe":
-		return args[0] == "status" && (len(args) == 3 || len(args) == 4 && args[3] == "--json")
-	case "workspace_hub.exe":
-		return args[0] == "work-state" && len(args) == 3
+	if name == "knowledge.exe" {
+		return append([]string{"knowledge"}, args...), nil
 	}
-	return false
+	if name == "workspace_hub.exe" && (args[0] == "claim" || args[0] == "release") {
+		return nil, errToken
+	}
+	if !slices.Contains(commands[name], args[0]) {
+		return nil, invalid
+	}
+	return args, nil
 }
 
 func destination(data string) (string, error) {
@@ -94,10 +111,9 @@ func forwarded(name string, args []string) ([]string, error) {
 		if len(args) == 3 && args[0] == "controls" && args[1] == "--case" && caseName.MatchString(args[2]) {
 			return []string{"autopilot", "status", args[2]}, nil
 		}
-	} else if allowed(name, args) {
-		return args, nil
+		return nil, invalid
 	}
-	return nil, invalid
+	return casework(name, args)
 }
 
 func launch(self string, args []string) error {
@@ -108,14 +124,11 @@ func launch(self string, args []string) error {
 		if len(args) == 1 && args[0] == "claude-guard" {
 			return launchGuard(self)
 		}
-		return stableLookup(filepath.Dir(self), args, os.Stdout)
+		if len(args) == 0 || args[0] != "register" {
+			return stableLookup(filepath.Dir(self), args, os.Stdout)
+		}
 	}
-	args, err := forwarded(filepath.Base(self), args)
-	if !filepath.IsAbs(self) || err != nil {
-		return invalid
-	}
-	data := filepath.Dir(self)
-	target, err := destination(data)
+	target, data, args, err := route(self, args)
 	if err != nil {
 		return err
 	}
@@ -123,6 +136,26 @@ func launch(self string, args []string) error {
 	cmd.Env = append(os.Environ(), "AI_ORG_DATA="+data)
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
 	return cmd.Run()
+}
+
+// route finds the selected version and what to ask of it.
+func route(self string, args []string) (target, data string, argv []string, err error) {
+	if !filepath.IsAbs(self) {
+		return "", "", nil, invalid
+	}
+	if strings.EqualFold(filepath.Base(self), "dev.exe") {
+		loc, err := resolveInstallation(filepath.Dir(self))
+		if err != nil {
+			return "", "", nil, err
+		}
+		return filepath.Join(loc.home, "native", "ai-org.exe"), loc.data, append([]string{"dev"}, args...), nil
+	}
+	if argv, err = forwarded(filepath.Base(self), args); err != nil {
+		return "", "", nil, err
+	}
+	data = filepath.Dir(self)
+	target, err = destination(data)
+	return target, data, argv, err
 }
 
 func main() {
@@ -140,7 +173,10 @@ func main() {
 		if errors.As(err, &child) {
 			os.Exit(child.ExitCode())
 		}
-		fmt.Fprintln(os.Stderr, invalid)
+		if !errors.Is(err, errToken) {
+			err = invalid
+		}
+		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
 }

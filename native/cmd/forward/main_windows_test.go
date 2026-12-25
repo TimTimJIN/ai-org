@@ -5,7 +5,9 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
+	"time"
 )
 
 const sampleID = "case-00000000000000000000000000000001"
@@ -124,6 +126,7 @@ func TestForward(t *testing.T) {
 			t.Fatal("unexpected side effects")
 		}
 	})
+	t.Run("Casework", func(t *testing.T) { caseworkAcrossVersions(t, base, data, pointer, first, second) })
 	invoke(ai, "work-state", false)
 	invoke(hub, "status", false)
 	invoke(hub, "recover", false)
@@ -133,15 +136,114 @@ func TestForward(t *testing.T) {
 	}
 }
 
-func TestReadOnlyNames(t *testing.T) {
-	for _, args := range [][]string{nil, {"start", "--case", sampleID}, {"status", "--case", sampleID, "--token-file", "other"}, {"status", "--case", "invalid"}, {"status", "--case", sampleID, "--json", "extra"}} {
-		if allowed("ai_org.exe", args) {
-			t.Fatal(args)
+func TestCaseworkNames(t *testing.T) {
+	for _, v := range []struct {
+		name string
+		args []string
+		want string
+	}{
+		{"ai_org.exe", []string{"start", "--agent", "a", "--case", sampleID}, "start --agent a --case " + sampleID},
+		{"AI_ORG.EXE", []string{"finish", "--turn-done"}, "finish --turn-done"},
+		{"workspace_hub.exe", []string{"recover", "--case", sampleID}, "recover --case " + sampleID},
+		{"workspace_hub.exe", nil, "desktop"},
+		{"hub_ui.exe", nil, "desktop"},
+		{"app.exe", nil, "desktop"},
+		{"knowledge.exe", []string{"export", "x"}, "knowledge export x"},
+		{"ai_org.exe", nil, ""},
+		{"ai_org.exe", []string{"recover"}, ""},
+		{"ai_org.exe", []string{"dev", "finish"}, ""},
+		{"ai_org.exe", []string{"autopilot", "stop"}, ""},
+		{"workspace_hub.exe", []string{"start"}, ""},
+		{"workspace_hub.exe", []string{"desktop"}, ""},
+		{"app.exe", []string{"start"}, ""},
+		{"other.exe", []string{"start"}, ""},
+		{"other.exe", nil, ""},
+		{"knowledge.exe", nil, ""},
+	} {
+		got, err := forwarded(v.name, v.args)
+		if strings.Join(got, " ") != v.want || (err == nil) != (v.want != "") {
+			t.Error(v.name, v.args, got, err)
 		}
 	}
-	if allowed("other.exe", []string{"status", "--case", sampleID}) {
-		t.Fatal("unknown launcher")
+	for _, cmd := range []string{"claim", "release"} {
+		if _, err := forwarded("workspace_hub.exe", []string{cmd, "--case", sampleID}); err != errToken {
+			t.Error(cmd, err)
+		}
 	}
+}
+
+// A conversation that started before the version changed can still work and
+// return its claim after it.
+func caseworkAcrossVersions(t *testing.T, base, data, pointer, first, second string) {
+	folder := filepath.Join(data, "cases", sampleID)
+	token := filepath.Join(base, "sample.token")
+	run := func(exe, input string, ok bool, args ...string) string {
+		t.Helper()
+		c := exec.Command(filepath.Join(data, exe), args...)
+		c.Dir = base
+		c.Env = []string{"SYSTEMROOT=" + os.Getenv("SYSTEMROOT"), "PATH=" + data, "USERPROFILE=" + base, "TEMP=" + base, "TMP=" + base, "AI_ORG_DATA=" + base}
+		c.Stdin = strings.NewReader(input)
+		raw, err := c.CombinedOutput()
+		if (err == nil) != ok {
+			t.Fatal(exe, args, err, string(raw))
+		}
+		return string(raw)
+	}
+	choose := func(dir string) {
+		t.Helper()
+		if err := os.WriteFile(pointer, []byte(dir), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	held := func() bool {
+		t.Helper()
+		var v struct{ Mine bool }
+		if err := json.Unmarshal([]byte(run("ai_org.exe", "", true, "status", "--json", "--token-file", token, "--case", sampleID)), &v); err != nil {
+			t.Fatal(err)
+		}
+		return v.Mine
+	}
+	for _, name := range []string{"STATUS.md", "note.txt"} {
+		if err := os.WriteFile(filepath.Join(folder, name), []byte("# 作業状況\n\n更新: "+time.Now().Format("2006-01-02")+"\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	choose(first)
+	run("ai_org.exe", "", true, "start", "--case", sampleID, "--agent", "sample", "--token-file", token)
+	secret, err := os.ReadFile(token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out := run("ai_org.exe", "", false, "start", "--case", sampleID, "--agent", "other", "--token-file", token+"2"); strings.Contains(out, strings.TrimSpace(string(secret))) {
+		t.Fatal("token shown")
+	}
+	choose(second)
+	if !held() {
+		t.Fatal("claim lost with the version")
+	}
+	run("ai_org.exe", "", true, "guard", "--case", sampleID, "--token-file", token)
+	run("ai_org.exe", "", false, "guard", "--case", sampleID, "--token-file", token+"2")
+	run("workspace_hub.exe", "", true, "snapshot", "--case", sampleID, "--token-file", token, "note.txt")
+	if out := run("workspace_hub.exe", "", false, "release", "--case", sampleID, "--token", "x"); !strings.Contains(out, "start・finish") {
+		t.Fatal(out)
+	}
+	if !held() {
+		t.Fatal("refused command released the claim")
+	}
+	run("ai_org.exe", "", true, "finish", "--case", sampleID, "--token-file", token, "--status-unchanged")
+	if _, err := os.Stat(token); !os.IsNotExist(err) {
+		t.Fatal("token remains", err)
+	}
+	run("ai_org.exe", "", false, "finish", "--case", sampleID, "--token-file", token, "--status-unchanged")
+	draft := strings.TrimSpace(run("workspace_hub.exe", `{"title":"見本","objective":"o","acceptance":"a"}`, true, "queue-draft"))
+	if len(strings.Fields(draft)) != 1 {
+		t.Fatal(draft)
+	}
+	run("workspace_hub.exe", "", true, "confirm-draft", "--draft", draft, "--agent", "sample")
+	if out := run("ai_org.exe", "", true, "report"); !strings.Contains(out, "見本") {
+		t.Fatal(out)
+	}
+	choose(first)
 }
 
 func TestAutopilotDenied(t *testing.T) {

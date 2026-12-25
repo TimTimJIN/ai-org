@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -59,7 +60,20 @@ func TestStableLookup(t *testing.T) {
 		write(pointer, v)
 		check("", "--home")
 	}
+	dev := filepath.Join(root, "dev.exe")
+	if _, _, _, e := route(dev, []string{"register"}); e == nil {
+		t.Fatal("register without a selected version")
+	}
 	write(pointer, home)
+	if target, d, args, e := route(dev, []string{"register", "--case", "x"}); e != nil || d != data ||
+		target != filepath.Join(home, "native", "ai-org.exe") || strings.Join(args, " ") != "dev register --case x" {
+		t.Fatal(target, d, args, e)
+	}
+	for _, args := range [][]string{nil, {"git-guard", "commit"}, {"claude-guard", "x"}, {"other"}} {
+		if launch(dev, args) != invalid {
+			t.Fatal(args)
+		}
+	}
 	t.Run("Routine", func(t *testing.T) {
 		loc, err := resolveInstallation(root)
 		if err != nil || afterFinish(root, loc) != nil {
