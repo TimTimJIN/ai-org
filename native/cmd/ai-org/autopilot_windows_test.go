@@ -46,6 +46,46 @@ func TestAutopilotDryRun(t *testing.T) {
 	r, e := os.OpenRoot(folder)
 	check(t, e)
 	defer r.Close()
+	// Both journals must agree. A clean slate keeps the later cases eligible.
+	records := func(t *testing.T, starts, ends int, held bool) {
+		t.Helper()
+		mirror := filepath.Join(root, "cases", id, "autopilot.jsonl")
+		var rows []byte
+		names, e := filepath.Glob(filepath.Join(folder, "runs", "*.jsonl"))
+		check(t, e)
+		for _, name := range names {
+			b, e := os.ReadFile(name)
+			check(t, e)
+			rows = append(rows, b...)
+		}
+		copied, e := os.ReadFile(mirror)
+		if e != nil && !os.IsNotExist(e) || !bytes.Equal(rows, copied) {
+			t.Fatal("journals differ", e)
+		}
+		text := string(rows)
+		if strings.Count(text, `"event":"start"`) != starts || strings.Count(text, `"event":"end"`) != ends || strings.Contains(text, "confidential") {
+			t.Fatal(text)
+		}
+		if ends == 1 && strings.Contains(text, `"hold":true`) != held || starts == 1 && strings.Count(text, `"project":`) != 1 {
+			t.Fatal(text)
+		}
+		if _, e = os.Stat(filepath.Join(folder, "holds", id+".json")); (e == nil) != held {
+			t.Fatal("hold", e)
+		}
+		if held {
+			// A held case must not be selected again by the same schedule.
+			d, _, e := selectCandidate(r, filepath.Join(root, "cases"))
+			if e != nil || d.Action == "would_run" {
+				t.Fatal("restarted", d, e)
+			}
+		}
+		for _, name := range []string{"holds", "runs", "results"} {
+			check(t, os.RemoveAll(filepath.Join(folder, name)))
+		}
+		if e = os.Remove(mirror); e != nil && !os.IsNotExist(e) {
+			t.Fatal(e)
+		}
+	}
 	for _, mode := range []string{"ok", "stop", "hold", "swap", "cancel", "exit"} {
 		t.Run("Monitor-"+mode, func(t *testing.T) {
 			ctx, cancel := context.WithCancel(context.Background())
@@ -83,9 +123,6 @@ func TestAutopilotDryRun(t *testing.T) {
 			switch mode {
 			case "stop":
 				check(t, r.Remove("STOP"))
-			case "hold":
-				check(t, r.Remove("holds/"+id+".json"))
-				check(t, r.Remove("holds"))
 			case "swap":
 				b, e := r.ReadFile("LOCK")
 				if e != nil || string(b) != "other" {
@@ -97,6 +134,11 @@ func TestAutopilotDryRun(t *testing.T) {
 			if _, e := r.Stat("LOCK"); !os.IsNotExist(e) || calls != 1 || (err == nil) != (mode == "ok") {
 				t.Fatal(calls, err, e)
 			}
+			ends := 1
+			if mode == "swap" { // The replaced reservation is not written for.
+				ends = 0
+			}
+			records(t, 1, ends, mode != "ok")
 		})
 	}
 
@@ -152,6 +194,11 @@ func TestAutopilotDryRun(t *testing.T) {
 			if (err == nil) != (mode == "normal") || sent != want || permits != 2 {
 				t.Fatal(err, sent, permits)
 			}
+			ends := 0
+			if mode == "normal" {
+				ends = 1
+			}
+			records(t, want, ends, mode == "release-failure")
 		})
 	}
 

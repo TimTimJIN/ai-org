@@ -1,0 +1,86 @@
+package autopilot
+
+import (
+	"bytes"
+	"encoding/json"
+	"os"
+	"time"
+)
+
+// ScheduledJournal writes the ordinary scheduler's start, end and hold in the
+// layout shared with queue runs. The callbacks serve one held reservation and
+// are not safe for concurrent use. Nothing is dispatched here.
+func ScheduledJournal(root, cases *os.Root, d Decision, project string, now func() time.Time) (begin func() error, end func(bool, time.Duration) error, hold func() error) {
+	var lock, start []byte
+	var l struct {
+		Day, At, Case string
+		Run           string `json:"run_id"`
+		PID           int
+	}
+	name := func() string { return "runs/" + l.Day + ".jsonl" }
+	// The reservation itself is identity-checked by its guard. This binds the
+	// records to the same bytes, so a replaced LOCK is never written for.
+	owned := func() bool {
+		b, e := read(root, "LOCK", "")
+		return e == nil && len(lock) != 0 && bytes.Equal(b, lock)
+	}
+	write := func(old, row, start []byte, check func() bool) error {
+		return appendBoth(root, cases, d.Case, l.Run, name(), old, append(row, '\n'), start, func() bool {
+			b, e := read(root, name(), "")
+			return e == nil && bytes.Equal(b, old) && owned() && check()
+		})
+	}
+	begin = func() error {
+		if root == nil || cases == nil || now == nil || start != nil || project == "" || !validMode(d.Mode) || d.Minutes < 1 || d.Minutes > 240 {
+			return ErrBlocked
+		}
+		raw, e := read(root, "LOCK", "")
+		if e != nil || !uniqueObject(raw) || json.Unmarshal(raw, &l) != nil || l.PID != os.Getpid() || l.Case != d.Case || !stepID.MatchString(l.Run) {
+			return ErrBlocked
+		}
+		today := func() bool { return now().Format("2006-01-02") == l.Day }
+		if at, e := time.Parse("2006-01-02T15:04:05", l.At); e != nil || at.Format("2006-01-02") != l.Day || !today() {
+			return ErrBlocked
+		}
+		lock = raw
+		old, e := read(root, name(), "")
+		if e != nil || len(old) > 0 && old[len(old)-1] != '\n' {
+			return ErrBlocked
+		}
+		row, e := json.Marshal(map[string]any{"event": "start", "day": l.Day, "at": l.At, "run_id": l.Run, "case": d.Case, "project": project, "mode": d.Mode, "minutes_cap": d.Minutes, "skipped": append([]string{}, d.Skipped...)})
+		if e != nil || len(old)+len(row)+1 > 8<<20 || root.MkdirAll("runs", 0700) != nil {
+			return ErrBlocked
+		}
+		if st, e := root.Lstat("runs"); e != nil || !st.IsDir() {
+			return ErrBlocked
+		}
+		if e = write(old, bytes.Clone(row), nil, today); e != nil {
+			return e
+		}
+		start = row
+		return nil
+	}
+	end = func(ok bool, elapsed time.Duration) error {
+		if start == nil || elapsed < 0 {
+			return ErrBlocked
+		}
+		old, e := read(root, name(), "")
+		if e != nil || !bytes.Equal(matchingStart(old, endRecord{Case: d.Case, Run: l.Run, Day: l.Day, Mode: d.Mode}), start) {
+			return ErrBlocked
+		}
+		kind, code := "interrupted", 1
+		if ok {
+			kind, code = "done", 0
+		}
+		// The day is that of the start, even past midnight.
+		row, e := json.Marshal(map[string]any{"event": "end", "day": l.Day, "at": now().Format("2006-01-02T15:04:05"), "run_id": l.Run, "case": d.Case, "mode": d.Mode, "exit_code": code, "kind": kind, "reason": "", "minutes": min(1440, int(elapsed.Round(time.Minute)/time.Minute)), "relay_run_id": nil, "notes": []string{}, "hold": !ok})
+		if e != nil || len(old)+len(row)+1 > 8<<20 {
+			return ErrBlocked
+		}
+		return write(old, row, start, func() bool { return true })
+	}
+	hold = func() error {
+		return QueueHost{Root: root, Case: d.Case, Now: now}.hold(Invocation{Case: d.Case, Run: l.Run})
+	}
+	return
+}

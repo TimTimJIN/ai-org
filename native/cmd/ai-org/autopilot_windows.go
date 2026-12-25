@@ -271,7 +271,7 @@ func idleStore(store *casestore.Store) bool {
 
 // The caller keeps root open through Confirm. Observe never acquires editing rights.
 func selectCandidate(root *os.Root, cases string) (autopilot.Decision, func() error, error) {
-	d, verify, err := selectBoundInputs(root, cases)
+	d, _, verify, err := selectBoundInputs(root, cases)
 	return d, func() error {
 		if e := verify(); e != nil {
 			return e
@@ -284,17 +284,19 @@ func selectCandidate(root *os.Root, cases string) (autopilot.Decision, func() er
 }
 
 // Callers must also check controls. An owner must verify lock identity.
-func selectBoundInputs(root *os.Root, cases string) (autopilot.Decision, func() error, error) {
+func selectBoundInputs(root *os.Root, cases string) (autopilot.Decision, string, func() error, error) {
 	var state dev.LaunchState
+	var project string // Of the last accepted probe, which is the candidate.
 	decision, verify, err := autopilot.PreviewBound(root, time.Now(), func(id, dir string) bool {
 		if !caseAvailable(cases, id) || !dev.MatchesCase(dir, id, filepath.Dir(cases)) {
 			return false
 		}
 		var e error
 		state, e = dev.ReadLaunchState(dir)
+		project = dir
 		return e == nil
 	})
-	return decision, func() error {
+	return decision, project, func() error {
 		if e := state.Recheck(); e != nil {
 			return e
 		}
@@ -326,7 +328,12 @@ func stageReserved(ctx context.Context, root *os.Root, cases string, permit func
 	if simulate == nil || ctx == nil || ctx.Err() != nil || root == nil || cases == "" {
 		return autopilot.ErrBlocked
 	}
-	d, verify, err := selectBoundInputs(root, cases)
+	folders, err := os.OpenRoot(cases)
+	if err != nil {
+		return autopilot.ErrBlocked
+	}
+	defer folders.Close()
+	d, project, verify, err := selectBoundInputs(root, cases)
 	if err != nil {
 		return err
 	}
@@ -340,11 +347,17 @@ func stageReserved(ctx context.Context, root *os.Root, cases string, permit func
 		}
 		return guard()
 	}, reserve, permit, func(ctx context.Context, id, mode string, minutes int) error {
-		return autopilot.SimulateWhileEligible(ctx, 250*time.Millisecond, func() error {
+		// The start record changes the inputs bound by verify, so only the
+		// controls, the case and the reservation are rechecked from here.
+		eligible := func() error {
 			if !caseAvailable(cases, id) {
 				return autopilot.ErrBlocked
 			}
 			return guard()
-		}, func(c context.Context) error { return simulate(c, id, mode, minutes) })
+		}
+		begin, end, hold := autopilot.ScheduledJournal(root, folders, d, project, time.Now)
+		return autopilot.JournalScheduled(ctx, time.Duration(minutes)*time.Minute, begin, eligible, func(c context.Context) error {
+			return autopilot.SimulateWhileEligible(c, 250*time.Millisecond, eligible, func(c context.Context) error { return simulate(c, id, mode, minutes) })
+		}, end, hold)
 	})
 }
