@@ -160,12 +160,16 @@ func runQueueTick(ctx context.Context, args []string, host autopilot.QueueHost, 
 		return d, pos, autopilot.ErrBlocked
 	}
 	// The caller establishes provenance. This binds content only and never replaces Permit.
+	scope, err := autopilot.QueueIntent(id, project, fingerprint, step.Selected.Digest, step.Selected.Next)
+	if err != nil {
+		return d, pos, autopilot.ErrBlocked
+	}
 	started := host.Now()
-	if !source.allows(id, step.Selected, func() time.Time { return started }) {
+	if !source.allows(scope, step.Selected, func() time.Time { return started }) {
 		return d, pos, autopilot.ErrBlocked
 	}
 	day := started.Format(time.DateOnly)
-	d, err := previewQueue(host.Root, host.Cases.Name(), host.Case, host.Now)
+	d, err = previewQueue(host.Root, host.Cases.Name(), host.Case, host.Now)
 	if err != nil || d.Action == "none" {
 		return d, pos, err
 	}
@@ -178,7 +182,7 @@ func runQueueTick(ctx context.Context, args []string, host autopilot.QueueHost, 
 	}
 	permit := s.Permit
 	s.Permit = func(j autopilot.Invocation) bool {
-		return j.Minutes == d.Minutes && permit(j) && source.allows(id, step.Selected, host.Now) && host.Now().Format(time.DateOnly) == day
+		return j.Minutes == d.Minutes && permit(j) && source.allows(scope, step.Selected, host.Now) && host.Now().Format(time.DateOnly) == day
 	}
 	pos, err = executeRelay(ctx, h, s)
 	return d, pos, err

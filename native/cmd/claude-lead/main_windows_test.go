@@ -151,3 +151,14 @@ func TestNextOffers(t *testing.T) {
 		}
 	}
 }
+func TestOriginOffer(t *testing.T) {
+	q := prompt([]string{"origin"})
+	if catalog["origin"] == "" || strings.Count(q, "origin: ") != 1 {
+		t.Fatal("missing origin")
+	}
+	for _, id := range []string{"dispatch", "receipt", "grant", "intent"} {
+		if strings.Contains(q, id+": ") {
+			t.Fatal("completed")
+		}
+	}
+}
