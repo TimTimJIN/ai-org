@@ -15,8 +15,8 @@ import (
 
 // ExecuteRelay owns the queue reservation and writes the immutable receipt.
 // The host reserves the case relay. The transport checks allowed on every delivery.
-func (h QueueHost) ExecuteRelay(ctx context.Context, permit func(Invocation) bool, deliver func(context.Context, *os.Root, Invocation, func() bool) error) (Position, error) {
-	if h.Run != nil || h.Cases == nil || !caseID.MatchString(h.Case) || permit == nil || deliver == nil {
+func (h QueueHost) ExecuteRelay(ctx context.Context, selected Position, permit func(Invocation) bool, deliver func(context.Context, *os.Root, Invocation, func() bool) error) (Position, error) {
+	if selected.Pending != "" || selected.Digest == "" || selected.Next < 0 || h.Run != nil || h.Cases == nil || !caseID.MatchString(h.Case) || permit == nil || deliver == nil {
 		return Position{}, ErrBlocked
 	}
 	dir, err := h.Cases.OpenRoot(h.Case + "/relay")
@@ -86,7 +86,7 @@ func (h QueueHost) ExecuteRelay(ctx context.Context, permit func(Invocation) boo
 		}
 		return receipt, nil
 	}
-	return h.Execute(ctx)
+	return h.execute(ctx, &selected)
 }
 
 var setRelayFileInfo = syscall.NewLazyDLL("kernel32.dll").NewProc("SetFileInformationByHandle")

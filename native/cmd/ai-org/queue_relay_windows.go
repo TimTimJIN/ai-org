@@ -13,6 +13,8 @@ import (
 // RelayStep has no default transports. The host owns the case relay
 // lock. Permit checks case permissions before and during the reservation.
 type RelayStep struct {
+	// Selected is the exact queue revision and cursor approved for this step.
+	Selected      autopilot.Position
 	Implementer   string
 	MaxInputChars int
 	Permit        func(autopilot.Invocation) bool
@@ -23,7 +25,7 @@ func executeRelay(ctx context.Context, h autopilot.QueueHost, s RelayStep) (auto
 	if s.Codex == nil || s.Claude == nil || s.MaxInputChars < 1 || (s.Implementer != "codex" && s.Implementer != "claude-code") {
 		return autopilot.Position{}, autopilot.ErrBlocked
 	}
-	return h.ExecuteRelay(ctx, s.Permit, func(ctx context.Context, dir *os.Root, job autopilot.Invocation, allowed func() bool) error {
+	return h.ExecuteRelay(ctx, s.Selected, s.Permit, func(ctx context.Context, dir *os.Root, job autopilot.Invocation, allowed func() bool) error {
 		send := func(endpoint relay.Send) relay.Send {
 			return func(parent context.Context, target relay.Target, prompt string) (string, error) {
 				if !allowed() {
@@ -55,12 +57,16 @@ func bindQueueRelay(h autopilot.QueueHost, step RelayStep, project, fingerprint 
 	blocked := func() (autopilot.QueueHost, RelayStep, error) {
 		return autopilot.QueueHost{}, RelayStep{}, autopilot.ErrBlocked
 	}
-	if h.Cases == nil || h.Root == nil || h.Ready != nil || h.Run != nil || step.Permit == nil || fingerprint == "" {
+	if h.Now == nil || h.Cases == nil || h.Root == nil || h.Ready != nil || h.Run != nil || step.Permit == nil || fingerprint == "" {
 		return blocked()
 	}
 	cases := h.Cases.Name()
 	data := filepath.Dir(cases)
 	if cases != filepath.Join(data, "cases") || h.Root.Name() != filepath.Join(data, "autopilot") || !caseAvailable(cases, h.Case) || !dev.MatchesCase(project, h.Case, data) {
+		return blocked()
+	}
+	plan, err := autopilot.Inspect(h.Root, h.Case, h.Now())
+	if err != nil || plan.State != "ready" || plan.Project != project || step.Selected != (autopilot.Position{Digest: plan.Digest, Next: plan.Next}) {
 		return blocked()
 	}
 	state, err := dev.ReadLaunchState(project)

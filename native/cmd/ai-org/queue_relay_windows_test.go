@@ -142,7 +142,7 @@ func TestQueueRelayStep(t *testing.T) {
 					return "sample\nRELAY: " + mark + " " + strings.Fields(prompt)[3], nil
 				}
 			}
-			s := RelayStep{Implementer: "codex", MaxInputChars: 5000, Codex: send("codex"), Claude: send("claude-code"), Permit: func(j autopilot.Invocation) bool { job = j; return allowed }}
+			s := RelayStep{Selected: autopilot.Position{Digest: fmt.Sprintf("%x", sha256.Sum256([]byte(tasks)))}, Implementer: "codex", MaxInputChars: 5000, Codex: send("codex"), Claude: send("claude-code"), Permit: func(j autopilot.Invocation) bool { job = j; return allowed }}
 			switch mode {
 			case "reverse":
 				s.Implementer = "claude-code"
@@ -232,7 +232,7 @@ func TestQueueRelayStep(t *testing.T) {
 func checkRelayBinding(t *testing.T, project, id string) {
 	state, err := dev.ReadLaunchState(project)
 	check(t, err)
-	for _, mode := range []string{"clean", "fingerprint", "wrong-case", "busy", "dirty", "pause", "revoked", "interloper"} {
+	for _, mode := range []string{"clean", "fingerprint", "wrong-case", "busy", "dirty", "pause", "revoked", "interloper", "retasked", "advanced", "second", "stale", "no-selection", "pending-selection"} {
 		t.Run(mode, func(t *testing.T) {
 			id := id
 			dir := t.TempDir()
@@ -252,9 +252,17 @@ func checkRelayBinding(t *testing.T, project, id string) {
 			check(t, cases.WriteFile(id+"/TASK.json", []byte(fmt.Sprintf(`{"id":"%s","title":"sample","created_at":"t","objective":"o","acceptance":"a","schema_version":1}`, id)), 0600))
 			tasks, e := json.Marshal(map[string]any{"case": id, "project": project, "steps": []map[string]string{{"id": "one", "task": "fixture"}}})
 			check(t, e)
+			if mode == "advanced" || mode == "second" {
+				tasks, e = json.Marshal(map[string]any{"case": id, "project": project, "steps": []map[string]string{{"id": "one", "task": "fixture"}, {"id": "two", "task": "next"}}})
+				check(t, e)
+			}
+			start := 0
+			if mode == "second" {
+				start = 1
+			}
 			base := "queue-" + id
 			check(t, root.WriteFile(base+".json", tasks, 0600))
-			check(t, root.WriteFile(base+".state.json", []byte(fmt.Sprintf(`{"next":0,"pending":"","digest":"%x"}`, sha256.Sum256(tasks))), 0600))
+			check(t, root.WriteFile(base+".state.json", []byte(fmt.Sprintf(`{"next":%d,"pending":"","digest":"%x"}`, start, sha256.Sum256(tasks))), 0600))
 			host := autopilot.QueueHost{Root: root, Cases: cases, Case: id, Now: func() time.Time { return time.Date(2026, 12, 23, 2, 0, 0, 0, time.Local) }}
 			calls := 0
 			send := func(_ context.Context, target relay.Target, prompt string) (string, error) {
@@ -274,7 +282,15 @@ func checkRelayBinding(t *testing.T, project, id string) {
 				}
 				return "fixture\nRELAY: " + mark + " " + strings.Fields(prompt)[3], nil
 			}
-			step := RelayStep{Implementer: "codex", MaxInputChars: 4096, Codex: send, Claude: send, Permit: func(autopilot.Invocation) bool { return mode != "revoked" || calls == 0 }}
+			step := RelayStep{Selected: autopilot.Position{Next: start, Digest: fmt.Sprintf("%x", sha256.Sum256(tasks))}, Implementer: "codex", MaxInputChars: 4096, Codex: send, Claude: send, Permit: func(autopilot.Invocation) bool { return mode != "revoked" || calls == 0 }}
+			switch mode {
+			case "stale":
+				step.Selected.Next++
+			case "no-selection":
+				step.Selected = autopilot.Position{}
+			case "pending-selection":
+				step.Selected.Pending = "prior"
+			}
 			fingerprint := state.Fingerprint()
 			if mode == "fingerprint" {
 				fingerprint = "changed"
@@ -283,7 +299,7 @@ func checkRelayBinding(t *testing.T, project, id string) {
 				check(t, cases.WriteFile(id+"/relay/RUNNING", []byte("other"), 0600))
 			}
 			h, s, e := bindQueueRelay(host, step, project, fingerprint)
-			if mode == "fingerprint" || mode == "wrong-case" || mode == "busy" {
+			if mode == "fingerprint" || mode == "wrong-case" || mode == "busy" || mode == "stale" || mode == "no-selection" || mode == "pending-selection" {
 				if e == nil {
 					t.Fatal("accepted invalid selection")
 				}
@@ -305,6 +321,15 @@ func checkRelayBinding(t *testing.T, project, id string) {
 				_, e = editing.New(store).RequestPause()
 				check(t, e)
 				check(t, store.Close())
+			case "retasked", "advanced":
+				next := 0
+				if mode == "advanced" {
+					next = 1
+				} else {
+					tasks = []byte(strings.Replace(string(tasks), `"task":"fixture"`, `"task":"different"`, 1))
+					check(t, root.WriteFile(base+".json", tasks, 0600))
+				}
+				check(t, root.WriteFile(base+".state.json", []byte(fmt.Sprintf(`{"next":%d,"pending":"","digest":"%x"}`, next, sha256.Sum256(tasks))), 0600))
 			case "interloper":
 				check(t, cases.WriteFile(id+"/relay/RUNNING", []byte("other"), 0600))
 			}
@@ -317,12 +342,24 @@ func checkRelayBinding(t *testing.T, project, id string) {
 			raw, readErr := root.ReadFile(base + ".state.json")
 			check(t, readErr)
 			check(t, json.Unmarshal(raw, &stored))
-			if (mode == "clean" && stored.Next != 1) || (mode != "clean" && stored.Next != 0) {
+			ok := mode == "clean" || mode == "second"
+			if mode == "advanced" || mode == "retasked" {
+				if stored.Pending != "" || stored.Digest != plan.Digest {
+					t.Fatal("changed reservation")
+				}
+				for _, name := range []string{"LOCK", "runs", "results", "holds"} {
+					if _, err := root.Stat(name); !os.IsNotExist(err) {
+						t.Fatal("unexpected reservation", name)
+					}
+				}
+			}
+			if !ok && stored.Next != plan.Next || ok && stored.Next != start+1 {
+				t.Logf("sends=%d next=%d", calls, stored.Next)
 				t.Fatal("position")
 			}
 			t.Logf("bind=%s sends=%d next=%d", mode, calls, stored.Next)
-			expected := map[string]int{"clean": 2, "revoked": 1}[mode]
-			if (mode == "clean") != (e == nil) || calls != expected || mode == "clean" && pos.Next != 1 {
+			expected := map[string]int{"clean": 2, "second": 2, "revoked": 1}[mode]
+			if ok != (e == nil) || calls != expected || ok && pos.Next != start+1 {
 				t.Fatalf("calls=%d err=%v", calls, e)
 			}
 		})
