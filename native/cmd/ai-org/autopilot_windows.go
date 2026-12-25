@@ -323,7 +323,7 @@ func stageCandidate(ctx context.Context, root *os.Root, cases string, reserve fu
 
 // stageReserved is restricted to isolated simulations and has no CLI entry.
 func stageReserved(ctx context.Context, root *os.Root, cases string, permit func(string, string, int) bool, simulate func(context.Context, string, string, int) error) error {
-	if ctx == nil || ctx.Err() != nil || root == nil || cases == "" {
+	if simulate == nil || ctx == nil || ctx.Err() != nil || root == nil || cases == "" {
 		return autopilot.ErrBlocked
 	}
 	d, verify, err := selectBoundInputs(root, cases)
@@ -339,5 +339,12 @@ func stageReserved(ctx context.Context, root *os.Root, cases string, permit func
 			return err
 		}
 		return guard()
-	}, reserve, permit, simulate)
+	}, reserve, permit, func(ctx context.Context, id, mode string, minutes int) error {
+		return autopilot.SimulateWhileEligible(ctx, 250*time.Millisecond, func() error {
+			if !caseAvailable(cases, id) {
+				return autopilot.ErrBlocked
+			}
+			return guard()
+		}, func(c context.Context) error { return simulate(c, id, mode, minutes) })
+	})
 }

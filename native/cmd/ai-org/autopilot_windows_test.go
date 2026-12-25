@@ -2,6 +2,7 @@ package main
 
 import (
 	"ai-org/native/extensions/autopilot"
+	"ai-org/native/extensions/relay"
 	"ai-org/native/internal/casestore"
 	"ai-org/native/internal/editing"
 	"bytes"
@@ -45,6 +46,60 @@ func TestAutopilotDryRun(t *testing.T) {
 	r, e := os.OpenRoot(folder)
 	check(t, e)
 	defer r.Close()
+	for _, mode := range []string{"ok", "stop", "hold", "swap", "cancel", "exit"} {
+		t.Run("Monitor-"+mode, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			calls := 0
+			err := stageReserved(ctx, r, filepath.Join(root, "cases"), func(i, m string, n int) bool { return i == id && m == "watch" && n > 0 },
+				func(c context.Context, i, m string, n int) error {
+					calls++
+					scenario := "process-stop"
+					if mode == "ok" || mode == "exit" {
+						scenario = "process-" + mode
+					}
+					reply, e := queueProcess(t, c, scenario, relay.Target{Step: "implement"}, "fixture go scheduled result", func() {
+						switch mode {
+						case "stop":
+							check(t, r.WriteFile("STOP", nil, 0600))
+						case "hold":
+							check(t, r.MkdirAll("holds", 0700))
+							check(t, r.WriteFile("holds/"+id+".json", nil, 0600))
+						case "swap":
+							check(t, r.Rename("LOCK", "LOCK.old"))
+							check(t, r.WriteFile("LOCK", []byte("other"), 0600))
+						case "cancel":
+							cancel()
+						}
+					})
+					if _, stat := r.Stat("LOCK"); stat != nil {
+						t.Fatal("released before child returned")
+					}
+					if mode == "ok" && !strings.Contains(reply, "READY_FOR_REVIEW result") {
+						t.Fatal("missing reply")
+					}
+					return e
+				})
+			switch mode {
+			case "stop":
+				check(t, r.Remove("STOP"))
+			case "hold":
+				check(t, r.Remove("holds/"+id+".json"))
+				check(t, r.Remove("holds"))
+			case "swap":
+				b, e := r.ReadFile("LOCK")
+				if e != nil || string(b) != "other" {
+					t.Fatal("lost replacement")
+				}
+				check(t, r.Remove("LOCK"))
+				check(t, r.Remove("LOCK.old"))
+			}
+			if _, e := r.Stat("LOCK"); !os.IsNotExist(e) || calls != 1 || (err == nil) != (mode == "ok") {
+				t.Fatal(calls, err, e)
+			}
+		})
+	}
+
 	for _, mode := range []string{"normal", "stopped", "swapped", "release-failure", "revoked"} {
 		t.Run("Owned-"+mode, func(t *testing.T) {
 			cases := filepath.Join(root, "cases")
