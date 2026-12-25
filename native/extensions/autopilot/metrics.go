@@ -13,6 +13,8 @@ var modelName = regexp.MustCompile("^[A-Za-z0-9][A-Za-z0-9._-]{0,95}$")
 
 // Metrics uses elapsed time, never the per-run rounded billing minutes.
 type Metrics struct {
+	// NonWorkExcessSeconds85 includes suspended time. It does not authorize skipping checks.
+	NonWorkExcessSeconds85 *float64
 	// Hypothetical only. Keep work and suspensions unchanged. Unlinked
 	// intervals include required validation, so this is not a savings claim.
 	UtilizationIfGapsCappedAt30s                            *float64
@@ -178,6 +180,9 @@ func MeasureFrom(r io.Reader, from string) (Metrics, error) {
 	}
 	m.ElapsedSeconds = end.Sub(first).Seconds()
 	if m.ElapsedSeconds > 0 {
+		if _, excess, _, ok := GapBudget(m.WorkSeconds, m.IdleSeconds+m.SuspendedSeconds); ok {
+			m.NonWorkExcessSeconds85 = &excess
+		}
 		v := m.WorkSeconds / m.ElapsedSeconds
 		m.Utilization = &v
 		remaining := m.WorkSeconds + m.SuspendedSeconds + max(0, m.IdleSeconds-m.Continued.ExcessSeconds-m.Separate.ExcessSeconds)
