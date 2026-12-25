@@ -125,16 +125,28 @@ func savePaired(root, cases *os.Root, c Completion, owner int, available func() 
 }
 
 func savePosition(root *os.Root, id string, pos Position, recheck func() bool) (Position, error) {
-	name := "queue-" + id + ".state.json"
+	raw, err := json.Marshal(pos)
+	if err != nil {
+		return Position{}, ErrBlocked
+	}
+	if err = replaceFile(root, "queue-"+id+".state.json", append(raw, '\n'), recheck); err != nil {
+		return Position{}, err
+	}
+	return pos, nil
+}
+
+// replaceFile publishes data under name in one step, or leaves name as it was.
+// recheck runs after staging, immediately before the replacement.
+func replaceFile(root *os.Root, name string, data []byte, recheck func() bool) error {
 	tmp := name + ".committing"
 	f, err := root.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
 	if err != nil {
-		return Position{}, ErrBlocked
+		return ErrBlocked
 	}
 	original, err := f.Stat()
 	if err != nil {
 		_ = f.Close()
-		return Position{}, ErrBlocked
+		return ErrBlocked
 	}
 	ownsFile := func() bool {
 		st, e := root.Lstat(tmp)
@@ -146,28 +158,23 @@ func savePosition(root *os.Root, id string, pos Position, recheck func() bool) (
 			_ = root.Remove(tmp)
 		}
 	}()
-	expected, err := json.Marshal(pos)
-	if err == nil {
-		expected = append(expected, '\n')
-		_, err = f.Write(expected)
-	}
+	_, err = f.Write(data)
 	if err == nil {
 		err = f.Sync()
 	}
 	if closeErr := f.Close(); err != nil || closeErr != nil {
-		return Position{}, ErrBlocked
+		return ErrBlocked
 	}
 	if !recheck() {
-		return Position{}, ErrBlocked
+		return ErrBlocked
 	}
 	raw, err := read(root, tmp, "")
-
-	if err != nil || !ownsFile() || !bytes.Equal(raw, expected) {
-		return Position{}, ErrBlocked
+	if err != nil || !ownsFile() || !bytes.Equal(raw, data) {
+		return ErrBlocked
 	}
 	if err = root.Rename(tmp, name); err != nil {
-		return Position{}, err
+		return err
 	}
 	staged = false
-	return pos, nil
+	return nil
 }

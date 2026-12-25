@@ -386,3 +386,29 @@ func TestAutopilotControls(t *testing.T) {
 	do(`{"released":"`+id+`"}`, "release-hold", "--case", id, "--note", "確認")
 	do("", "release-hold", "--case", id)
 }
+
+func TestAutopilotLimits(t *testing.T) {
+	setup(t)
+	folder := filepath.Join(os.Getenv("AI_ORG_DATA"), "autopilot")
+	do := func(want string, args ...string) {
+		t.Helper()
+		var out bytes.Buffer
+		e := run(append([]string{"autopilot", "limits"}, args...), &out)
+		if (e == nil) != (want != "") || !strings.Contains(out.String(), want) || e != nil && out.Len() != 0 {
+			t.Fatal(args, e, out.String())
+		}
+	}
+	do(`"max_runs_per_day": 6`, "show")
+	if _, e := os.Stat(folder); e == nil {
+		t.Fatal("show created the folder")
+	}
+	do(`"mode": "watch"`, "set", "--window", "09:00-12:00:watch", "--window=22:00-06:00:unattended", "--max-reviews", "4")
+	do(`"max_reviews": 4`, "show")
+	for _, args := range [][]string{{}, {"show", "x"}, {"set"}, {"set", "x"}, {"set", "--run-minutes"}, {"set", "--run-minutes", "1"}, {"set", "--run-minutes", "9x"},
+		{"set", "--other", "1"}, {"set", "--window", "9:00-12:00:watch"}, {"set", "--window", "09:00-12:00:"}, {"set", "--window", "09:00-12:00:watch", "--max-reviews", "0"}} {
+		do("", args...)
+	}
+	t.Setenv("AI_ORG_AUTOPILOT_RUN", "run")
+	do("", "set", "--max-reviews", "5")
+	do(`"max_reviews": 4`, "show")
+}

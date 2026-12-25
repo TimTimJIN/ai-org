@@ -8,6 +8,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"flag"
 	"io"
 	"os"
 	"os/signal"
@@ -33,6 +34,9 @@ func autopilotCommand(args []string, out io.Writer) error {
 	}
 	if len(args) != 0 && (args[0] == "stop" || args[0] == "resume" || args[0] == "release-hold") {
 		return controlCommand(args, out)
+	}
+	if len(args) != 0 && args[0] == "limits" {
+		return limitsCommand(args[1:], out)
 	}
 	if len(args) == 3 && args[0] == "queue-end" {
 		return endQueueCommand(args, out)
@@ -117,6 +121,67 @@ func controlCommand(args []string, out io.Writer) error {
 		result = map[string]any{"released": id}
 	}
 	return json.NewEncoder(out).Encode(result)
+}
+
+// limitsCommand shows or changes when and how much the scheduler may run.
+// A run started by the scheduler can never widen its own limits.
+func limitsCommand(args []string, out io.Writer) error {
+	usage := errors.New("autopilot limits show | set [--window HH:MM-HH:MM:watch|unattended]... [--run-minutes N] ほか各上限")
+	if len(args) == 0 || args[0] != "show" && args[0] != "set" || args[0] == "show" && len(args) != 1 {
+		return usage
+	}
+	cases, err := dataRoot()
+	if err != nil {
+		return err
+	}
+	dir := filepath.Join(filepath.Dir(cases), "autopilot")
+	changes := map[string]int{}
+	var windows [][3]string
+	if args[0] == "set" {
+		if os.Getenv("AI_ORG_AUTOPILOT_RUN") != "" {
+			return errors.New("自動運転の実行の中からは、上限を変えられません（利用者が行います）。")
+		}
+		set := flag.NewFlagSet("limits", flag.ContinueOnError)
+		set.SetOutput(io.Discard)
+		for _, key := range []string{"max_runs_per_day", "max_minutes_per_day", "max_runs_per_case_per_day", "run_minutes", "turn_minutes", "max_reviews"} {
+			set.Func(strings.ReplaceAll(key, "_", "-"), "", func(v string) (err error) {
+				changes[key], err = strconv.Atoi(v)
+				return
+			})
+		}
+		set.Func("window", "", func(v string) error {
+			// HH:MM-HH:MM:mode has fixed positions. The values are checked later.
+			if len(v) < 13 || v[5] != '-' || v[11] != ':' {
+				return usage
+			}
+			windows = append(windows, [3]string{v[:5], v[6:11], v[12:]})
+			return nil
+		})
+		if set.Parse(args[1:]) != nil || set.NArg() != 0 || len(changes) == 0 && windows == nil {
+			return usage
+		}
+		if err = os.MkdirAll(dir, 0700); err != nil {
+			return err
+		}
+	}
+	root, err := os.OpenRoot(dir)
+	if err != nil && (args[0] == "set" || !errors.Is(err, os.ErrNotExist)) {
+		return err
+	}
+	var data []byte
+	if root != nil {
+		defer root.Close()
+	}
+	if args[0] == "show" {
+		data, err = autopilot.ShowLimits(root)
+	} else {
+		data, err = autopilot.SetLimits(root, changes, windows)
+	}
+	if err != nil {
+		return err
+	}
+	_, err = out.Write(append(data, '\n'))
+	return err
 }
 
 func endQueueCommand(args []string, out io.Writer) error {

@@ -14,15 +14,19 @@ import (
 	"unicode/utf8"
 )
 
-type window struct{ Start, End, Mode string }
+type window struct {
+	Start string `json:"start"`
+	End   string `json:"end"`
+	Mode  string `json:"mode"`
+}
 type limits struct {
-	Windows []window
-	Runs    int `json:"max_runs_per_day"`
-	Minutes int `json:"max_minutes_per_day"`
-	PerCase int `json:"max_runs_per_case_per_day"`
-	Run     int `json:"run_minutes"`
-	Turn    int `json:"turn_minutes"`
-	Reviews int `json:"max_reviews"`
+	Windows []window `json:"windows"`
+	Runs    int      `json:"max_runs_per_day"`
+	Minutes int      `json:"max_minutes_per_day"`
+	PerCase int      `json:"max_runs_per_case_per_day"`
+	Run     int      `json:"run_minutes"`
+	Turn    int      `json:"turn_minutes"`
+	Reviews int      `json:"max_reviews"`
 }
 type entry struct {
 	Case, Project, Mode string
