@@ -271,7 +271,7 @@ func TestQueueRelayStep(t *testing.T) {
 func checkRelayBinding(t *testing.T, project, id string) {
 	state, err := dev.ReadLaunchState(project)
 	check(t, err)
-	for _, mode := range []string{"clean", "fingerprint", "wrong-case", "busy", "dirty", "pause", "revoked", "interloper", "retasked", "advanced", "second", "stale", "no-selection", "pending-selection", "tick-ok", "tick-preview", "tick-other", "tick-extra", "tick-unapproved", "tick-wrong-index", "tick-stop", "tick-cancel", "tick-denied", "tick-stale", "tick-git", "tick-missing", "tick-midnight", "tick-preview-rollover"} {
+	for _, mode := range []string{"clean", "fingerprint", "wrong-case", "busy", "dirty", "pause", "revoked", "interloper", "retasked", "advanced", "second", "stale", "no-selection", "pending-selection", "tick-ok", "tick-no-source", "tick-unverified", "tick-expired", "tick-withdraw", "tick-preview", "tick-other", "tick-extra", "tick-unapproved", "tick-wrong-index", "tick-stop", "tick-cancel", "tick-denied", "tick-stale", "tick-git", "tick-missing", "tick-midnight", "tick-preview-rollover"} {
 		t.Run(mode, func(t *testing.T) {
 			id := id
 			dir := t.TempDir()
@@ -391,7 +391,29 @@ func checkRelayBinding(t *testing.T, project, id string) {
 				case "tick-extra":
 					args = append(args, "--log")
 				}
-				decision, pos, err := runQueueTick(ctx, args, host, step, project, fingerprint, approval)
+				source := readGrant(func() ([]byte, []byte, bool) {
+					starts, expires := "2026-12-20T00:00:00Z", "2026-12-25T00:00:00Z"
+					if mode == "tick-expired" {
+						expires = "2026-12-21T00:00:00Z"
+					}
+					revoked := mode == "tick-withdraw" && calls > 0
+					window := []byte(fmt.Sprintf(`{"scope":"%s","starts":"%s","expires":"%s","revoked":%t}`, id, starts, expires, revoked))
+					return approval, window, mode != "tick-unverified"
+				})
+				if mode == "tick-no-source" {
+					source = nil
+				}
+				decision, pos, err := runQueueTick(ctx, args, host, step, project, fingerprint, source)
+				if mode == "tick-withdraw" {
+					var saved autopilot.Position
+					data, e := root.ReadFile(base + ".state.json")
+					check(t, e)
+					check(t, json.Unmarshal(data, &saved))
+					if err == nil || calls != 1 || saved.Pending == "" || saved.Next != start {
+						t.Fatalf("withdraw sends=%d next=%d pending=%t", calls, saved.Next, saved.Pending != "")
+					}
+					return
+				}
 				if mode == "tick-ok" {
 					if err != nil || calls != 2 || pos.Next != 1 || decision.Action != "would_run" {
 						t.Fatalf("tick %v %v %d", decision, err, calls)

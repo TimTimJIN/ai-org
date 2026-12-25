@@ -135,9 +135,21 @@ func bindQueueRelay(h autopilot.QueueHost, step RelayStep, project, fingerprint 
 	return h, step, nil
 }
 
+// readGrant must obtain a fresh independent decision and authenticate its
+// origin. The scheduler never infers trust from the contents of a record.
+type readGrant func() (approval, window []byte, verified bool)
+
+func (read readGrant) allows(scope string, selected autopilot.Position, now func() time.Time) bool {
+	if read == nil {
+		return false
+	}
+	approval, window, verified := read()
+	return verified && autopilot.VerifyStepApproval(approval, selected.Digest, selected.Next) && autopilot.ValidateWindow(window, scope, now())
+}
+
 // runQueueTick executes at most the caller-approved position. A skipped tick
 // returns the preview reason. A failed attempt is never retried here.
-func runQueueTick(ctx context.Context, args []string, host autopilot.QueueHost, step RelayStep, project, fingerprint string, approval []byte) (autopilot.Decision, autopilot.Position, error) {
+func runQueueTick(ctx context.Context, args []string, host autopilot.QueueHost, step RelayStep, project, fingerprint string, source readGrant) (autopilot.Decision, autopilot.Position, error) {
 	var d autopilot.Decision
 	var pos autopilot.Position
 	id, preview, ok := autopilot.ParseQueueTick(args)
@@ -148,10 +160,11 @@ func runQueueTick(ctx context.Context, args []string, host autopilot.QueueHost, 
 		return d, pos, autopilot.ErrBlocked
 	}
 	// The caller establishes provenance. This binds content only and never replaces Permit.
-	if !autopilot.VerifyStepApproval(approval, step.Selected.Digest, step.Selected.Next) {
+	started := host.Now()
+	if !source.allows(id, step.Selected, func() time.Time { return started }) {
 		return d, pos, autopilot.ErrBlocked
 	}
-	day := host.Now().Format(time.DateOnly)
+	day := started.Format(time.DateOnly)
 	d, err := previewQueue(host.Root, host.Cases.Name(), host.Case, host.Now)
 	if err != nil || d.Action == "none" {
 		return d, pos, err
@@ -165,7 +178,7 @@ func runQueueTick(ctx context.Context, args []string, host autopilot.QueueHost, 
 	}
 	permit := s.Permit
 	s.Permit = func(j autopilot.Invocation) bool {
-		return j.Minutes == d.Minutes && host.Now().Format(time.DateOnly) == day && permit(j)
+		return j.Minutes == d.Minutes && permit(j) && source.allows(id, step.Selected, host.Now) && host.Now().Format(time.DateOnly) == day
 	}
 	pos, err = executeRelay(ctx, h, s)
 	return d, pos, err
