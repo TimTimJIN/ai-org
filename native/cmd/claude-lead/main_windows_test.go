@@ -195,3 +195,14 @@ func TestStagedOffer(t *testing.T) {
 		}
 	}
 }
+func TestOwnedOffer(t *testing.T) {
+	q := prompt([]string{"owned"})
+	if catalog["owned"] == "" || strings.Count(q, "owned: ") != 1 {
+		t.Fatal("missing owned")
+	}
+	for id := range catalog {
+		if id != "owned" && strings.Contains(q, id+": ") {
+			t.Fatal("unexpected offer", id)
+		}
+	}
+}

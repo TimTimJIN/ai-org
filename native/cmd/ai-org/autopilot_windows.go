@@ -290,3 +290,19 @@ func selectCandidate(root *os.Root, cases string) (autopilot.Decision, func() er
 		return nil
 	}, err
 }
+
+// stageCandidate exercises the ordinary schedule with an isolated reservation
+// and simulated sink only. It is not wired to a live command or to a relay.
+func stageCandidate(ctx context.Context, root *os.Root, cases string, reserve func() (func() error, error), permit func(string, string, int) bool, simulate func(context.Context, string, string, int) error) error {
+	if ctx == nil || ctx.Err() != nil || root == nil || cases == "" {
+		return autopilot.ErrBlocked
+	}
+	d, verify, err := selectCandidate(root, cases)
+	if err != nil {
+		return err
+	}
+	if d.Action != "would_run" {
+		return autopilot.ErrBlocked
+	}
+	return autopilot.StageScheduled(ctx, d.Case, d.Mode, d.Minutes, verify, reserve, permit, simulate)
+}

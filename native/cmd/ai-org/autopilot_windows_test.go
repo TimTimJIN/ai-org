@@ -5,6 +5,7 @@ import (
 	"ai-org/native/internal/casestore"
 	"ai-org/native/internal/editing"
 	"bytes"
+	"context"
 	"encoding/json"
 	"os"
 	"os/exec"
@@ -44,6 +45,57 @@ func TestAutopilotDryRun(t *testing.T) {
 	r, e := os.OpenRoot(folder)
 	check(t, e)
 	defer r.Close()
+
+	for _, scenario := range []string{"normal", "revoked", "stop-at-reservation", "stop-at-permit", "cancel"} {
+		t.Run("Stage-"+scenario, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			stop := filepath.Join(folder, "STOP")
+			flag := filepath.Join(t.TempDir(), "reservation")
+			sent, checks, releases := 0, 0, 0
+			err := stageCandidate(ctx, r, filepath.Join(root, "cases"), func() (func() error, error) {
+				f, e := os.OpenFile(flag, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+				if e != nil {
+					return nil, e
+				}
+				check(t, f.Close())
+				if scenario == "stop-at-reservation" {
+					check(t, os.WriteFile(stop, nil, 0600))
+				}
+				if scenario == "cancel" {
+					cancel()
+				}
+				return func() error { releases++; return os.Remove(flag) }, nil
+			},
+				func(i, m string, n int) bool {
+					checks++
+					if checks == 2 && scenario == "stop-at-permit" {
+						check(t, os.WriteFile(stop, nil, 0600))
+					}
+					return i == id && m == "watch" && n > 0 && !(checks == 2 && scenario == "revoked")
+				},
+				func(c context.Context, i, m string, n int) error {
+					sent++
+					_, e := os.Stat(flag)
+					check(t, e)
+					return c.Err()
+				})
+			if _, e := os.Stat(flag); !os.IsNotExist(e) || releases != 1 {
+				t.Fatal("release", e, releases)
+			}
+			if strings.HasPrefix(scenario, "stop-") {
+				check(t, os.Remove(stop))
+			}
+			if scenario == "normal" {
+				if err != nil || sent != 1 || checks != 2 {
+					t.Fatal(err, sent, checks)
+				}
+			} else if err == nil || sent != 0 {
+				t.Fatal(err, sent)
+			}
+		})
+	}
+
 	for _, change := range []bool{false, true} {
 		d, recheck, e := selectCandidate(r, filepath.Join(root, "cases"))
 		check(t, e)
