@@ -25,6 +25,7 @@ type QueueHost struct {
 	Run         func(context.Context, Invocation) (string, error)
 }
 type Invocation struct {
+	permit                                     func() bool
 	Case, Project, Step, Task, Run, ResultPath string
 	Minutes, MaxReviews, TurnMinutes           int
 }
@@ -248,6 +249,11 @@ func (h QueueHost) dispatch(ctx context.Context, job Invocation, at time.Time, p
 			// Recheck against the actual launch sample. The reservation may
 			// have crossed a window or lost its owner while reading journals.
 			if child.Err() == nil && h.canLaunch(job, at, launched, p) && owned() && child.Err() == nil {
+				job.permit = func() bool {
+					now := h.Now()
+					used := max(now.Sub(at), now.Round(0).Sub(at.Round(0)))
+					return child.Err() == nil && !now.Before(launched) && !now.Round(0).Before(launched.Round(0)) && used < budget && h.canLaunch(job, at, now, p) && owned() && child.Err() == nil
+				}
 				relay, err = h.Run(child, job)
 				if err == nil && child.Err() == nil {
 					code = 0

@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 
 	"strings"
@@ -145,11 +146,15 @@ func Run(ctx context.Context, dir *os.Root, o Options, task string, endpoints ma
 		if n > o.MaxInputChars-result.InputChars {
 			return result, ErrLimit
 		}
-		if err := reserve(dir, t, id); err != nil {
+		owns, err := reserve(dir, t, id)
+		if err != nil {
 			return result, err
 		}
 		if err := ctx.Err(); err != nil {
 			return result, err
+		}
+		if !owns() {
+			return result, ErrPending
 		}
 		result.Sent++
 		result.InputChars += n
@@ -167,6 +172,9 @@ func Run(ctx context.Context, dir *os.Root, o Options, task string, endpoints ma
 		next := r.next(t, m)
 		if next.Step == "stop" {
 			return result, ErrStopped
+		}
+		if !owns() {
+			return result, ErrPending
 		}
 		if err := dir.Remove(pending); err != nil {
 			return result, err
@@ -187,21 +195,45 @@ const pending = "PENDING"
 
 var ErrPending = errors.New("relay pending: verify the previous delivery before resuming")
 
-func reserve(dir *os.Root, t Target, id string) error {
+func reserve(dir *os.Root, t Target, id string) (func() bool, error) {
 	if dir == nil {
-		return ErrStopped
+		return nil, ErrStopped
 	}
 	f, err := dir.OpenFile(pending, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
 	if errors.Is(err, os.ErrExist) {
-		return ErrPending
+		return nil, ErrPending
 	}
 	if err != nil {
-		return err
+		return nil, err
 	}
-	_, err = fmt.Fprintln(f, t.Step, t.Endpoint, id)
+	initial, err := f.Stat()
+	want := fmt.Sprintln(t.Step, t.Endpoint, id)
+	if err == nil {
+		_, err = io.WriteString(f, want)
+	}
 	if err == nil {
 		err = f.Sync()
 	}
-	closeErr := f.Close()
-	return errors.Join(err, closeErr)
+	if err = errors.Join(err, f.Close()); err != nil {
+		return nil, err
+	}
+	// A replacement or edit must never be acknowledged as our delivery.
+	// The caller still serialises access through the case relay lock.
+	return func() bool {
+		st, e := dir.Lstat(pending)
+		if e != nil || !st.Mode().IsRegular() || !os.SameFile(initial, st) {
+			return false
+		}
+		r, e := dir.Open(pending)
+		if e != nil {
+			return false
+		}
+		defer r.Close()
+		current, e := r.Stat()
+		if e != nil || !os.SameFile(initial, current) {
+			return false
+		}
+		b, e := io.ReadAll(io.LimitReader(r, int64(len(want)+1)))
+		return e == nil && string(b) == want
+	}, nil
 }
