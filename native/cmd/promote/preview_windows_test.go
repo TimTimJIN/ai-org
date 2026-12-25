@@ -61,15 +61,17 @@ func main(){
  switch os.Getenv("PREVIEW_TEST"){
  case "pointer": if os.WriteFile(filepath.Join(os.Getenv("AI_ORG_DATA"),"ai-org-home.txt"),[]byte(filepath.Join(base,"v1.0.1")),0600)!=nil{os.Exit(4)}
  case "pending": if os.WriteFile(filepath.Join(base,"release-pending.json"),nil,0600)!=nil{os.Exit(5)}
+ case "duplicate": fmt.Println("{\"action\":\"none\",\"action\":\"none\",\"why\":\"stop\"}");return
+ case "large": fmt.Printf("{\"action\":\"none\",\"why\":\"stop\"}%65536s","");return
  case "invalid": fmt.Println("{}");return
- case "failed": fmt.Println("{\"action\":\"none\"}");os.Exit(6)
+ case "failed": fmt.Println("{\"action\":\"none\",\"why\":\"stop\"}");os.Exit(6)
  }
- fmt.Println("{\"action\":\"none\"}")
+ fmt.Println("{\"action\":\"none\",\"why\":\"stop\"}")
 }`), 0600))
 	build(src)
 	sum := digest(exe)
 	t.Setenv("AI_ORG_TOKEN_FILE", "synthetic")
-	for _, mode := range []string{"invalid", "failed", "pointer", "pending"} {
+	for _, mode := range []string{"duplicate", "large", "invalid", "failed", "pointer", "pending"} {
 		t.Setenv("PREVIEW_TEST", mode)
 		if mode == "pointer" || mode == "pending" {
 			call(mode, sum, busy)

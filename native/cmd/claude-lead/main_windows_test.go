@@ -173,3 +173,14 @@ func TestPreviewOffer(t *testing.T) {
 		}
 	}
 }
+func TestNamedOffer(t *testing.T) {
+	q := prompt([]string{"named"})
+	if catalog["named"] == "" || strings.Count(q, "named: ") != 1 {
+		t.Fatal("missing named")
+	}
+	for id := range catalog {
+		if id != "named" && strings.Contains(q, id+": ") {
+			t.Fatal("unexpected offer", id)
+		}
+	}
+}

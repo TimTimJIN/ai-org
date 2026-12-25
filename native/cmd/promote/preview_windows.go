@@ -1,10 +1,10 @@
 package main
 
 import (
+	"ai-org/native/extensions/autopilot"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
 	"io"
 	"os"
 	"os/exec"
@@ -35,7 +35,7 @@ func previewNative(data, base, want string, out io.Writer) error {
 		return invalid
 	}
 	r := release{Base: base, Data: data}
-	var response []byte
+	var response previewOutput
 	err := exclusive(filepath.Join(base, "release.lock"), func() error {
 		pending := filepath.Join(base, "release-pending.json")
 		if !absent(pending) {
@@ -83,9 +83,8 @@ func previewNative(data, base, want string, out io.Writer) error {
 		cmd := exec.CommandContext(ctx, exe, "autopilot", "tick", "--dry-run")
 		cmd.Dir = home
 		cmd.Env = append(os.Environ(), "AI_ORG_DATA="+data, "AI_ORG_TOKEN_FILE=")
-		response, err = cmd.Output()
-		var decision struct{ Action string }
-		if err != nil || json.Unmarshal(response, &decision) != nil || (decision.Action != "none" && decision.Action != "would_run") {
+		cmd.Stdout = &response
+		if cmd.Run() != nil || !autopilot.ValidPreview(response.raw) {
 			return invalid
 		}
 		if !unchanged() {
@@ -96,6 +95,17 @@ func previewNative(data, base, want string, out io.Writer) error {
 	if err != nil {
 		return err
 	}
-	_, err = out.Write(response)
+	_, err = out.Write(response.raw)
 	return err
+}
+
+// Bound memory while the child writes, even for a well-formed prefix.
+type previewOutput struct{ raw []byte }
+
+func (p *previewOutput) Write(b []byte) (int, error) {
+	if len(b) > autopilot.MaxPreviewBytes-len(p.raw) {
+		return 0, io.ErrShortWrite
+	}
+	p.raw = append(p.raw, b...)
+	return len(b), nil
 }
