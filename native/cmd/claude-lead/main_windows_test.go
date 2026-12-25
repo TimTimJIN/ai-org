@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -279,6 +280,19 @@ func TestJournalOffer(t *testing.T) {
 	for id := range catalog {
 		if id != "journal" && strings.Contains(q, id+": ") {
 			t.Fatal("unexpected offer", id)
+		}
+	}
+}
+func TestControlOffers(t *testing.T) {
+	next := []string{"recovery", "limits", "schedule"}
+	q := prompt(next)
+	for id := range catalog {
+		want := 0
+		if slices.Contains(next, id) {
+			want = 1
+		}
+		if catalog[id] == "" || strings.Count(q, "\n"+id+": ") != want {
+			t.Fatal(id)
 		}
 	}
 }
