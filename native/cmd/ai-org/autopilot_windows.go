@@ -248,7 +248,7 @@ func idleStore(store *casestore.Store) bool {
 // The caller keeps root open through Confirm. Observe never acquires editing rights.
 func selectCandidate(root *os.Root, cases string) (autopilot.Decision, func() error, error) {
 	var state dev.LaunchState
-	decision, err := autopilot.Preview(root, time.Now(), func(id, dir string) bool {
+	decision, verify, err := autopilot.PreviewBound(root, time.Now(), func(id, dir string) bool {
 		if !caseAvailable(cases, id) || !dev.MatchesCase(dir, id, filepath.Dir(cases)) {
 			return false
 		}
@@ -260,7 +260,7 @@ func selectCandidate(root *os.Root, cases string) (autopilot.Decision, func() er
 		if e := state.Recheck(); e != nil {
 			return e
 		}
-		if !caseAvailable(cases, decision.Case) || autopilot.Blocked(root, decision.Case) {
+		if verify == nil || verify(time.Now()) != nil || !caseAvailable(cases, decision.Case) || autopilot.Blocked(root, decision.Case) {
 			return autopilot.ErrBlocked
 		}
 		return nil

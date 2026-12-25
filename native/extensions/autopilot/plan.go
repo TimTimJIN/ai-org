@@ -252,6 +252,18 @@ func Confirm(d Decision, recheck func() error) Decision {
 }
 
 func Preview(root *os.Root, at time.Time, eligible func(string, string) bool) (Decision, error) {
+	return preview(root, at, eligible, nil)
+}
+
+// PreviewBound binds a prediction to the exact inputs used before probing Git.
+// The caller keeps root open and checks stops again after revalidation.
+func PreviewBound(root *os.Root, at time.Time, eligible func(string, string) bool) (Decision, func(time.Time) error, error) {
+	var verify func(time.Time) error
+	d, err := preview(root, at, eligible, &verify)
+	return d, verify, err
+}
+
+func preview(root *os.Root, at time.Time, eligible func(string, string) bool, verify *func(time.Time) error) (Decision, error) {
 	d := Decision{Action: "none"}
 	if present(root, "STOP") {
 		d.Why = "stop"
@@ -269,6 +281,7 @@ func Preview(root *os.Root, at time.Time, eligible func(string, string) bool) (D
 	if e != nil {
 		return d, e
 	}
+	limitsData := b
 	b, e = read(root, "schedule.json", `{"entries":[]}`)
 	if e != nil {
 		return d, e
@@ -277,6 +290,7 @@ func Preview(root *os.Root, at time.Time, eligible func(string, string) bool) (D
 	if e != nil {
 		return d, e
 	}
+	scheduleData := b
 	mode := l.mode(at)
 	if mode == "" {
 		d.Why = "outside"
@@ -312,6 +326,27 @@ func Preview(root *os.Root, at time.Time, eligible func(string, string) bool) (D
 		d.Case = item.Case
 		d.Mode = mode
 		d.Minutes = min(l.Run, l.Minutes-minutes)
+		if verify != nil {
+			*verify = func(now time.Time) error {
+				if now.Format("2006-01-02") != day || l.mode(now) != l.mode(at) {
+					return ErrBlocked
+				}
+				for _, input := range []struct {
+					name, fallback string
+					data           []byte
+				}{
+					{"limits.json", "{}", limitsData},
+					{"schedule.json", `{"entries":[]}`, scheduleData},
+					{"runs/" + day + ".jsonl", "", b},
+				} {
+					current, err := read(root, input.name, input.fallback)
+					if err != nil || !bytes.Equal(current, input.data) {
+						return ErrBlocked
+					}
+				}
+				return nil
+			}
+		}
 		return d, nil
 	}
 	d.Why = "no_candidate"

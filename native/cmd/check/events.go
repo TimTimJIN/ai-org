@@ -29,6 +29,11 @@ func standalonePlan(env func(string) string) map[string]string {
 		plan["cmd/ai-org/TestAutopilotDryRun/BoundRelay/"+mode] = "pass"
 	}
 	plan["cmd/ai-org/TestDevLifecycle/StableGuards"] = "pass"
+	plan["cmd/ai-org/TestStableClaudeGuard"] = "pass"
+	plan["cmd/ai-org/TestAutopilotDryRun/ScheduleRevoked"] = "pass"
+	for _, mode := range strings.Fields("unchanged outside next-day limits.json schedule.json runs/2026-12-22.jsonl unreadable") {
+		plan["extensions/autopilot/TestPreviewBound/"+mode] = "pass"
+	}
 	plan["cmd/forward/TestStableLookup"] = "pass"
 	plan["cmd/forward/TestForward/Autopilot"] = "pass"
 	plan["cmd/forward/TestAutopilotDenied"] = "pass"

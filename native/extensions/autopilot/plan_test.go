@@ -96,6 +96,56 @@ func TestPreview(t *testing.T) {
 	}
 }
 
+func TestPreviewBound(t *testing.T) {
+	at := time.Date(2026, 12, 22, 23, 0, 0, 0, time.Local)
+	for _, name := range []string{"unchanged", "outside", "next-day", "limits.json", "schedule.json", "runs/2026-12-22.jsonl", "unreadable"} {
+		t.Run(name, func(t *testing.T) {
+			root, err := os.OpenRoot(t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer root.Close()
+			write := func(path, data string) {
+				t.Helper()
+				if err := root.WriteFile(path, []byte(data), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := root.Mkdir("runs", 0700); err != nil {
+				t.Fatal(err)
+			}
+			initial := `{"entries":[{"case":"` + a + `","project":"a"}]}`
+			write("schedule.json", initial)
+			now := at.Add(time.Minute)
+			d, verify, err := PreviewBound(root, at, func(id, project string) bool {
+				switch name {
+				case "outside":
+					now = at.Add(-time.Minute)
+				case "next-day":
+					now = at.Add(time.Hour)
+				case "limits.json":
+					write(name, `{"max_runs_per_day":1}`)
+				case "schedule.json":
+					write(name, `{"entries":[{"case":"`+a+`","project":"b"}]}`)
+				case "runs/2026-12-22.jsonl":
+					write(name, `{"event":"start","case":"`+a+`","run_id":"1","day":"2026-12-22"}`+"\n")
+				case "unreadable":
+					if e := root.Mkdir("limits.json", 0700); e != nil {
+						t.Fatal(e)
+					}
+				}
+				return true
+			})
+			if err != nil || d.Action != "would_run" || verify == nil {
+				t.Fatal(d, err)
+			}
+			if got := verify(now); name == "unchanged" && got != nil || name != "unchanged" && got != ErrBlocked {
+				t.Fatal(got)
+			}
+		})
+	}
+}
+
 func TestPreviewControlChange(t *testing.T) {
 	root, err := os.OpenRoot(t.TempDir())
 	if err != nil {

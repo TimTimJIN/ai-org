@@ -81,6 +81,12 @@ func TestAutopilotDryRun(t *testing.T) {
 		}
 	}
 	holds := filepath.Join(folder, "holds")
+	t.Run("ScheduleRevoked", func(t *testing.T) {
+		blocked := selectCheck()
+		check(t, r.WriteFile("schedule.json", []byte(`{"entries":[]}`), 0600))
+		blocked()
+		check(t, r.WriteFile("schedule.json", schedule, 0600))
+	})
 	continuousLock := filepath.Join(folder, "continuous-"+id+".lock")
 	for _, path := range []string{
 		continuousLock,
