@@ -67,7 +67,7 @@ func TestFakeRelay(t *testing.T) {
 	case "time_limit", "usage_limit":
 		finish("stopped", mode, 1)
 	case "crash":
-		fmt.Println("last words")
+		fmt.Println("last words", os.Getenv("CLAUDE_CODE_OAUTH_TOKEN"))
 		os.Exit(3)
 	case "left":
 		finish("started", "", -1)
@@ -128,6 +128,11 @@ func TestRelayTurn(t *testing.T) {
 					}
 				}()
 			}
+			if x.mode == "crash" {
+				c, e := userToken()
+				check(t, e)
+				check(t, c.save(fakeToken, time.Now()))
+			}
 			program := os.Args[0]
 			if x.mode == "no-program" {
 				program = filepath.Join(data, "none.exe")
@@ -177,7 +182,7 @@ func TestRelayTurn(t *testing.T) {
 			if len(lines) != 2 || end.Event != "end" || end.Kind != x.kind || end.Hold != x.held || len(end.Notes) != x.notes || (end.Relay != nil) != named || (end.Exit == nil) != killed {
 				t.Fatal(string(daily))
 			}
-			if x.mode == "crash" && !strings.Contains(end.Reason, "last words") {
+			if x.mode == "crash" && (!strings.Contains(end.Reason, "last words [token]") || bytes.Contains(daily, []byte("Zz9"))) {
 				t.Fatal(end.Reason)
 			}
 			if x.held {

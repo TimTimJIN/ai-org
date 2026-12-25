@@ -41,6 +41,9 @@ func autopilotCommand(args []string, out io.Writer) error {
 	if len(args) != 0 && args[0] == "limits" {
 		return limitsCommand(args[1:], out)
 	}
+	if len(args) != 0 && args[0] == "claude-token" {
+		return claudeTokenCommand(args[1:], os.Stdin, out)
+	}
 	if len(args) != 0 && args[0] == "schedule" {
 		return scheduleCommand(args[1:], out)
 	}
@@ -639,11 +642,22 @@ func relaySink(root *os.Root, cases string, relay []string) func(autopilot.Decis
 			if err != nil {
 				return err
 			}
+			extra := map[string]string{"AI_ORG_AUTOPILOT_RUN": run, "PYTHONUTF8": "1"}
+			secret := ""
+			if c, err := userToken(); err == nil {
+				if s, ok := c.read(); ok { // Without one the ordinary login is used.
+					secret = s.Token
+					extra["CLAUDE_CODE_OAUTH_TOKEN"] = secret
+				}
+			}
 			env := slices.DeleteFunc(os.Environ(), func(v string) bool {
 				name, _, _ := strings.Cut(v, "=")
-				return strings.EqualFold(name, "AI_ORG_AUTOPILOT_RUN") || strings.EqualFold(name, "PYTHONUTF8")
+				_, replaced := extra[strings.ToUpper(name)]
+				return replaced
 			})
-			env = append(env, "AI_ORG_AUTOPILOT_RUN="+run, "PYTHONUTF8=1")
+			for name, v := range extra {
+				env = append(env, name+"="+v)
+			}
 			output := &tail{limit: 1500}
 			err = awake(func() error {
 				return dev.RunProbe(ctx, project, append(slices.Clone(relay), args(path)...), env, output, time.Duration(minutes)*time.Minute+autopilot.RelaySlack)
@@ -659,6 +673,9 @@ func relaySink(root *os.Root, cases string, relay []string) func(autopilot.Decis
 				if errors.Is(ctx.Err(), context.DeadlineExceeded) {
 					o.Kind = "timeout"
 				}
+			}
+			if secret != "" { // The journal and the hold are kept and shown.
+				o.Reason = strings.ReplaceAll(o.Reason, secret, "[token]")
 			}
 			if err = owned(); err != nil {
 				o.Continue = false

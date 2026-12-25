@@ -35,6 +35,7 @@ func TestStaleChild(t *testing.T) {
 func scheduledFixture(t *testing.T) (id, other, cases, folder string) {
 	t.Helper()
 	id, other = setup(t)
+	t.Setenv("USERPROFILE", t.TempDir()) // Never the real saved token.
 	data, project := os.Getenv("AI_ORG_DATA"), t.TempDir()
 	cases, folder = filepath.Join(data, "cases"), filepath.Join(data, "autopilot")
 	putFile(t, filepath.Join(project, ".ai-org.json"), `{"case":"`+id+`"}`)
