@@ -15,6 +15,15 @@ import (
 	"testing"
 )
 
+// writeSchedule allows one case at any time, and returns the schedule.
+func writeSchedule(t *testing.T, folder, id, project string) []byte {
+	t.Helper()
+	check(t, os.WriteFile(filepath.Join(folder, "limits.json"), []byte(`{"windows":[{"start":"00:00","end":"12:00","mode":"watch"},{"start":"12:00","end":"00:00","mode":"watch"}]}`), 0600))
+	schedule, _ := json.Marshal(map[string]any{"entries": []any{map[string]any{"case": id, "project": project, "task": "confidential"}}})
+	check(t, os.WriteFile(filepath.Join(folder, "schedule.json"), schedule, 0600))
+	return schedule
+}
+
 func TestAutopilotDryRun(t *testing.T) {
 	id, _ := setup(t)
 	dir := t.TempDir()
@@ -22,9 +31,7 @@ func TestAutopilotDryRun(t *testing.T) {
 	root := os.Getenv("AI_ORG_DATA")
 	folder := filepath.Join(root, "autopilot")
 	check(t, os.Mkdir(folder, 0700))
-	check(t, os.WriteFile(filepath.Join(folder, "limits.json"), []byte(`{"windows":[{"start":"00:00","end":"12:00","mode":"watch"},{"start":"12:00","end":"00:00","mode":"watch"}]}`), 0600))
-	schedule, _ := json.Marshal(map[string]any{"entries": []any{map[string]any{"case": id, "project": dir, "task": "confidential"}}})
-	check(t, os.WriteFile(filepath.Join(folder, "schedule.json"), schedule, 0600))
+	schedule := writeSchedule(t, folder, id, dir)
 	preview := func(want string) {
 		var buf bytes.Buffer
 		check(t, run([]string{"autopilot", "tick", "--dry-run"}, &buf))
@@ -46,9 +53,25 @@ func TestAutopilotDryRun(t *testing.T) {
 	r, e := os.OpenRoot(folder)
 	check(t, e)
 	defer r.Close()
-	// Both journals must agree. A clean slate keeps the later cases eligible.
-	records := func(t *testing.T, starts, ends int, held bool) {
+	// These parts only read the project. Each has a store of its own, so they run together.
+	part := func(t *testing.T) (string, string, *os.Root) {
 		t.Helper()
+		t.Parallel()
+		root := t.TempDir()
+		sampleCases(t, root)
+		folder := filepath.Join(root, "autopilot")
+		check(t, os.Mkdir(folder, 0700))
+		writeSchedule(t, folder, id, dir)
+		r, e := os.OpenRoot(folder)
+		check(t, e)
+		t.Cleanup(func() { r.Close() })
+		return root, folder, r
+	}
+	// Both journals must agree. A clean slate keeps the later cases eligible.
+	records := func(t *testing.T, r *os.Root, starts, ends int, held bool) {
+		t.Helper()
+		folder := r.Name()
+		root := filepath.Dir(folder)
 		mirror := filepath.Join(root, "cases", id, "autopilot.jsonl")
 		var rows []byte
 		names, e := filepath.Glob(filepath.Join(folder, "runs", "*.jsonl"))
@@ -86,171 +109,180 @@ func TestAutopilotDryRun(t *testing.T) {
 			t.Fatal(e)
 		}
 	}
-	for _, mode := range []string{"ok", "stop", "hold", "swap", "cancel", "exit"} {
-		t.Run("Monitor-"+mode, func(t *testing.T) {
-			ctx, cancel := context.WithCancel(context.Background())
-			defer cancel()
-			calls := 0
-			err := stageReserved(ctx, r, filepath.Join(root, "cases"), func(i, m string, n int) bool { return i == id && m == "watch" && n > 0 },
-				func(c context.Context, i, m string, n int) error {
-					calls++
-					scenario := "process-stop"
-					if mode == "ok" || mode == "exit" {
-						scenario = "process-" + mode
+	t.Run("Parts", func(t *testing.T) {
+		t.Run("Monitor", func(t *testing.T) {
+			root, _, r := part(t)
+			for _, mode := range []string{"ok", "stop", "hold", "swap", "cancel", "exit"} {
+				t.Run("Monitor-"+mode, func(t *testing.T) {
+					ctx, cancel := context.WithCancel(context.Background())
+					defer cancel()
+					calls := 0
+					err := stageReserved(ctx, r, filepath.Join(root, "cases"), func(i, m string, n int) bool { return i == id && m == "watch" && n > 0 },
+						func(c context.Context, i, m string, n int) error {
+							calls++
+							scenario := "process-stop"
+							if mode == "ok" || mode == "exit" {
+								scenario = "process-" + mode
+							}
+							reply, e := queueProcess(t, c, scenario, relay.Target{Step: "implement"}, "fixture go scheduled result", func() {
+								switch mode {
+								case "stop":
+									check(t, r.WriteFile("STOP", nil, 0600))
+								case "hold":
+									check(t, r.MkdirAll("holds", 0700))
+									check(t, r.WriteFile("holds/"+id+".json", nil, 0600))
+								case "swap":
+									check(t, r.Rename("LOCK", "LOCK.old"))
+									check(t, r.WriteFile("LOCK", []byte("other"), 0600))
+								case "cancel":
+									cancel()
+								}
+							})
+							if _, stat := r.Stat("LOCK"); stat != nil {
+								t.Fatal("released before child returned")
+							}
+							if mode == "ok" && !strings.Contains(reply, "READY_FOR_REVIEW result") {
+								t.Fatal("missing reply")
+							}
+							return e
+						})
+					switch mode {
+					case "stop":
+						check(t, r.Remove("STOP"))
+					case "swap":
+						b, e := r.ReadFile("LOCK")
+						if e != nil || string(b) != "other" {
+							t.Fatal("lost replacement")
+						}
+						check(t, r.Remove("LOCK"))
+						check(t, r.Remove("LOCK.old"))
 					}
-					reply, e := queueProcess(t, c, scenario, relay.Target{Step: "implement"}, "fixture go scheduled result", func() {
-						switch mode {
-						case "stop":
-							check(t, r.WriteFile("STOP", nil, 0600))
-						case "hold":
-							check(t, r.MkdirAll("holds", 0700))
-							check(t, r.WriteFile("holds/"+id+".json", nil, 0600))
-						case "swap":
-							check(t, r.Rename("LOCK", "LOCK.old"))
-							check(t, r.WriteFile("LOCK", []byte("other"), 0600))
-						case "cancel":
+					if _, e := r.Stat("LOCK"); !os.IsNotExist(e) || calls != 1 || (err == nil) != (mode == "ok") {
+						t.Fatal(calls, err, e)
+					}
+					ends := 1
+					if mode == "swap" { // The replaced reservation is not written for.
+						ends = 0
+					}
+					records(t, r, 1, ends, mode != "ok")
+				})
+			}
+		})
+		t.Run("Owned", func(t *testing.T) {
+			root, folder, r := part(t)
+			for _, mode := range []string{"normal", "stopped", "swapped", "release-failure", "revoked"} {
+				t.Run("Owned-"+mode, func(t *testing.T) {
+					cases := filepath.Join(root, "cases")
+					lock := filepath.Join(folder, "LOCK")
+					swap := func() { check(t, os.Rename(lock, lock+".old")); check(t, os.WriteFile(lock, []byte("other"), 0600)) }
+					permits, sent := 0, 0
+					err := stageReserved(context.Background(), r, cases, func(i, m string, n int) bool {
+						permits++
+						if permits == 2 {
+							d, _, err := selectCandidate(r, cases)
+							check(t, err)
+							if d.Action != "none" || d.Why != "lock" {
+								t.Fatal(d)
+							}
+							switch mode {
+							case "stopped":
+								check(t, r.WriteFile("STOP", nil, 0600))
+							case "swapped":
+								swap()
+							case "revoked":
+								return false
+							}
+						}
+						return i == id && m == "watch" && n > 0
+					}, func(context.Context, string, string, int) error {
+						sent++
+						if mode == "release-failure" {
+							swap()
+						}
+						return nil
+					})
+					if mode == "stopped" {
+						check(t, r.Remove("STOP"))
+					}
+					if mode == "swapped" || mode == "release-failure" {
+						b, e := r.ReadFile("LOCK")
+						if e != nil || string(b) != "other" {
+							t.Fatal("foreign lock lost")
+						}
+						check(t, r.Remove("LOCK"))
+						check(t, r.Remove("LOCK.old"))
+					}
+					if _, e := os.Stat(lock); !os.IsNotExist(e) {
+						t.Fatal("lock remains")
+					}
+					want := 0
+					if mode == "normal" || mode == "release-failure" {
+						want = 1
+					}
+					if (err == nil) != (mode == "normal") || sent != want || permits != 2 {
+						t.Fatal(err, sent, permits)
+					}
+					ends := 0
+					if mode == "normal" {
+						ends = 1
+					}
+					records(t, r, want, ends, mode == "release-failure")
+				})
+			}
+		})
+		t.Run("Stage", func(t *testing.T) {
+			root, folder, r := part(t)
+			for _, scenario := range []string{"normal", "revoked", "stop-at-reservation", "stop-at-permit", "cancel"} {
+				t.Run("Stage-"+scenario, func(t *testing.T) {
+					ctx, cancel := context.WithCancel(context.Background())
+					defer cancel()
+					stop := filepath.Join(folder, "STOP")
+					flag := filepath.Join(t.TempDir(), "reservation")
+					sent, checks, releases := 0, 0, 0
+					err := stageCandidate(ctx, r, filepath.Join(root, "cases"), func() (func() error, error) {
+						f, e := os.OpenFile(flag, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+						if e != nil {
+							return nil, e
+						}
+						check(t, f.Close())
+						if scenario == "stop-at-reservation" {
+							check(t, os.WriteFile(stop, nil, 0600))
+						}
+						if scenario == "cancel" {
 							cancel()
 						}
-					})
-					if _, stat := r.Stat("LOCK"); stat != nil {
-						t.Fatal("released before child returned")
+						return func() error { releases++; return os.Remove(flag) }, nil
+					},
+						func(i, m string, n int) bool {
+							checks++
+							if checks == 2 && scenario == "stop-at-permit" {
+								check(t, os.WriteFile(stop, nil, 0600))
+							}
+							return i == id && m == "watch" && n > 0 && !(checks == 2 && scenario == "revoked")
+						},
+						func(c context.Context, i, m string, n int) error {
+							sent++
+							_, e := os.Stat(flag)
+							check(t, e)
+							return c.Err()
+						})
+					if _, e := os.Stat(flag); !os.IsNotExist(e) || releases != 1 {
+						t.Fatal("release", e, releases)
 					}
-					if mode == "ok" && !strings.Contains(reply, "READY_FOR_REVIEW result") {
-						t.Fatal("missing reply")
+					if strings.HasPrefix(scenario, "stop-") {
+						check(t, os.Remove(stop))
 					}
-					return e
+					if scenario == "normal" {
+						if err != nil || sent != 1 || checks != 2 {
+							t.Fatal(err, sent, checks)
+						}
+					} else if err == nil || sent != 0 {
+						t.Fatal(err, sent)
+					}
 				})
-			switch mode {
-			case "stop":
-				check(t, r.Remove("STOP"))
-			case "swap":
-				b, e := r.ReadFile("LOCK")
-				if e != nil || string(b) != "other" {
-					t.Fatal("lost replacement")
-				}
-				check(t, r.Remove("LOCK"))
-				check(t, r.Remove("LOCK.old"))
-			}
-			if _, e := r.Stat("LOCK"); !os.IsNotExist(e) || calls != 1 || (err == nil) != (mode == "ok") {
-				t.Fatal(calls, err, e)
-			}
-			ends := 1
-			if mode == "swap" { // The replaced reservation is not written for.
-				ends = 0
-			}
-			records(t, 1, ends, mode != "ok")
-		})
-	}
-
-	for _, mode := range []string{"normal", "stopped", "swapped", "release-failure", "revoked"} {
-		t.Run("Owned-"+mode, func(t *testing.T) {
-			cases := filepath.Join(root, "cases")
-			lock := filepath.Join(folder, "LOCK")
-			swap := func() { check(t, os.Rename(lock, lock+".old")); check(t, os.WriteFile(lock, []byte("other"), 0600)) }
-			permits, sent := 0, 0
-			err := stageReserved(context.Background(), r, cases, func(i, m string, n int) bool {
-				permits++
-				if permits == 2 {
-					d, _, err := selectCandidate(r, cases)
-					check(t, err)
-					if d.Action != "none" || d.Why != "lock" {
-						t.Fatal(d)
-					}
-					switch mode {
-					case "stopped":
-						check(t, r.WriteFile("STOP", nil, 0600))
-					case "swapped":
-						swap()
-					case "revoked":
-						return false
-					}
-				}
-				return i == id && m == "watch" && n > 0
-			}, func(context.Context, string, string, int) error {
-				sent++
-				if mode == "release-failure" {
-					swap()
-				}
-				return nil
-			})
-			if mode == "stopped" {
-				check(t, r.Remove("STOP"))
-			}
-			if mode == "swapped" || mode == "release-failure" {
-				b, e := r.ReadFile("LOCK")
-				if e != nil || string(b) != "other" {
-					t.Fatal("foreign lock lost")
-				}
-				check(t, r.Remove("LOCK"))
-				check(t, r.Remove("LOCK.old"))
-			}
-			if _, e := os.Stat(lock); !os.IsNotExist(e) {
-				t.Fatal("lock remains")
-			}
-			want := 0
-			if mode == "normal" || mode == "release-failure" {
-				want = 1
-			}
-			if (err == nil) != (mode == "normal") || sent != want || permits != 2 {
-				t.Fatal(err, sent, permits)
-			}
-			ends := 0
-			if mode == "normal" {
-				ends = 1
-			}
-			records(t, want, ends, mode == "release-failure")
-		})
-	}
-
-	for _, scenario := range []string{"normal", "revoked", "stop-at-reservation", "stop-at-permit", "cancel"} {
-		t.Run("Stage-"+scenario, func(t *testing.T) {
-			ctx, cancel := context.WithCancel(context.Background())
-			defer cancel()
-			stop := filepath.Join(folder, "STOP")
-			flag := filepath.Join(t.TempDir(), "reservation")
-			sent, checks, releases := 0, 0, 0
-			err := stageCandidate(ctx, r, filepath.Join(root, "cases"), func() (func() error, error) {
-				f, e := os.OpenFile(flag, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
-				if e != nil {
-					return nil, e
-				}
-				check(t, f.Close())
-				if scenario == "stop-at-reservation" {
-					check(t, os.WriteFile(stop, nil, 0600))
-				}
-				if scenario == "cancel" {
-					cancel()
-				}
-				return func() error { releases++; return os.Remove(flag) }, nil
-			},
-				func(i, m string, n int) bool {
-					checks++
-					if checks == 2 && scenario == "stop-at-permit" {
-						check(t, os.WriteFile(stop, nil, 0600))
-					}
-					return i == id && m == "watch" && n > 0 && !(checks == 2 && scenario == "revoked")
-				},
-				func(c context.Context, i, m string, n int) error {
-					sent++
-					_, e := os.Stat(flag)
-					check(t, e)
-					return c.Err()
-				})
-			if _, e := os.Stat(flag); !os.IsNotExist(e) || releases != 1 {
-				t.Fatal("release", e, releases)
-			}
-			if strings.HasPrefix(scenario, "stop-") {
-				check(t, os.Remove(stop))
-			}
-			if scenario == "normal" {
-				if err != nil || sent != 1 || checks != 2 {
-					t.Fatal(err, sent, checks)
-				}
-			} else if err == nil || sent != 0 {
-				t.Fatal(err, sent)
 			}
 		})
-	}
+	})
 
 	for _, change := range []bool{false, true} {
 		d, recheck, e := selectCandidate(r, filepath.Join(root, "cases"))

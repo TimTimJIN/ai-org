@@ -24,6 +24,11 @@ func setup(t *testing.T) (string, string) {
 	t.Setenv("AI_ORG_DATA", root)
 	t.Setenv("AI_ORG_TOKEN_DIR", filepath.Join(root, "tokens"))
 	t.Setenv("AI_ORG_TOKEN_FILE", "")
+	return sampleCases(t, root)
+}
+
+func sampleCases(t *testing.T, root string) (string, string) {
+	t.Helper()
 	create := func(n int) string {
 		id := fmt.Sprintf("case-%032x", n)
 		dir := filepath.Join(root, "cases", id)
