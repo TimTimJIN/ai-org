@@ -62,7 +62,9 @@ func (r *Report) ledger(in Input) bool {
 					r.Notes = append(r.Notes, x.finding("legacy-added"))
 				} else {
 					known[e]--
-					// It was written before the comparison commit, so it cannot explain a later increase.
+					// It was written before the comparison commit, so a person must check whether it really
+					// explains this increase. If a new Ledger entry explains it, remove this one: left in
+					// place, the two do not connect and Check reports ledger-gap.
 					if used {
 						r.Notes = append(r.Notes, x.finding("legacy-reused"))
 					}

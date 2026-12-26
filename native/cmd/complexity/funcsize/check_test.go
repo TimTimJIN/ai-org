@@ -202,17 +202,20 @@ func TestLegacyAdded(t *testing.T) {
 		return Entry{Increase: Increase{Package: "p", Metric: "Files", After: after}}
 	}
 	now := []Increase{entry(2).Increase}
+	other := Entry{Increase: Increase{Package: "other", Metric: "Files", After: 2}}
 	for _, tc := range []struct {
-		name         string
-		legacy, base []Entry
-		notes        string
+		name              string
+		legacy, base      []Entry
+		violations, notes string
 	}{
-		{"前からある", []Entry{entry(2)}, []Entry{entry(2)}, "legacy-reused"},
-		{"差し替え", []Entry{entry(2)}, []Entry{entry(1)}, "legacy-added"},
-		{"一覧の追加", []Entry{entry(2)}, nil, "legacy-added"},
+		{"前からある", []Entry{entry(2)}, []Entry{entry(2)}, "", "legacy-reused"},
+		{"差し替え", []Entry{entry(2)}, []Entry{entry(1)}, "", "legacy-added"},
+		{"一覧の追加", []Entry{entry(2)}, nil, "", "legacy-added"},
+		{"使われない", []Entry{entry(2), other}, []Entry{entry(2), other}, "", "ledger-unused legacy-reused"},
+		{"同じ記録の複製", []Entry{entry(2), entry(2)}, []Entry{entry(2)}, "ledger-gap", "legacy-added legacy-reused"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			verify(t, Input{Legacy: tc.legacy, BaseLegacy: tc.base, LegacyMax: 1, PackageIncreases: now}, "", tc.notes)
+			verify(t, Input{Legacy: tc.legacy, BaseLegacy: tc.base, LegacyMax: 2, PackageIncreases: now}, tc.violations, tc.notes)
 		})
 	}
 }
