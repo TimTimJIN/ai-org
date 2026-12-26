@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"strconv"
+	"time"
 	"unicode/utf8"
 )
 
@@ -29,7 +30,7 @@ func ValidPreview(raw []byte) bool {
 		}
 		seen[name] = true
 		switch name {
-		case "action", "why", "case", "mode":
+		case "action", "why", "case", "mode", "until":
 			value, ok := nextString(dec)
 			if !ok {
 				return false
@@ -56,16 +57,19 @@ func ValidPreview(raw []byte) bool {
 	switch text["action"] {
 	case "would_run":
 		mode := text["mode"]
-		return seen["case"] && seen["minutes"] && !seen["why"] &&
+		return seen["case"] && seen["minutes"] && !seen["why"] && !seen["until"] &&
 			(mode == "watch" || mode == "unattended")
 	case "none":
 		if seen["mode"] || seen["minutes"] {
 			return false
 		}
+		if _, err := time.Parse(time.RFC3339, text["until"]); (text["why"] == "usage") != (err == nil) || seen["until"] && err != nil {
+			return false
+		}
 		switch text["why"] {
 		case "blocked", "git_changed":
 			return seen["case"]
-		case "stop", "lock", "outside", "limit", "no_candidate":
+		case "stop", "lock", "outside", "limit", "no_candidate", "usage":
 			return !seen["case"]
 		}
 	}

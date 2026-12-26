@@ -64,7 +64,7 @@ func Health(root *os.Root, id string, now time.Time) QueueHealth {
 			h.Status = "worker_lost"
 			h.Alert = true
 		}
-	case "idle", "locked", "starting", "limit", "outside", "complete", "stopped":
+	case "idle", "locked", "starting", "limit", "usage", "outside", "complete", "stopped":
 		if age >= 35 {
 			h.Status = "missed_ticks"
 			h.Alert = true

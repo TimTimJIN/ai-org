@@ -50,6 +50,9 @@ func tickLog() error {
 	if d.Why != "" {
 		row["why"] = d.Why
 	}
+	if d.Until != "" {
+		row["until"] = d.Until
+	}
 	if d.Case != "" {
 		row["case"], row["mode"], row["minutes"] = d.Case, d.Mode, d.Minutes
 	}

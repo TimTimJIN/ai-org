@@ -51,6 +51,7 @@ type Decision struct {
 	Mode    string   `json:"mode,omitempty"`
 	Minutes int      `json:"minutes,omitempty"`
 	Skipped []string `json:"skipped,omitempty"`
+	Until   string   `json:"until,omitempty"` // Only with why usage.
 }
 
 var invalid = errors.New("autopilot: invalid schedule, limits or history")

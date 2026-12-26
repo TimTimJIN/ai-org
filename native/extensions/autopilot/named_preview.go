@@ -75,7 +75,7 @@ func ValidQueuePreview(raw []byte, id string) bool {
 func validQueuePreviewWhy(why string) bool {
 	switch why {
 	case "stopped", "held", "locked", "schedule_conflict", "interrupted", "no_queue",
-		"uninitialized", "changed", "complete", "outside", "limit", "blocked":
+		"uninitialized", "changed", "complete", "outside", "limit", "usage", "blocked":
 		return true
 	}
 	return false

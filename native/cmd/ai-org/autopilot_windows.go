@@ -3,6 +3,7 @@ package main
 import (
 	"ai-org/native/extensions/autopilot"
 	"ai-org/native/extensions/dev"
+	"ai-org/native/internal/allocate"
 	"ai-org/native/internal/casestore"
 	"ai-org/native/internal/editing"
 	"context"
@@ -31,6 +32,8 @@ func autopilotCommand(args []string, out io.Writer) error {
 		return controlCommand(args, out)
 	case "limits":
 		return limitsCommand(rest, out)
+	case "usage":
+		return usageCommand(rest, out)
 	case "claude-token":
 		return claudeTokenCommand(rest, os.Stdin, out)
 	case "task-command":
@@ -224,6 +227,43 @@ func limitsCommand(args []string, out io.Writer) error {
 	} else {
 		data, err = autopilot.SetLimits(root, changes, windows)
 	}
+	if err != nil {
+		return err
+	}
+	_, err = out.Write(append(data, '\n'))
+	return err
+}
+
+// usageCommand records the usage that someone read from the display of an AI.
+func usageCommand(args []string, out io.Writer) error {
+	usage := errors.New("autopilot usage set --agent codex|claude-code --window NAME --used 0-100 --resets-at RFC3339")
+	if len(args) == 0 || args[0] != "set" {
+		return usage
+	}
+	set := flag.NewFlagSet("usage", flag.ContinueOnError)
+	set.SetOutput(io.Discard)
+	var u allocate.Usage
+	set.StringVar(&u.Agent, "agent", "", "")
+	set.StringVar(&u.Window, "window", "", "")
+	set.IntVar(&u.UsedPercent, "used", -1, "")
+	resets := set.String("resets-at", "", "")
+	if set.Parse(args[1:]) != nil || set.NArg() != 0 {
+		return usage
+	}
+	var err error
+	if u.ResetsAt, err = time.Parse(time.RFC3339, *resets); err != nil {
+		return usage
+	}
+	if os.Getenv("AI_ORG_AUTOPILOT_RUN") != "" {
+		return errors.New("自動運転の実行の中からは、利用枠の記録を変えられません。")
+	}
+	root, err := settingsRoot(true)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	u.ReadAt = time.Now()
+	data, err := setUsage(root, u)
 	if err != nil {
 		return err
 	}
@@ -480,7 +520,32 @@ func dryRunQueueCommand(root *os.Root, cases string, args []string, out io.Write
 	if err != nil {
 		return err
 	}
-	return json.NewEncoder(out).Encode(autopilot.Confirm(decision, recheck))
+	decision = autopilot.Confirm(decision, recheck)
+	if decision.Action == "would_run" {
+		if decision, err = checkUsage(root, decision); err != nil {
+			return err
+		}
+	}
+	return json.NewEncoder(out).Encode(decision)
+}
+
+// checkUsage turns a candidate into a wait while an AI it needs has almost no
+// usage left. Nothing is recorded or held: the next turn simply looks again.
+func checkUsage(root *os.Root, d autopilot.Decision) (autopilot.Decision, error) {
+	until, err := usageWait(root, func() ([]allocate.Usage, error) {
+		home, err := codexHome()
+		if err != nil {
+			return nil, err
+		}
+		return codexUsage(home, "codex")
+	}, time.Now)
+	if err != nil {
+		return autopilot.Decision{}, err
+	}
+	if until.IsZero() {
+		return d, nil
+	}
+	return autopilot.Decision{Action: "none", Why: "usage", Until: until.Local().Format(time.RFC3339), Skipped: d.Skipped}, nil
 }
 
 func caseAvailable(cases, id string) bool {
@@ -823,6 +888,9 @@ func turn(ctx context.Context, root *os.Root, cases string, permit func(string, 
 	}
 	if d.Action != "would_run" {
 		return d, nil
+	}
+	if d, err = checkUsage(root, d); err != nil || d.Action != "would_run" {
+		return d, err
 	}
 	ran := autopilot.Decision{}
 	var outcome *autopilot.Outcome

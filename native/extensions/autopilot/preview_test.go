@@ -8,8 +8,14 @@ import (
 
 func TestValidPreview(t *testing.T) {
 	id := "case-" + strings.Repeat("a", 32)
-	for _, why := range []string{"stop", "lock", "outside", "limit", "no_candidate", "blocked", "git_changed"} {
+	for _, why := range []string{"stop", "lock", "outside", "limit", "no_candidate", "usage", "blocked", "git_changed"} {
 		d := Decision{Action: "none", Why: why}
+		if why == "usage" {
+			if b, _ := json.Marshal(d); ValidPreview(b) {
+				t.Fatal("no time")
+			}
+			d.Until = "2026-12-26T12:00:00+09:00"
+		}
 		if why == "blocked" || why == "git_changed" {
 			d.Case = id
 		}
