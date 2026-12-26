@@ -128,6 +128,8 @@ func dispatch(args []string, out io.Writer, openDesktop func(catalog.Catalog) er
 		return reportCommand(args, out)
 	case "attention":
 		return attentionCommand(args, out)
+	case "allocate":
+		return allocateCommand(args, out)
 	case "batch":
 		return batchCommand(args, out)
 	case "preview":

@@ -1,7 +1,6 @@
 package autopilot
 
 import (
-	"ai-org/native/internal/receipt"
 	"bytes"
 	"encoding/json"
 	"errors"
@@ -48,14 +47,28 @@ func RecoverStale(root, cases *os.Root, now func() time.Time, tidy func(id, rela
 	if root == nil || cases == nil || now == nil || tidy == nil {
 		return "", ErrBlocked
 	}
-	st, e := root.Lstat("LOCK")
+	result := "none"
+	for _, name := range slots {
+		action, e := recoverSlot(root, cases, name, now, tidy)
+		if e != nil || action == "recover" {
+			return action, e // One thing at a time. The next turn looks again.
+		}
+		if action != "none" {
+			result = action
+		}
+	}
+	return result, nil
+}
+
+func recoverSlot(root, cases *os.Root, name string, now func() time.Time, tidy func(id, relay string) ([]string, error)) (string, error) {
+	st, e := root.Lstat(name)
 	if errors.Is(e, os.ErrNotExist) {
 		return "none", nil
 	}
 	if e != nil || !st.Mode().IsRegular() {
 		return "review", ErrBlocked
 	}
-	raw, e := read(root, "LOCK", "")
+	raw, e := read(root, name, "")
 	if e != nil {
 		return "review", ErrBlocked
 	}
@@ -99,10 +112,10 @@ func RecoverStale(root, cases *os.Root, now func() time.Time, tidy func(id, rela
 	if e != nil {
 		return "review", e
 	}
-	if e = endStale(root, cases, id, run, day, raw, notes, now()); e != nil {
+	if e = journalTurn(root, func() error { return endStale(root, cases, name, id, run, day, raw, notes, now()) }); e != nil {
 		return "review", e
 	}
-	if !receipt.Release(root, "LOCK", st, raw) {
+	if !releaseSlot(root, name, st, raw) {
 		return "review", ErrBlocked
 	}
 	return action, nil
@@ -110,7 +123,7 @@ func RecoverStale(root, cases *os.Root, now func() time.Time, tidy func(id, rela
 
 // endStale closes the start record if there is one. A run that never recorded
 // its start gets no end either: an unmatched end would invalidate the history.
-func endStale(root, cases *os.Root, id, run, day string, lock []byte, notes []string, at time.Time) error {
+func endStale(root, cases *os.Root, slot, id, run, day string, lock []byte, notes []string, at time.Time) error {
 	name := "runs/" + day + ".jsonl"
 	old, e := read(root, name, "")
 	if e != nil || len(old) > 0 && old[len(old)-1] != '\n' {
@@ -168,7 +181,7 @@ func endStale(root, cases *os.Root, id, run, day string, lock []byte, notes []st
 	}
 	return appendBoth(root, cases, id, run, name, old, append(row, '\n'), start, func() bool {
 		b, e := read(root, name, "")
-		l, le := read(root, "LOCK", "")
+		l, le := read(root, slot, "")
 		return e == nil && le == nil && bytes.Equal(b, old) && bytes.Equal(l, lock)
 	})
 }

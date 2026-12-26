@@ -91,18 +91,15 @@ func RelayArgs(root *os.Root, d Decision) (func(result string) []string, error) 
 	return nil, ErrBlocked
 }
 
-// LockedRun names the run that holds LOCK now and tells later whether it still does.
-func LockedRun(root *os.Root) (run string, owned func() error, err error) {
-	raw, e := read(root, "LOCK", "")
-	var l struct {
-		Run string `json:"run_id"`
-		PID int
-	}
-	if e != nil || !uniqueObject(raw) || json.Unmarshal(raw, &l) != nil || l.PID != os.Getpid() || !stepID.MatchString(l.Run) {
+// LockedRun names the run this process reserved for a case and tells later whether
+// the reservation still stands.
+func LockedRun(root *os.Root, id string) (run string, owned func() error, err error) {
+	own, e := ownSlot(root, id)
+	if e != nil {
 		return "", nil, ErrBlocked
 	}
-	return l.Run, func() error {
-		if b, e := read(root, "LOCK", ""); e != nil || !bytes.Equal(b, raw) {
+	return own.Run, func() error {
+		if b, e := read(root, own.name, ""); e != nil || !bytes.Equal(b, own.raw) {
 			return ErrBlocked
 		}
 		return nil

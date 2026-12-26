@@ -12,7 +12,8 @@ import (
 // are not safe for concurrent use. Nothing is dispatched here. outcome is read
 // when the run ends and may be nil for a simulation.
 func ScheduledJournal(root, cases *os.Root, d Decision, project string, outcome *Outcome, now func() time.Time) (begin func() error, end func(bool, time.Duration) error, hold func() error) {
-	var lock, start []byte
+	var held slot
+	var start []byte
 	var l struct {
 		Day, At, Case string
 		Run           string `json:"run_id"`
@@ -22,8 +23,11 @@ func ScheduledJournal(root, cases *os.Root, d Decision, project string, outcome 
 	// The reservation itself is identity-checked by its guard. This binds the
 	// records to the same bytes, so a replaced LOCK is never written for.
 	owned := func() bool {
-		b, e := read(root, "LOCK", "")
-		return e == nil && len(lock) != 0 && bytes.Equal(b, lock)
+		if held.name == "" {
+			return false
+		}
+		b, e := read(root, held.name, "")
+		return e == nil && bytes.Equal(b, held.raw)
 	}
 	write := func(old, row, start []byte, check func() bool) error {
 		return appendBoth(root, cases, d.Case, l.Run, name(), old, append(row, '\n'), start, func() bool {
@@ -31,22 +35,25 @@ func ScheduledJournal(root, cases *os.Root, d Decision, project string, outcome 
 			return e == nil && bytes.Equal(b, old) && owned() && check()
 		})
 	}
-	begin = func() error {
+	beginRow := func() error {
 		if root == nil || cases == nil || now == nil || start != nil || project == "" || !validMode(d.Mode) || d.Minutes < 1 || d.Minutes > 240 {
 			return ErrBlocked
 		}
-		raw, e := read(root, "LOCK", "")
-		if e != nil || !uniqueObject(raw) || json.Unmarshal(raw, &l) != nil || l.PID != os.Getpid() || l.Case != d.Case || !stepID.MatchString(l.Run) {
+		own, e := ownSlot(root, d.Case)
+		if e != nil || json.Unmarshal(own.raw, &l) != nil {
 			return ErrBlocked
 		}
 		today := func() bool { return now().Format("2006-01-02") == l.Day }
 		if at, e := time.Parse("2006-01-02T15:04:05", l.At); e != nil || at.Format("2006-01-02") != l.Day || !today() {
 			return ErrBlocked
 		}
-		lock = raw
+		held = own
 		old, e := read(root, name(), "")
 		if e != nil || len(old) > 0 && old[len(old)-1] != '\n' {
 			return ErrBlocked
+		}
+		if e = room(root, old, l.Day, d); e != nil {
+			return e // Another run began since this one was chosen.
 		}
 		row, e := json.Marshal(map[string]any{"event": "start", "day": l.Day, "at": l.At, "run_id": l.Run, "case": d.Case, "project": project, "mode": d.Mode, "minutes_cap": d.Minutes, "skipped": append([]string{}, d.Skipped...)})
 		if e != nil || len(old)+len(row)+1 > 8<<20 || root.MkdirAll("runs", 0700) != nil {
@@ -61,7 +68,7 @@ func ScheduledJournal(root, cases *os.Root, d Decision, project string, outcome 
 		start = row
 		return nil
 	}
-	end = func(ok bool, elapsed time.Duration) error {
+	endRow := func(ok bool, elapsed time.Duration) error {
 		if start == nil || elapsed < 0 {
 			return ErrBlocked
 		}
@@ -87,6 +94,10 @@ func ScheduledJournal(root, cases *os.Root, d Decision, project string, outcome 
 			return ErrBlocked
 		}
 		return write(old, row, start, func() bool { return true })
+	}
+	begin = func() error { return journalTurn(root, beginRow) }
+	end = func(ok bool, elapsed time.Duration) error {
+		return journalTurn(root, func() error { return endRow(ok, elapsed) })
 	}
 	hold = func() error {
 		job := Invocation{Case: d.Case, Run: l.Run}

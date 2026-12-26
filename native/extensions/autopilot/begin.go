@@ -9,7 +9,15 @@ import (
 
 // BeginPending persists the scheduler's start before a runner may be
 // dispatched. If either journal cannot be verified the pending state remains.
-func BeginPending(root, cases *os.Root, id, run string, owner int, want Plan, now func() time.Time, available func(string) bool) (Position, error) {
+func BeginPending(root, cases *os.Root, id, run string, owner int, want Plan, now func() time.Time, available func(string) bool) (pos Position, err error) {
+	err = journalTurn(root, func() (err error) {
+		pos, err = beginPending(root, cases, id, run, owner, want, now, available)
+		return
+	})
+	return
+}
+
+func beginPending(root, cases *os.Root, id, run string, owner int, want Plan, now func() time.Time, available func(string) bool) (Position, error) {
 	if cases == nil || now == nil || available == nil {
 		return Position{}, ErrBlocked
 	}

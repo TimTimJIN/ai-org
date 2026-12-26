@@ -39,7 +39,8 @@ func taskCommand(args []string, out io.Writer) error {
 	e.SetIndent("", " ")
 	return e.Encode(map[string]any{
 		"command": command, "uses_installed_version": installedVersion(self),
-		"note": "表示だけで、登録はしていません。登録すると、予定のある案件で本物の AI が動きます。同じ名前の今のタスクは置き換わります（ログオン中だけ・15分ごと・同時実行しない・電源接続時だけ）。",
+		"allow_parallel": "$t = Get-ScheduledTask 'ai-org autopilot'; $t.Settings.MultipleInstances = 'Parallel'; $t | Set-ScheduledTask",
+		"note":           "表示だけで、登録はしていません。登録すると、予定のある案件で本物の AI が動きます。同じ名前の今のタスクは置き換わります（ログオン中だけ・15分ごと・同時実行しない・電源接続時だけ）。limits の max_parallel を2以上にして複数の案件を同時に動かすときは、登録の後に allow_parallel を PowerShell で実行します。",
 	})
 }
 

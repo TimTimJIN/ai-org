@@ -193,7 +193,7 @@ func limitsCommand(args []string, out io.Writer) error {
 		}
 		set := flag.NewFlagSet("limits", flag.ContinueOnError)
 		set.SetOutput(io.Discard)
-		for _, key := range []string{"max_runs_per_day", "max_minutes_per_day", "max_runs_per_case_per_day", "run_minutes", "turn_minutes", "max_reviews"} {
+		for _, key := range []string{"max_runs_per_day", "max_minutes_per_day", "max_runs_per_case_per_day", "run_minutes", "turn_minutes", "max_reviews", "max_parallel"} {
 			set.Func(strings.ReplaceAll(key, "_", "-"), "", func(v string) (err error) {
 				changes[key], err = strconv.Atoi(v)
 				return
@@ -517,15 +517,13 @@ func idleStore(store *casestore.Store) bool {
 
 // The caller keeps root open through Confirm. Observe never acquires editing rights.
 func selectCandidate(root *os.Root, cases string) (autopilot.Decision, func() error, error) {
-	d, _, verify, err := selectBoundInputs(root, cases)
+	d, project, verify, err := selectBoundInputs(root, cases)
 	return d, func() error {
 		if e := verify(); e != nil {
 			return e
 		}
-		if autopilot.Blocked(root, d.Case) {
-			return autopilot.ErrBlocked
-		}
-		return nil
+		guard, _ := autopilot.ScheduledReservation(root, d.Case, project)
+		return guard()
 	}, err
 }
 
@@ -606,14 +604,14 @@ func stageSink(ctx context.Context, root *os.Root, cases string, permit func(str
 	if err != nil {
 		return err
 	}
-	guard, reserve := autopilot.ScheduledReservation(root, d.Case)
+	guard, reserve := autopilot.ScheduledReservation(root, d.Case, project)
 	return autopilot.StageScheduled(ctx, d.Case, d.Mode, d.Minutes, func() error {
 		if err := verify(); err != nil {
 			return err
 		}
 		return guard()
 	}, reserve, permit, func(ctx context.Context, id, mode string, minutes int) error {
-		run, owned, err := autopilot.LockedRun(root)
+		run, owned, err := autopilot.LockedRun(root, id)
 		if err != nil {
 			return err
 		}
@@ -659,7 +657,7 @@ func relaySink(root *os.Root, cases string, relay []string) func(autopilot.Decis
 		}
 		o := &autopilot.Outcome{}
 		return sink{outcome: o, slack: autopilot.RelaySlack, run: func(ctx context.Context, id, _ string, minutes int) error {
-			run, owned, err := autopilot.LockedRun(root)
+			run, owned, err := autopilot.LockedRun(root, id)
 			if err != nil {
 				return err
 			}
@@ -811,9 +809,10 @@ func turn(ctx context.Context, root *os.Root, cases string, permit func(string, 
 	if err != nil {
 		return autopilot.Decision{}, err
 	}
-	if d.Action == "none" && d.Why == "lock" {
+	if d.Why != "stop" {
 		// A global stop is reported first and leaves everything alone. A closed
 		// window does not: settling starts nothing and returns the claim sooner.
+		// A leftover run is settled even while there is room for another one.
 		action, err := recoverStale(root, cases)
 		if err != nil {
 			return autopilot.Decision{}, err
@@ -821,7 +820,6 @@ func turn(ctx context.Context, root *os.Root, cases string, permit func(string, 
 		if action == "recover" {
 			return autopilot.Decision{Action: "recovered"}, nil
 		}
-		return d, nil
 	}
 	if d.Action != "would_run" {
 		return d, nil

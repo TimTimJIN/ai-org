@@ -19,7 +19,7 @@ func EditLimits(raw []byte, changes map[string]int, windows [][3]string) ([]byte
 		return nil, ErrBlocked
 	}
 	fields := map[string]*int{"max_runs_per_day": &l.Runs, "max_minutes_per_day": &l.Minutes, "max_runs_per_case_per_day": &l.PerCase,
-		"run_minutes": &l.Run, "turn_minutes": &l.Turn, "max_reviews": &l.Reviews}
+		"run_minutes": &l.Run, "turn_minutes": &l.Turn, "max_reviews": &l.Reviews, "max_parallel": &l.Parallel}
 	for key, value := range changes {
 		if fields[key] == nil {
 			return nil, ErrBlocked

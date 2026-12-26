@@ -82,42 +82,51 @@ func Stop(root, cases *os.Root, now func() time.Time) ([]string, error) {
 	if e := save(); e != nil {
 		return nil, e
 	}
-	var l struct {
-		Case    string
-		PID     int
-		Started json.RawMessage
+	var failed error
+	for _, name := range slots {
+		var l struct {
+			Case    string
+			PID     int
+			Started json.RawMessage
+		}
+		raw, e := read(root, name, "")
+		if e != nil || len(raw) == 0 || json.Unmarshal(raw, &l) != nil || !caseID.MatchString(l.Case) {
+			continue // No identifiable run. The global stop holds.
+		}
+		ours, e := stopRelay(cases, l.Case, now, func() bool { return lockAlive(l.PID, l.Started) })
+		if ours && !slices.Contains(placed, l.Case) {
+			placed = append(placed, l.Case)
+		}
+		failed = errors.Join(failed, e) // The other runs must stop all the same.
 	}
-	raw, e := read(root, "LOCK", "")
-	if e != nil || len(raw) == 0 || json.Unmarshal(raw, &l) != nil || !caseID.MatchString(l.Case) {
-		return placed, nil // No identifiable run. The global stop holds.
-	}
+	return placed, errors.Join(failed, save())
+}
+
+// stopRelay asks the relay of one run to stop and reports whether it placed the request.
+func stopRelay(cases *os.Root, id string, now func() time.Time, alive func() bool) (bool, error) {
 	if cases == nil {
-		return placed, ErrBlocked
+		return false, ErrBlocked
 	}
-	folder, e := cases.OpenRoot(l.Case)
+	folder, e := cases.OpenRoot(id)
 	if e != nil {
-		return placed, ErrBlocked
+		return false, ErrBlocked
 	}
 	defer folder.Close()
-	if !lockAlive(l.PID, l.Started) && !present(folder, "relay/RUNNING") {
-		return placed, nil
+	if !alive() && !present(folder, "relay/RUNNING") {
+		return false, nil
 	}
 	if e = folder.MkdirAll("relay", 0700); e != nil {
-		return placed, e
+		return false, e
 	}
 	f, e := folder.OpenFile("relay/STOP", os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
 	if errors.Is(e, os.ErrExist) {
-		return placed, nil // Someone else's stop is not ours to clear later.
+		return false, nil // Someone else's stop is not ours to clear later.
 	}
 	if e != nil {
-		return placed, e
+		return false, e
 	}
 	_, e = f.WriteString(now().Format(stampLayout))
-	e = errors.Join(e, f.Close())
-	if !slices.Contains(placed, l.Case) {
-		placed = append(placed, l.Case)
-	}
-	return placed, errors.Join(e, save())
+	return true, errors.Join(e, f.Close())
 }
 
 // Resume clears only the relay stops that Stop placed, then the global stop.
@@ -141,6 +150,10 @@ func Resume(root, cases *os.Root) ([]string, error) {
 // ReleaseHold records the release in both journals before removing the hold,
 // so a failure leaves the case held.
 func ReleaseHold(root, cases *os.Root, id, note string, now func() time.Time) error {
+	return journalTurn(root, func() error { return releaseHold(root, cases, id, note, now) })
+}
+
+func releaseHold(root, cases *os.Root, id, note string, now func() time.Time) error {
 	if root == nil || cases == nil || now == nil || !caseID.MatchString(id) {
 		return ErrBlocked
 	}

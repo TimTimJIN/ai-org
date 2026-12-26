@@ -12,6 +12,15 @@ import (
 
 var setRelayFileInfo = syscall.NewLazyDLL("kernel32.dll").NewProc("SetFileInformationByHandle")
 
+// known lists the only names this package ever closes.
+func known(record string) bool {
+	switch record {
+	case "RUNNING", "PENDING", "LOCK", "LOCK-2", "LOCK-3":
+		return true
+	}
+	return false
+}
+
 // Verify and mark the same exclusive handle for deletion. A replacement
 // must never be removed by a later path-based unlink.
 func Release(dir *os.Root, name string, original os.FileInfo, lock []byte) (ok bool) {
@@ -41,7 +50,7 @@ func Pin(dir *os.Root, name string, original os.FileInfo, lock []byte) *os.File 
 	return checkedRecordHandle(dir, name, original, lock, syscall.GENERIC_READ, syscall.FILE_SHARE_READ)
 }
 func checkedRecordHandle(dir *os.Root, record string, original os.FileInfo, lock []byte, access, share uint32) *os.File {
-	if dir == nil || original == nil || (record != "RUNNING" && record != "LOCK" && record != "PENDING") {
+	if dir == nil || original == nil || !known(record) {
 		return nil
 	}
 	path := filepath.Join(dir.Name(), record)

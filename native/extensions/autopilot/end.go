@@ -20,6 +20,10 @@ type endRecord struct {
 
 // EndPending records failures and stops too. No position advances here.
 func EndPending(root, cases *os.Root, id, run string, owner int, data []byte) error {
+	return journalTurn(root, func() error { return endPending(root, cases, id, run, owner, data) })
+}
+
+func endPending(root, cases *os.Root, id, run string, owner int, data []byte) error {
 	var end endRecord
 	data = bytes.TrimSpace(data)
 	if owner <= 0 || !caseID.MatchString(id) || !stepID.MatchString(run) || !uniqueObject(data) || decode(data, &end) != nil || bytes.ContainsAny(data, "\r\n") {

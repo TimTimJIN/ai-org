@@ -136,7 +136,7 @@ func (r release) idle(fn func() error) error {
 		if e != nil || !slices.Equal(names, again) {
 			return busy
 		}
-		for _, p := range []string{"autopilot/LOCK", "relay/LOCK"} {
+		for _, p := range []string{"autopilot/LOCK", "autopilot/LOCK-2", "autopilot/LOCK-3", "relay/LOCK"} {
 			if _, e := os.Lstat(filepath.Join(r.Data, p)); !errors.Is(e, fs.ErrNotExist) {
 				return busy
 			}

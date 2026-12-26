@@ -18,7 +18,7 @@ func commandHelp(args []string) (string, bool) {
 		return "", false
 	}
 	if len(args) == 1 {
-		return "使い方: ai-org <コマンド> [引数]\n案件操作: start / status / guard / pause-ack / finish / report / attention / acceptance / template / intake / batch / preview\n上記の詳細は ai-org <コマンド> --help\nその他: create / queue-draft / draft-status / confirm-draft / search / details / comment / acknowledge / handoff / snapshot / review-note / recover / work-state / confirm-direction / history / knowledge / desktop / autopilot / relay / mcp / dev", true
+		return "使い方: ai-org <コマンド> [引数]\n案件操作: start / status / guard / pause-ack / finish / report / attention / acceptance / template / intake / batch / preview / allocate\n上記の詳細は ai-org <コマンド> --help\nその他: create / queue-draft / draft-status / confirm-draft / search / details / comment / acknowledge / handoff / snapshot / review-note / recover / work-state / confirm-direction / history / knowledge / desktop / autopilot / relay / mcp / dev", true
 	}
 	const shared = " --case <案件ID> [--token-file <ファイル>]"
 	prefix := "使い方: ai-org " + args[0]
@@ -35,6 +35,8 @@ func commandHelp(args []string) (string, bool) {
 		return prefix + " [--out <ファイル>] [--include-status]", true
 	case "attention":
 		return prefix + " [--json]", true
+	case "allocate":
+		return prefix + " --file <担当者と利用枠の JSON> [--essential] [--implementer <担当者>] [--previous <前回の担当者>] [--reviewers 1-3] [--max-age 30m]", true
 	case "batch":
 		return prefix + " --request <依頼文のファイル> --record <分割の JSON> [--answers <回答のファイル>] [--queue]", true
 	case "preview":
@@ -54,7 +56,7 @@ func mixedHelp(args []string) bool {
 		return false
 	}
 	switch args[0] {
-	case "start", "status", "guard", "pause-ack", "finish", "report", "attention", "acceptance", "template", "intake", "batch", "preview":
+	case "start", "status", "guard", "pause-ack", "finish", "report", "attention", "acceptance", "template", "intake", "batch", "preview", "allocate":
 		return slices.Contains(args[1:], "--help") || slices.Contains(args[1:], "-h")
 	}
 	return false

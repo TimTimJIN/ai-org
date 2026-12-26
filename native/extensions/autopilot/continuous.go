@@ -65,7 +65,7 @@ func (c Continuous) Drain(ctx context.Context) (err error) {
 		return invalid
 	}
 	blocked := func() bool {
-		return ctx.Err() != nil || present(c.Root, "STOP") || held(c.Root, c.Case) || present(c.Root, "LOCK")
+		return ctx.Err() != nil || present(c.Root, "STOP") || held(c.Root, c.Case) || len(taken(c.Root)) != 0
 	}
 	if blocked() {
 		return ErrBlocked

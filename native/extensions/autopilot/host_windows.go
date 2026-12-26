@@ -10,6 +10,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"syscall"
 	"time"
 )
@@ -46,26 +47,50 @@ func exclusiveRecord(root *os.Root, name string, data []byte) (os.FileInfo, erro
 	return st, nil
 }
 
+// releaseSlot retries because another turn may be reading the slot at that moment.
+func releaseSlot(root *os.Root, name string, original os.FileInfo, lock []byte) bool {
+	for end := time.Now().Add(2 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+		if receipt.Release(root, name, original, lock) {
+			return true
+		}
+		if st, e := root.Lstat(name); e != nil || !os.SameFile(st, original) || time.Now().After(end) {
+			return false // Gone or replaced: not ours any more.
+		}
+	}
+}
+
+// acquire reserves the scheduler for a queue run, which tolerates no other run.
 func (h QueueHost) acquire(at time.Time, run, result string) (owned, release func() bool, err error) {
+	return h.acquireSlot(slots[0], "", 1, at, run, result)
+}
+
+// acquireSlot creates one slot and then looks at the others. Of two processes that
+// do so at once, at least the later one sees the other and gives its slot back.
+func (h QueueHost) acquireSlot(name, project string, parallel int, at time.Time, run, result string) (owned, release func() bool, err error) {
 	proc, e := syscall.GetCurrentProcess()
 	var created, exit, kernel, user syscall.Filetime
 	if e != nil || syscall.GetProcessTimes(proc, &created, &exit, &kernel, &user) != nil {
 		return nil, nil, ErrBlocked
 	}
 	started := uint64(created.HighDateTime)<<32 | uint64(created.LowDateTime)
-	lock, e := json.Marshal(map[string]any{"case": h.Case, "run_id": run, "pid": os.Getpid(), "started": started, "day": at.Format("2006-01-02"), "at": at.Format("2006-01-02T15:04:05"), "result_file": result})
+	lock, e := json.Marshal(map[string]any{"case": h.Case, "run_id": run, "pid": os.Getpid(), "started": started, "day": at.Format("2006-01-02"), "at": at.Format("2006-01-02T15:04:05"), "result_file": result, "project": project})
 	if e != nil {
 		return nil, nil, ErrBlocked
 	}
-	original, e := exclusiveRecord(h.Root, "LOCK", lock)
+	original, e := exclusiveRecord(h.Root, name, lock)
 	if e != nil {
 		return nil, nil, ErrBlocked
 	}
 	owned = func() bool {
-		f := receipt.Pin(h.Root, "LOCK", original, lock)
+		f := receipt.Pin(h.Root, name, original, lock)
 		return f != nil && f.Close() == nil
 	}
-	release = func() bool { return receipt.Release(h.Root, "LOCK", original, lock) }
+	release = func() bool { return releaseSlot(h.Root, name, original, lock) }
+	others := slices.DeleteFunc(taken(h.Root), func(s slot) bool { return s.name == name })
+	if occupied(others, h.Case, project, parallel) {
+		release()
+		return nil, nil, ErrBlocked
+	}
 	return owned, release, nil
 }
 
@@ -317,14 +342,43 @@ func (h QueueHost) holdFor(job Invocation, kind, reason string) error {
 
 // ScheduledReservation binds the ordinary scheduler to the same exclusive
 // file and identity-checked release as queue operations. No relay is started.
-func ScheduledReservation(root *os.Root, id string) (func() error, func() (func() error, error)) {
-	return ScheduledGuard(func() (Controls, error) { return ObserveControls(root, id) }, func() (func() bool, func() bool, error) {
+// Before it is made, any run that rules this one out counts as the lock. After
+// that, later runs give way to this one, so only its own slot counts.
+func ScheduledReservation(root *os.Root, id, project string) (func() error, func() (func() error, error)) {
+	mine := ""
+	return ScheduledGuard(func() (Controls, error) {
+		c, err := ObserveControls(root, id)
+		if err != nil {
+			return c, err
+		}
+		if mine != "" {
+			c.Locked = present(root, mine)
+			return c, nil
+		}
+		parallel, err := parallelLimit(root)
+		c.Locked = err != nil || project == "" || occupied(taken(root), id, project, parallel)
+		return c, nil
+	}, func() (func() bool, func() bool, error) {
+		parallel, err := parallelLimit(root)
+		if err != nil {
+			return nil, nil, err
+		}
 		var nonce [12]byte
 		if _, err := rand.Read(nonce[:]); err != nil {
 			return nil, nil, err
 		}
 		at := time.Now()
 		run := at.Format("20060102-150405") + "-" + hex.EncodeToString(nonce[:])
-		return (QueueHost{Root: root, Case: id}).acquire(at, run, filepath.Join(root.Name(), "results", run+".json"))
+		for _, name := range slots {
+			if present(root, name) {
+				continue
+			}
+			owned, release, err := (QueueHost{Root: root, Case: id}).acquireSlot(name, project, parallel, at, run, filepath.Join(root.Name(), "results", run+".json"))
+			if err == nil {
+				mine = name
+			}
+			return owned, release, err
+		}
+		return nil, nil, ErrBlocked
 	})
 }

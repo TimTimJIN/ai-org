@@ -102,13 +102,8 @@ func relayRun(args []string, out io.Writer) error {
 	}
 	run := os.Getenv("AI_ORG_AUTOPILOT_RUN")
 	folder := filepath.Join(filepath.Dir(cases), "autopilot")
-	b, err := os.ReadFile(filepath.Join(folder, "LOCK"))
-	var lock struct {
-		Run  string `json:"run_id"`
-		PID  int
-		Case string
-	}
-	if err != nil || json.Unmarshal(b, &lock) != nil || run == "" || lock.Run != run || lock.PID != os.Getppid() || lock.Case == "" {
+	id, err := autopilot.Reserved(folder, run, os.Getppid())
+	if err != nil {
 		return errors.New("中継は自動運転の予約からだけ始められます。")
 	}
 	value := func(name string) string {
@@ -119,7 +114,7 @@ func relayRun(args []string, out io.Writer) error {
 		}
 		return ""
 	}
-	if value("--case") != lock.Case || !strings.EqualFold(value("--result-file"), filepath.Join(folder, "results", run+".json")) {
+	if value("--case") != id || !strings.EqualFold(value("--result-file"), filepath.Join(folder, "results", run+".json")) {
 		return errors.New("中継の案件または結果の場所が予約と違います。")
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)

@@ -53,6 +53,9 @@ func JournalScheduled(ctx context.Context, budget time.Duration, begin func() er
 		}
 	}()
 	if e := begin(); e != nil {
+		if errors.Is(e, errNoRoom) {
+			held = true // Nothing was written or started, so there is nothing to hold.
+		}
 		return e // The write may be partial: hold, but do not simulate or end.
 	}
 	defer func() {

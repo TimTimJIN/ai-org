@@ -140,7 +140,7 @@ func inspect(root *os.Root, id string, at time.Time, staging bool, expectedPendi
 // LockedBy is used for the second pass, after the Python host took the existing global lock.
 func LockedBy(root *os.Root, id, run string) bool {
 	if run == "" {
-		return !present(root, "LOCK")
+		return len(taken(root)) == 0
 	}
 	b, e := read(root, "LOCK", "")
 	var lock struct {

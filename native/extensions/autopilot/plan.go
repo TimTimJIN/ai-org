@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"regexp"
+	"slices"
 	"sort"
 	"time"
 	"unicode/utf8"
@@ -27,6 +28,8 @@ type limits struct {
 	Run     int      `json:"run_minutes"`
 	Turn    int      `json:"turn_minutes"`
 	Reviews int      `json:"max_reviews"`
+	// Parallel is how many cases may run at once.
+	Parallel int `json:"max_parallel"`
 }
 type entry struct {
 	Case    string  `json:"case"`
@@ -63,7 +66,7 @@ func decode(b []byte, x any) error {
 	return nil
 }
 func parseLimits(b []byte) (limits, error) {
-	l := limits{[]window{{"23:00", "07:00", "unattended"}}, 6, 360, 3, 60, 30, 3}
+	l := limits{[]window{{"23:00", "07:00", "unattended"}}, 6, 360, 3, 60, 30, 3, 1}
 	if len(b) > 0 {
 		var obj map[string]json.RawMessage
 		if !configObject(b) || json.Unmarshal(b, &obj) != nil || obj == nil {
@@ -91,7 +94,7 @@ func parseLimits(b []byte) (limits, error) {
 			return l, invalid
 		}
 	}
-	if l.Windows == nil || len(l.Windows) > 12 || l.Runs < 0 || l.Runs > 48 || l.PerCase < 0 || l.PerCase > 48 || l.Minutes < 0 || l.Minutes > 1440 || l.Run < 5 || l.Run > 240 || l.Turn < 5 || l.Turn > 120 || l.Reviews < 1 || l.Reviews > 10 {
+	if l.Windows == nil || len(l.Windows) > 12 || l.Parallel < 1 || l.Parallel > len(slots) || l.Runs < 0 || l.Runs > 48*l.Parallel || l.PerCase < 0 || l.PerCase > 48 || l.Minutes < 0 || l.Minutes > 1440*l.Parallel || l.Run < 5 || l.Run > 240 || l.Turn < 5 || l.Turn > 120 || l.Reviews < 1 || l.Reviews > 10 {
 		return l, invalid
 	}
 	for _, w := range l.Windows {
@@ -230,7 +233,7 @@ func ObserveControls(root *os.Root, id string) (Controls, error) {
 	if root == nil || !caseID.MatchString(id) {
 		return Controls{}, invalid
 	}
-	return Controls{present(root, "STOP"), held(root, id), present(root, "LOCK"), present(root, "continuous-"+id+".lock")}, nil
+	return Controls{present(root, "STOP"), held(root, id), len(taken(root)) != 0, present(root, "continuous-"+id+".lock")}, nil
 }
 
 // Blocked repeats the scheduler checks after the potentially slow Git check.
@@ -275,15 +278,16 @@ func preview(root *os.Root, at time.Time, eligible func(string, string) bool, ve
 		d.Why = "stop"
 		return d, nil
 	}
-	if present(root, "LOCK") {
+	others := taken(root)
+	b, e := read(root, "limits.json", "{}")
+	var l limits
+	if e == nil {
+		l, e = parseLimits(b)
+	}
+	if len(others) != 0 && (e != nil || len(others) >= l.Parallel || slices.ContainsFunc(others, func(s slot) bool { return s.Case == "" })) {
 		d.Why = "lock"
 		return d, nil
 	}
-	b, e := read(root, "limits.json", "{}")
-	if e != nil {
-		return d, e
-	}
-	l, e := parseLimits(b)
 	if e != nil {
 		return d, e
 	}
@@ -320,8 +324,12 @@ func preview(root *os.Root, at time.Time, eligible func(string, string) bool, ve
 		// The project probe can take time. Re-read stop, hold and occupancy
 		// before returning a candidate. Confirm still performs its own check.
 		due := mode != "" && per[item.Case] < l.PerCase
-		ready := item.Enabled && due && eligible != nil && !Blocked(root, item.Case) && eligible(item.Case, item.Project)
-		if !policy.CanRun(item.Enabled, due, ready, Blocked(root, item.Case)) {
+		blocked := func() bool {
+			c, e := ObserveControls(root, item.Case)
+			return e != nil || c.Stopped || c.Held || c.Continuous || occupied(taken(root), item.Case, item.Project, l.Parallel)
+		}
+		ready := item.Enabled && due && eligible != nil && !blocked() && eligible(item.Case, item.Project)
+		if !policy.CanRun(item.Enabled, due, ready, blocked()) {
 			d.Skipped = append(d.Skipped, item.Case)
 			continue
 		}

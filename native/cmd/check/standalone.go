@@ -31,6 +31,18 @@ func cleanRouteDir(dir string) bool {
 	return true
 }
 
+// launcherDir prefers the launcher of Git for Windows, which finds sh by itself.
+// A Git Bash caller finds mingw64\bin first, where git cannot start any hook.
+func launcherDir(dir string) string {
+	if strings.EqualFold(filepath.Base(dir), "bin") && strings.EqualFold(filepath.Base(filepath.Dir(dir)), "mingw64") {
+		cmd := filepath.Join(filepath.Dir(filepath.Dir(dir)), "cmd")
+		if _, err := os.Stat(filepath.Join(cmd, "git.exe")); err == nil {
+			return cmd
+		}
+	}
+	return dir
+}
+
 // Limit executable discovery for this test process and its children only.
 // This is not a sandbox against absolute paths or an inventory of installed software.
 func standalone() {
@@ -41,7 +53,7 @@ func standalone() {
 		if err != nil || !filepath.IsAbs(path) {
 			panic("missing " + tool)
 		}
-		dirs = append(dirs, filepath.Dir(path))
+		dirs = append(dirs, launcherDir(filepath.Dir(path)))
 	}
 	system := filepath.Join(os.Getenv("SystemRoot"), "System32")
 	if !filepath.IsAbs(system) {
