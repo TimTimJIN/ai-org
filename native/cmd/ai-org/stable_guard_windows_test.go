@@ -43,15 +43,15 @@ func testStableGitGuards(t *testing.T, exe, guardSource string) {
 		t.Fatal(err, string(out))
 	}
 	wrapper := read(filepath.Join(guardSource, "../forward/guard.sh"))
-	result := filepath.Join(base, "seen")
 	token := os.Getenv("AI_ORG_TOKEN_FILE")
 	if token == "" {
 		t.Fatal("expected fixture claim")
 	}
 	input := filepath.Join(base, "input")
 	write(input, []byte("synthetic input\n"))
-	runHook := func(name, claim string, allowed, called bool) {
+	runHook := func(t *testing.T, name, claim string, allowed, called bool) {
 		t.Helper()
+		result := filepath.Join(base, "seen-"+name)
 		c := exec.Command("git", "-c", "core.hooksPath="+hooks, "-c", "ai-org.chainHooksPath="+chain, "hook", "run", "--to-stdin="+input, name, "--", "first argument", "last")
 		c.Env = append(os.Environ(), "AI_ORG_TOKEN_FILE="+claim, "SYNTH_MARK="+filepath.ToSlash(result))
 
@@ -74,20 +74,30 @@ func testStableGitGuards(t *testing.T, exe, guardSource string) {
 	for _, name := range []string{"pre-commit", "prepare-commit-msg", "pre-merge-commit", "pre-applypatch", "pre-push"} {
 		write(filepath.Join(hooks, name), wrapper)
 		write(filepath.Join(chain, name), script)
-		runHook(name, "", false, false)
-		runHook(name, token, true, true)
+		runHook(t, name, "", false, false)
+		runHook(t, name, token, true, true)
 		write(filepath.Join(chain, name), append(script, []byte("exit 1\n")...))
-		runHook(name, token, false, true)
+		runHook(t, name, token, false, true)
 	}
-	for _, name := range []string{"applypatch-msg", "commit-msg", "post-applypatch", "post-checkout", "post-commit", "post-merge", "post-receive", "post-rewrite", "post-update", "pre-auto-gc", "pre-rebase", "pre-receive", "proc-receive", "push-to-checkout", "update"} {
-		write(filepath.Join(hooks, name), wrapper)
-		write(filepath.Join(scripts, name), read(filepath.Join(guardSource, "../../../extensions/dev/githooks", name)))
-		write(filepath.Join(chain, name), script)
-		runHook(name, "", true, true)
-		write(filepath.Join(chain, name), append(script, []byte("exit 1\n")...))
-		runHook(name, "", false, true)
-	}
+	// These hooks check no claim and use files of their own, so a few run at a time.
+	slots := make(chan struct{}, 4)
+	t.Run("Chained", func(t *testing.T) {
+		for _, name := range []string{"applypatch-msg", "commit-msg", "post-applypatch", "post-checkout", "post-commit", "post-merge", "post-receive", "post-rewrite", "post-update", "pre-auto-gc", "pre-rebase", "pre-receive", "proc-receive", "push-to-checkout", "update"} {
+			t.Run(name, func(t *testing.T) {
+				t.Parallel()
+				slots <- struct{}{}
+				defer func() { <-slots }()
+				write(filepath.Join(hooks, name), wrapper)
+				write(filepath.Join(scripts, name), read(filepath.Join(guardSource, "../../../extensions/dev/githooks", name)))
+				write(filepath.Join(chain, name), script)
+				runHook(t, name, "", true, true)
+				write(filepath.Join(chain, name), append(script, []byte("exit 1\n")...))
+				runHook(t, name, "", false, true)
+			})
+		}
+	})
+
 	write(ptr, []byte(filepath.Join(base, "v2.0.0")))
-	runHook("pre-push", token, false, false)
-	runHook("post-commit", token, false, false)
+	runHook(t, "pre-push", token, false, false)
+	runHook(t, "post-commit", token, false, false)
 }

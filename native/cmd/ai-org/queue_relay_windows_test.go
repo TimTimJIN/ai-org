@@ -275,8 +275,16 @@ func TestQueueRelayStep(t *testing.T) {
 func checkRelayBinding(t *testing.T, project, id string) {
 	state, err := dev.ReadLaunchState(project)
 	check(t, err)
+	// Few at a time: the child processes have time limits.
+	slots := make(chan struct{}, 4)
 	for _, mode := range []string{"clean", "fingerprint", "wrong-case", "busy", "dirty", "pause", "revoked", "interloper", "retasked", "advanced", "second", "stale", "no-selection", "pending-selection", "tick-ok", "frame-ok", "frame-withdraw", "frame-lost", "frame-wrong-key", "frame-unsigned", "frame-truncated", "frame-trailing", "frame-exit", "frame-hang", "frame-bad-issuer", "tick-wrong-key", "tick-lost-proof", "tick-read-error", "tick-other-project", "tick-other-revision", "tick-case-only", "tick-no-source", "tick-unverified", "tick-expired", "tick-withdraw", "tick-preview", "tick-other", "tick-extra", "tick-unapproved", "tick-wrong-index", "tick-stop", "tick-cancel", "tick-denied", "tick-stale", "tick-git", "tick-missing", "tick-midnight", "tick-preview-rollover"} {
 		t.Run(mode, func(t *testing.T) {
+			// Only "dirty" changes the shared project. It runs alone, before the others resume.
+			if mode != "dirty" {
+				t.Parallel()
+				slots <- struct{}{}
+				defer func() { <-slots }()
+			}
 			id := id
 			dir := t.TempDir()
 			open := func(name string) *os.Root {
