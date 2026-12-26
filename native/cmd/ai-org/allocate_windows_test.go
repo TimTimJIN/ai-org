@@ -52,8 +52,15 @@ func TestAllocate(t *testing.T) {
 	}
 	home := t.TempDir()
 	t.Setenv("CODEX_HOME", home)
+	began := -30 * time.Minute
+	signed := func(d time.Duration) {
+		name := filepath.Join(home, "auth.json")
+		putFile(t, name, "")
+		check(t, os.Chtimes(name, time.Now().Add(d), time.Now().Add(d)))
+	}
+	signed(-2 * time.Hour)
 	record := func(day string, read time.Duration, used string, more string) {
-		putFile(t, filepath.Join(home, "sessions", "2026", "01", day, "log.jsonl"), `{"type":"other","payload":{"text":"rate_limits private words"}}`+"\n"+
+		putFile(t, filepath.Join(home, "sessions", "2026", "01", day, "log.jsonl"), fmt.Sprintf(`{"type":"session_meta","payload":{"timestamp":%q}}`, at(began))+"\n"+`{"type":"other","payload":{"text":"rate_limits private words"}}`+"\n"+
 			fmt.Sprintf(`{"timestamp":%q,"type":"event_msg","payload":{"type":"token_count","rate_limits":{"primary":{"used_percent":%s,"window_minutes":10080,"resets_at":%d},"secondary":null}}}`, at(read), used, time.Now().Add(time.Hour).Unix())+"\n"+more)
 	}
 	if run([]string{"allocate", "--file", file, "--codex", "two"}, &bytes.Buffer{}) == nil {
@@ -74,11 +81,31 @@ func TestAllocate(t *testing.T) {
 		t.Fatal("skipped a broken record")
 	}
 	record("03", -2*time.Minute, "5", "")
-	putFile(t, filepath.Join(home, "auth.json"), "") // Signed in after the reading.
-	if run([]string{"allocate", "--file", file, "--codex", "two"}, &bytes.Buffer{}) == nil {
-		t.Fatal("record of an earlier sign-in")
+	refuse := func(why string) {
+		t.Helper()
+		if run([]string{"allocate", "--file", file, "--codex", "two"}, &bytes.Buffer{}) == nil {
+			t.Fatal(why)
+		}
 	}
+	signed(0)
+	refuse("record of an earlier sign-in")
+	signed(-10 * time.Minute) // The reading is newer, but its session is not.
+	refuse("session of an earlier sign-in")
+	began = -5 * time.Minute
+	record("02", -time.Minute, "79.5", "")
+	if d := ask("--codex", "two"); d.Agents[1].Level != "saving" {
+		t.Fatal("session after the sign-in", d)
+	}
+	name := filepath.Join(home, "sessions", "2026", "01", "02", "log.jsonl")
+	raw, err := os.ReadFile(name)
+	check(t, err)
+	_, rest, _ := bytes.Cut(raw, []byte("\n"))
+	putFile(t, name, string(rest))
+	refuse("no start of the session")
+	putFile(t, name, string(raw))
 	check(t, os.Remove(filepath.Join(home, "auth.json")))
+	refuse("no sign-in to compare with")
+	signed(-2 * time.Hour)
 	if run([]string{"allocate", "--file", file, "--codex", "nobody"}, &bytes.Buffer{}) == nil {
 		t.Fatal("unknown agent")
 	}
