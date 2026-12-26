@@ -86,6 +86,7 @@ var extensionImports = map[string][]string{
 	"desktop":   {"internal/casestore", "internal/catalog", "internal/editing"},
 	"dev":       {"internal/casestore", "internal/editing", "extensions/dev/branchbind"},
 	"mcp":       {"internal/casestore", "internal/catalog", "internal/editing"},
+	"progress":  {"internal/allocate", "internal/casestore", "internal/catalog", "internal/editing"},
 	"relay":     {"internal/receipt", "internal/casestore", "internal/editing"},
 }
 
@@ -144,7 +145,7 @@ func TestBoundaries(t *testing.T) {
 	if err := inspectLayers("extensions", extensionPolicy); err != nil {
 		t.Fatal(err)
 	}
-	for _, m := range [][2]string{{"dev", "extensions/autopilot"}, {"relay", "extensions/dev"}, {"desktop", "extensions/mcp"}, {"mcp", "extensions/relay"}, {"autopilot", "internal/editing"}, {"dev", "cmd/ai-org"}, {"unknown", "internal/casestore"}} {
+	for _, m := range [][2]string{{"dev", "extensions/autopilot"}, {"relay", "extensions/dev"}, {"desktop", "extensions/mcp"}, {"desktop", "extensions/progress"}, {"progress", "extensions/relay"}, {"mcp", "extensions/relay"}, {"autopilot", "internal/editing"}, {"dev", "cmd/ai-org"}, {"unknown", "internal/casestore"}} {
 		if allow := extensionPolicy(m[0]); allow != nil && allow("ai-org/native/"+m[1]) {
 			t.Fatal("forbidden extension dependency", m)
 		}

@@ -85,7 +85,7 @@ func run(args []string, out io.Writer) error {
 	if mixedHelp(args) {
 		return errArguments
 	}
-	return dispatch(args, out, desktop.Run)
+	return dispatch(args, out, func(c catalog.Catalog) error { return desktop.Run(c, progressOverview(c.Cases)) })
 }
 
 func dispatch(args []string, out io.Writer, openDesktop func(catalog.Catalog) error) error {
@@ -126,6 +126,8 @@ func dispatch(args []string, out io.Writer, openDesktop func(catalog.Catalog) er
 		return knowledgeCommand(args[1:], out)
 	case "report":
 		return reportCommand(args, out)
+	case "progress":
+		return progressCommand(args, out)
 	case "attention":
 		return attentionCommand(args, out)
 	case "allocate":

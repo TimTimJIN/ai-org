@@ -57,6 +57,7 @@ type view struct {
 	detailLabel, writeLabel, ownerLabel                       uintptr
 	detail                                                    uintptr
 	details                                                   detailState
+	overview                                                  overviewState
 	instance, window, title, refresh, list, notice, font, dpi uintptr
 	data                                                      []catalog.BoardRow
 	pending                                                   <-chan boardResult
@@ -187,7 +188,7 @@ func (v *view) open() error {
 	v.refresh = v.create("BUTTON", "更新 (&R)", 0x50010001, v.window, 100)
 	v.list = v.create("LISTBOX", "案件とタスク", 0x50b10001, v.window, 102)
 	v.detailLabel = v.create("STATIC", "案件の詳細", 0x50000000, v.window, 112)
-	v.detail = v.create("EDIT", chooseCase, 0x50a10844, v.window, 104)
+	v.detail = v.create("EDIT", v.unselected(), 0x50a10844, v.window, 104)
 	v.comment.button = v.create("BUTTON", "コメントを書く (&C)", 0x50010000, v.window, 105)
 	v.writeLabel = v.create("STATIC", "コメント", 0x40000000, v.window, 113)
 	v.comment.field = v.create("EDIT", "", 0x40a11044, v.window, 106)
@@ -199,7 +200,7 @@ func (v *view) open() error {
 		return errors.New("一覧を準備できません。アプリを再起動してください。")
 	}
 	v.access.start()
-	v.access.name(v.detail, "案件の詳細")
+	v.nameDetail()
 	v.access.name(v.recovery.identity, "解除対象の編集権")
 	v.layout()
 	v.showPause()
@@ -295,11 +296,14 @@ func (v *view) replaceRows(rows []catalog.BoardRow) {
 	send(v.list, 0xb, 1, 0)
 	call("InvalidateRect", v.list, 0, 1)
 }
-func Run(c catalog.Catalog) error {
+
+// Run shows the board. overview gives the text for the time when no case is
+// selected. It runs outside the UI thread and may be nil.
+func Run(c catalog.Catalog, overview func() string) error {
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
 	call("SetProcessDPIAware")
-	v := &view{catalog: c}
+	v := &view{catalog: c, overview: overviewState{read: overview}}
 	defer v.close()
 	if err := v.open(); err != nil {
 		return err

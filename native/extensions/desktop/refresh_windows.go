@@ -83,6 +83,7 @@ func (v *view) step() {
 	}
 	v.tick()
 	v.finishDetail()
+	v.stepOverview()
 }
 func (v *view) timer(w uintptr) {
 	if w == boardTimer {

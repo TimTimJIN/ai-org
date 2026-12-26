@@ -53,10 +53,11 @@ func (v *view) selectDetail() {
 		d.text = ""
 		d.request = ""
 		if key == "" {
-			setText(v.detail, chooseCase)
+			setText(v.detail, v.unselected())
 		} else {
 			setText(v.detail, "詳細を読み込んでいます…")
 		}
+		v.nameDetail()
 	}
 	if d.pending != nil {
 		d.repeat = true
