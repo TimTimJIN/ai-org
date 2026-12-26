@@ -36,7 +36,7 @@ func commandHelp(args []string) (string, bool) {
 	case "attention":
 		return prefix + " [--json]", true
 	case "allocate":
-		return prefix + " --file <担当者と利用枠の JSON> [--essential] [--implementer <担当者>] [--previous <前回の担当者>] [--reviewers 1-3] [--max-age 30m]", true
+		return prefix + " --file <担当者と利用枠の JSON> [--essential] [--implementer <担当者>] [--previous <前回の担当者>] [--reviewers 1-3] [--max-age 30m] [--codex <Codex の担当者>]", true
 	case "batch":
 		return prefix + " --request <依頼文のファイル> --record <分割の JSON> [--answers <回答のファイル>] [--queue]", true
 	case "preview":

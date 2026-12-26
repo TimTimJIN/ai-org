@@ -98,7 +98,7 @@ func (s suiteSnapshot) parents(raw io.Reader, listing bool) (map[testID]bool, er
 		}
 		if e.Action == "output" {
 			name := strings.TrimSpace(e.Output)
-			if !listing || e.Test != "" || !strings.HasPrefix(name, "Test") {
+			if !listing || e.Test != "" || !strings.HasPrefix(name, "Test") && !strings.HasPrefix(name, "Fuzz") {
 				continue
 			}
 			if !token.IsIdentifier(name) {

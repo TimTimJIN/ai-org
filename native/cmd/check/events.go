@@ -139,7 +139,7 @@ func standaloneTests() {
 		return s
 	}
 	before := snapshot()
-	list := run("", "", 0, "go", "test", "-json", "-count=1", "-timeout=5m", "-list", "^Test", "./...")
+	list := run("", "", 0, "go", "test", "-json", "-count=1", "-timeout=5m", "-list", "^(Test|Fuzz)", "./...")
 	want, err := before.parents(strings.NewReader(list), true)
 	if err != nil {
 		panic(err)

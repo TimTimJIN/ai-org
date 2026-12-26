@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -48,6 +49,38 @@ func TestAllocate(t *testing.T) {
 	}
 	if d := ask("--essential"); d.Decision != "run" || d.Implementer != "one" || d.Agents[1].Level != "unknown" {
 		t.Fatal(d)
+	}
+	home := t.TempDir()
+	t.Setenv("CODEX_HOME", home)
+	record := func(day string, read time.Duration, used string, more string) {
+		putFile(t, filepath.Join(home, "sessions", "2026", "01", day, "log.jsonl"), `{"type":"other","payload":{"text":"rate_limits private words"}}`+"\n"+
+			fmt.Sprintf(`{"timestamp":%q,"type":"event_msg","payload":{"type":"token_count","rate_limits":{"primary":{"used_percent":%s,"window_minutes":10080,"resets_at":%d},"secondary":null}}}`, at(read), used, time.Now().Add(time.Hour).Unix())+"\n"+more)
+	}
+	if run([]string{"allocate", "--file", file, "--codex", "two"}, &bytes.Buffer{}) == nil {
+		t.Fatal("no record")
+	}
+	record("01", -time.Hour, "1", "")
+	record("02", -time.Minute, "79.5", `{"timestamp":"half "rate_limits"`)
+	save(usage("one", 50, -time.Minute))
+	if d := ask("--codex", "two"); d.Decision != "run" || d.Implementer != "one" || d.Agents[1].Level != "saving" {
+		t.Fatal(d)
+	}
+	record("03", -2*time.Minute, "5", "") // A later session, but an older reading.
+	if d := ask("--codex", "two"); d.Agents[1].Level != "saving" {
+		t.Fatal("older reading", d)
+	}
+	record("03", -time.Second, "101", "") // Unreadable, so nothing older may stand in for it.
+	if run([]string{"allocate", "--file", file, "--codex", "two"}, &bytes.Buffer{}) == nil {
+		t.Fatal("skipped a broken record")
+	}
+	record("03", -2*time.Minute, "5", "")
+	putFile(t, filepath.Join(home, "auth.json"), "") // Signed in after the reading.
+	if run([]string{"allocate", "--file", file, "--codex", "two"}, &bytes.Buffer{}) == nil {
+		t.Fatal("record of an earlier sign-in")
+	}
+	check(t, os.Remove(filepath.Join(home, "auth.json")))
+	if run([]string{"allocate", "--file", file, "--codex", "nobody"}, &bytes.Buffer{}) == nil {
+		t.Fatal("unknown agent")
 	}
 	for _, args := range [][]string{{"allocate"}, {"allocate", "--file", file, "x"}, {"allocate", "--file", file, "--reviewers", "4"}, {"allocate", "--file", file, "--max-age", "0s"}, {"allocate", "--file", file + "x"}} {
 		if run(args, &bytes.Buffer{}) == nil {

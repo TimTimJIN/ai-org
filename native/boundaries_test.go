@@ -47,7 +47,7 @@ func internalPolicy(layer string) importRule {
 		}
 	case "allocate":
 		return func(dep string) bool {
-			return dep == "time" || internalPolicy("intake")(dep)
+			return dep == "time" || dep == "strconv" || internalPolicy("intake")(dep)
 		}
 	case "casetemplate", "intake": // They judge values. The command reads and writes.
 		return func(dep string) bool {

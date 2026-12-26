@@ -14,6 +14,7 @@ func allocateCommand(args []string, out io.Writer) error {
 	f := flag.NewFlagSet("allocate", flag.ContinueOnError)
 	f.SetOutput(io.Discard)
 	file := f.String("file", "", "")
+	codex := f.String("codex", "", "")
 	age := f.Duration("max-age", 30*time.Minute, "")
 	var task allocate.Task
 	f.BoolVar(&task.Essential, "essential", false, "")
@@ -30,6 +31,19 @@ func allocateCommand(args []string, out io.Writer) error {
 	c, err := allocate.Parse(raw)
 	if err != nil {
 		return err
+	}
+	if *codex != "" {
+		home, err := codexHome()
+		if err != nil {
+			return err
+		}
+		rows, err := codexUsage(home, *codex)
+		if err != nil {
+			return err
+		}
+		if c, err = allocate.Merge(c, rows); err != nil {
+			return err
+		}
 	}
 	now := time.Now()
 	stamp := func(t time.Time) string {
