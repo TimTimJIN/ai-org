@@ -45,7 +45,7 @@ func fakeAI(dir string, args []string) error {
 	if err != nil {
 		return err
 	}
-	prompt := strings.ReplaceAll(string(b), "<あなたの会話用の一時フォルダー（scratchpad）>", dir)
+	prompt := string(b)
 	id := regexp.MustCompile(`relay-id: (\S+)`).FindStringSubmatch(prompt)[1]
 	claude := args[0] == "-p"
 	marker := "APPROVED"
@@ -75,6 +75,11 @@ func fakeAI(dir string, args []string) error {
 		if err = shell(command); err != nil {
 			return err
 		}
+		if claude && strings.Contains(command, " start --") {
+			if err = askGuard(prompt, args); err != nil {
+				return err
+			}
+		}
 	}
 	if !claude && marker == "READY_FOR_REVIEW" { // The relay holds the claim and commits.
 		if regexp.MustCompile("`[^`]* (start|finish) --").MatchString(prompt) || strings.Contains(prompt, ".token") {
@@ -93,6 +98,31 @@ func fakeAI(dir string, args []string) error {
 		return json.NewEncoder(os.Stdout).Encode(map[string]any{"result": reply, "session_id": "s1"})
 	}
 	return os.WriteFile(args[slices.Index(args, "-o")+1], []byte(reply), 0600)
+}
+
+// askGuard asks the edit guard as Claude Code does before it writes a file.
+func askGuard(prompt string, args []string) error {
+	at := slices.Index(args, "--session-id")
+	if at < 0 {
+		at = slices.Index(args, "--resume")
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	status := filepath.Join(strings.TrimSpace(regexp.MustCompile(`案件フォルダー: (.+)`).FindStringSubmatch(prompt)[1]), "STATUS.md")
+	for session, allowed := range map[string]bool{args[at+1]: true, "another-session": false} {
+		b, err := json.Marshal(map[string]any{"session_id": session, "tool_input": map[string]string{"file_path": status}})
+		if err != nil {
+			return err
+		}
+		cmd := exec.Command(exe, "dev", "claude-guard")
+		cmd.Stdin = strings.NewReader(string(b))
+		if out, err := cmd.CombinedOutput(); (err == nil) != allowed {
+			return fmt.Errorf("the edit guard answered %v for %s: %s", err, session, out)
+		}
+	}
+	return nil
 }
 
 // TestRelayChild is the relay program of TestRelayProgram.
@@ -184,7 +214,7 @@ func TestRelayProgram(t *testing.T) {
 		}
 	}
 	tokens, _ := filepath.Glob(filepath.Join(os.Getenv("TEMP"), "ai-org", "*"))
-	if more, _ := filepath.Glob(filepath.Join(dir, "*.token")); len(tokens)+len(more) != 0 {
+	if more, _ := filepath.Glob(filepath.Join(os.Getenv("TEMP"), "claude", "ai-org-relay", "*")); len(tokens)+len(more) != 0 {
 		t.Fatal("tokens left", tokens, more)
 	}
 }

@@ -3,6 +3,7 @@ package relay
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -73,7 +74,24 @@ func (c *CLI) claude(ctx context.Context, writes bool, prompt string) (string, e
 	args := []string{"-p", "--output-format", "json"}
 	var denied []string
 	if writes {
-		args = append(append(append(args, "--add-dir"), c.Writable...), "--permission-mode", "acceptEdits",
+		// The edit guard finds the claim by the conversation, and a conversation
+		// without the app is not told of a scratchpad. So the relay names both.
+		id := c.session
+		if id == "" {
+			id = newSession()
+			args = append(args, "--session-id", id)
+		}
+		dir := scratchpad(id)
+		if err := os.MkdirAll(dir, 0700); err != nil {
+			return "", err
+		}
+		defer func() { // Only empty folders go. A claim that was not returned stays.
+			if os.Remove(dir) == nil {
+				os.Remove(filepath.Dir(dir))
+			}
+		}()
+		prompt = strings.ReplaceAll(prompt, scratchpadMark, dir)
+		args = append(append(append(args, "--add-dir"), c.Writable...), dir, "--permission-mode", "acceptEdits",
 			"--allowedTools", "Read", "Edit", "Write", "Glob", "Grep", "Bash")
 	} else {
 		// The user's own settings may allow more, so this is not a full barrier.
@@ -116,6 +134,22 @@ func (c *CLI) claude(ctx context.Context, writes bool, prompt string) (string, e
 		return "", errors.New("Claude がエラーを返しました：" + clip(text, 300))
 	}
 	return text, nil
+}
+
+// scratchpadMark stands in a request for the scratchpad of the conversation.
+const scratchpadMark = "<あなたの会話用の一時フォルダー（scratchpad）>"
+
+// scratchpad is a folder the edit guard takes for that of the conversation.
+func scratchpad(session string) string {
+	return filepath.Join(os.TempDir(), "claude", "ai-org-relay", session, "scratchpad")
+}
+
+// newSession is a random UUID (version 4), the only form Claude Code accepts.
+func newSession() string {
+	var b [16]byte
+	rand.Read(b[:]) // Never fails.
+	b[6], b[8] = b[6]&0x0f|0x40, b[8]&0x3f|0x80
+	return fmt.Sprintf("%x-%x-%x-%x-%x", b[:4], b[4:6], b[6:8], b[8:10], b[10:])
 }
 
 func (c *CLI) codex(ctx context.Context, writes bool, prompt string) (string, error) {

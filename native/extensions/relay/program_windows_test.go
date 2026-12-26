@@ -151,7 +151,7 @@ func TestProgramFixThenApprove(t *testing.T) {
 	if !strings.Contains(string(b), "## ← 返答 Codex（") || !strings.Contains(string(b), "ここが違う") {
 		t.Error("transcript")
 	}
-	if b, _ = os.ReadFile(filepath.Join(f.folder, "events.jsonl")); !strings.Contains(string(b), "次の実装担当は Codex") || !strings.Contains(f.prompts[0], "（scratchpad）") {
+	if b, _ = os.ReadFile(filepath.Join(f.folder, "events.jsonl")); !strings.Contains(string(b), "次の実装担当は Codex") || !strings.Contains(f.prompts[0], `\scratchpad\ai-org-`) {
 		t.Error("the swap or the place of the token is not told")
 	}
 	if f.Run(t.Context(), "x") == nil || len(f.prompts) != 4 {

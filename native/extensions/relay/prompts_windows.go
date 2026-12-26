@@ -19,10 +19,10 @@ func (p *Program) agent(name string) string { return name + " relay " + p.run }
 func TokenFolder() string { return filepath.Join(os.TempDir(), "ai-org") }
 
 // token is where an agent keeps its claim. The edit guard of Claude Code only
-// looks into the scratchpad of its own conversation.
+// looks into the scratchpad of its own conversation, which CLI fills in.
 func (p *Program) token(name string) string {
 	if name == agentNames[claudeSide] {
-		return `<あなたの会話用の一時フォルダー（scratchpad）>\ai-org-` + p.Case + ".token"
+		return scratchpadMark + `\ai-org-` + p.Case + ".token"
 	}
 	return filepath.Join(TokenFolder(), "relay-"+p.run+"-codex.token")
 }

@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -169,7 +170,7 @@ func TestCLIConversation(t *testing.T) {
 					}
 				}
 				if side == claudeSide {
-					has(write, `--add-dir|C:\w 1|C:\w2|--permission-mode|acceptEdits|--allowedTools|Read|Edit|Write|Glob|Grep|Bash`)
+					has(write, `--add-dir|C:\w 1|C:\w2|`+os.TempDir(), `\scratchpad|--permission-mode|acceptEdits|--allowedTools|Read|Edit|Write|Glob|Grep|Bash`)
 					lacks(write, "--resume")
 					has(read, "|Bash(git diff:*)|", "--disallowedTools|Edit|Write|NotebookEdit", "--resume|s1")
 					lacks(read, "acceptEdits", "--add-dir")
@@ -199,6 +200,56 @@ func TestCLIConversation(t *testing.T) {
 	}
 	if left, _ := filepath.Glob(filepath.Join(os.TempDir(), "ai-org-relay-*", "reply.txt")); len(left) != 0 {
 		t.Error("reply files were left behind")
+	}
+}
+
+// The claim must be where the edit guard looks: in a folder named after the
+// conversation, also when the implementer continues one begun as a reviewer.
+func TestCLIScratchpad(t *testing.T) {
+	temp := t.TempDir()
+	t.Setenv("TMP", temp)
+	t.Setenv("TEMP", temp)
+	c, calls := newFake(t, claudeSide, "", true)
+	run, kept := c.Run, true
+	c.Run = func(ctx context.Context, dir string, argv, env []string, input string, out, problems io.Writer) error {
+		if folder, ok := strings.CutPrefix(input, "token: "); ok {
+			if info, err := os.Stat(folder); err != nil || !info.IsDir() {
+				t.Error("no scratchpad", err)
+			}
+			if kept {
+				if err := os.WriteFile(filepath.Join(folder, "x.token"), nil, 0600); err != nil {
+					t.Error(err)
+				}
+			}
+		}
+		return run(ctx, dir, argv, env, input, out, problems)
+	}
+	for _, step := range []string{"implement", "review", "implement"} {
+		if _, err := c.Send(t.Context(), Target{Step: step, Endpoint: claudeSide}, map[bool]string{true: "token: "}[step == "implement"]+scratchpadMark); err != nil {
+			t.Fatal(err)
+		}
+		kept = false
+	}
+	got := calls()
+	at := slices.Index(got[0].Args, "--session-id")
+	if at < 0 || slices.Contains(got[1].Args, "--session-id") || slices.Contains(got[2].Args, "--session-id") {
+		t.Fatal("the conversation is named once, when it begins")
+	}
+	id := got[0].Args[at+1]
+	if !regexp.MustCompile("^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$").MatchString(id) || newSession() == id {
+		t.Fatal(id)
+	}
+	for i, session := range map[int]string{0: id, 2: "s1"} { // The fake answers as s1.
+		folder := filepath.Join(temp, "claude", "ai-org-relay", session, "scratchpad")
+		if got[i].Input != "token: "+folder || !slices.Contains(got[i].Args, folder) {
+			t.Error(i, got[i].Input)
+		}
+		if _, err := os.Stat(filepath.Dir(folder)); (err == nil) != (i == 0) {
+			t.Error("only a folder that still holds a claim stays", i, err)
+		}
+	}
+	if !strings.Contains(got[1].Input, scratchpadMark) {
+		t.Error("a reviewer was given a scratchpad")
 	}
 }
 
