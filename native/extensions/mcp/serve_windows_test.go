@@ -231,3 +231,47 @@ func TestConsole(t *testing.T) {
 	}
 	f.holds("nothing more", "(SELECT count(*) FROM jobs)=1 AND NOT EXISTS(SELECT 1 FROM oauth WHERE kind='pc_pending')")
 }
+
+// A setup that names no usable owner makes no server.
+func TestRemoteRefusesOwner(t *testing.T) {
+	f := newRemote(t)
+	path, _ := f.written()
+	s, err := openApprovals(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = s.remote(); err != nil {
+		t.Fatal(err)
+	}
+	s.Config.Owner.Domain = ""
+	if r, err := s.remote(); err == nil || r != nil {
+		t.Error("a server without an owner", err)
+	}
+}
+
+// The person at the window never reads that something was done when it was not.
+func TestConsoleFailures(t *testing.T) {
+	f := newRemote(t)
+	path, _ := f.written()
+	c, err := LoadConfig(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.Config = c
+	say := func(answer string) (string, error) {
+		var out strings.Builder
+		err := Console(context.Background(), path, strings.NewReader(f.propose(f.ask).Code+"\n"+answer+"\n"), &out)
+		return out.String(), err
+	}
+	f.change("CREATE TRIGGER fail BEFORE INSERT ON audit WHEN NEW.actor='local-operator' BEGIN SELECT RAISE(ABORT,'fail'); END")
+	for _, answer := range []string{"APPROVE", "no"} {
+		out, err := say(answer)
+		if err == nil || !strings.Contains(out, "APPROVE と入力") || strings.Contains(out, "承認しました") || strings.Contains(out, "中止しました") {
+			t.Error(answer, out, err)
+		}
+		if approving := answer == "APPROVE"; approving != (err != nil && strings.Contains(err.Error(), "承認できませんでした")) {
+			t.Error(answer, err)
+		}
+		f.holds("nothing started, the request still waits", "NOT EXISTS(SELECT 1 FROM jobs) AND EXISTS(SELECT 1 FROM oauth WHERE kind='pc_pending')")
+	}
+}
