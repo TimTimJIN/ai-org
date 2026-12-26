@@ -1,0 +1,133 @@
+{
+ "Caps": [
+  {
+   "Key": {
+    "Package": "cmd/ai-org",
+    "Receiver": "",
+    "Name": "sessionCommand",
+    "Literal": false
+   },
+   "Value": 38
+  },
+  {
+   "Key": {
+    "Package": "cmd/check",
+    "Receiver": "suiteSnapshot",
+    "Name": "parents",
+    "Literal": false
+   },
+   "Value": 31
+  },
+  {
+   "Key": {
+    "Package": "cmd/phase-report",
+    "Receiver": "",
+    "Name": "run",
+    "Literal": false
+   },
+   "Value": 37
+  },
+  {
+   "Key": {
+    "Package": "cmd/phase-report",
+    "Receiver": "",
+    "Name": "validateRecord",
+    "Literal": false
+   },
+   "Value": 32
+  },
+  {
+   "Key": {
+    "Package": "extensions/autopilot",
+    "Receiver": "",
+    "Name": "MeasureFrom",
+    "Literal": false
+   },
+   "Value": 41
+  },
+  {
+   "Key": {
+    "Package": "extensions/autopilot",
+    "Receiver": "",
+    "Name": "RecoverPlan",
+    "Literal": false
+   },
+   "Value": 31
+  },
+  {
+   "Key": {
+    "Package": "extensions/autopilot",
+    "Receiver": "",
+    "Name": "SaveBoard",
+    "Literal": false
+   },
+   "Value": 37
+  },
+  {
+   "Key": {
+    "Package": "extensions/autopilot",
+    "Receiver": "",
+    "Name": "inspect",
+    "Literal": false
+   },
+   "Value": 33
+  },
+  {
+   "Key": {
+    "Package": "extensions/autopilot",
+    "Receiver": "",
+    "Name": "parseLimits",
+    "Literal": false
+   },
+   "Value": 35
+  },
+  {
+   "Key": {
+    "Package": "extensions/autopilot",
+    "Receiver": "journalPair",
+    "Name": "recordedCompletion",
+    "Literal": false
+   },
+   "Value": 31
+  },
+  {
+   "Key": {
+    "Package": "extensions/dev",
+    "Receiver": "Runtime",
+    "Name": "Run",
+    "Literal": false
+   },
+   "Value": 31
+  },
+  {
+   "Key": {
+    "Package": "extensions/relay",
+    "Receiver": "",
+    "Name": "ReadSession",
+    "Literal": false
+   },
+   "Value": 43
+  },
+  {
+   "Key": {
+    "Package": "extensions/relay",
+    "Receiver": "Program",
+    "Name": "Run",
+    "Literal": false
+   },
+   "Value": 32
+  },
+  {
+   "Key": {
+    "Package": "internal/editing",
+    "Receiver": "caseFiles",
+    "Name": "run",
+    "Literal": false
+   },
+   "Value": 37
+  }
+ ],
+ "Exceptions": [],
+ "Ledger": [],
+ "Legacy": []
+}

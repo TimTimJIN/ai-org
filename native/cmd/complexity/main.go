@@ -16,6 +16,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 )
 
 type score struct {
@@ -203,6 +204,17 @@ func main() {
 			os.Exit(2)
 		}
 		if json.NewEncoder(os.Stdout).Encode(plan) != nil {
+			os.Exit(2)
+		}
+		return
+	}
+	if len(args) == 2 && args[0] == "-functions" {
+		out, err := functions(".", args[1], time.Now().Format(time.DateOnly))
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(2)
+		}
+		if json.NewEncoder(os.Stdout).Encode(out) != nil {
 			os.Exit(2)
 		}
 		return

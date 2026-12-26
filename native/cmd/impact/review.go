@@ -29,7 +29,7 @@ func reviewTargets(targets []string) reviewPlan {
 		}
 		known = true
 		switch name {
-		case "cmd/measure", "cmd/complexity", "cmd/impact", "cmd/runstats":
+		case "cmd/measure", "cmd/complexity", "cmd/complexity/funcsize", "cmd/impact", "cmd/runstats":
 			focus["measurement-validity"] = true
 			continue
 		case "cmd/phase-report", "cmd/watch-report":
