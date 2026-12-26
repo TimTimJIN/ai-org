@@ -55,15 +55,20 @@ func (r *Report) ledger(in Input) bool {
 			if group == 1 && missingReason(e) {
 				r.Violations = append(r.Violations, x.finding("ledger-reason"))
 			}
+			id := x.identity()
+			_, used := chains[id]
 			if group == 0 {
 				if known[e] == 0 {
 					r.Notes = append(r.Notes, x.finding("legacy-added"))
 				} else {
 					known[e]--
+					// It was written before the comparison commit, so it cannot explain a later increase.
+					if used {
+						r.Notes = append(r.Notes, x.finding("legacy-reused"))
+					}
 				}
 			}
-			id := x.identity()
-			if _, used := chains[id]; !used {
+			if !used {
 				r.Notes = append(r.Notes, x.finding("ledger-unused"))
 				continue
 			}
@@ -86,10 +91,11 @@ func (r *Report) ledger(in Input) bool {
 	return true
 }
 
+// connected reports whether the steps, each of them an increase, lead from x.Before to x.After.
 func connected(x Increase, chain []Increase) bool {
 	want := x.Before
 	for _, step := range chain {
-		if step.Before != want {
+		if step.Before != want || step.After <= step.Before {
 			return false
 		}
 		want = step.After

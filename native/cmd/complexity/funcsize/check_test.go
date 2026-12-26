@@ -115,6 +115,8 @@ func TestLedger(t *testing.T) {
 		{"逆順", nil, []Entry{b, a}, "ledger-gap", "needs-approval needs-approval"},
 		{"末尾", nil, []Entry{a}, "ledger-gap", "needs-approval"},
 		{"未使用", nil, []Entry{unused}, "ledger-missing", "ledger-unused"},
+		{"行き過ぎて戻る", nil, []Entry{step(0, 3, "理由"), step(3, 2, "理由")}, "ledger-gap", "needs-approval needs-approval"},
+		{"同じ値", nil, []Entry{both, step(2, 2, "理由")}, "ledger-gap", "needs-approval needs-approval"},
 		{"空白", nil, []Entry{blank}, "ledger-reason", "needs-approval"},
 		{"理由なし", nil, []Entry{step(0, 2, "　")}, "ledger-reason", "needs-approval"},
 		{"定型句", nil, []Entry{step(0, 2, " 機能の追加。 ")}, "ledger-reason", "needs-approval"},
@@ -205,7 +207,7 @@ func TestLegacyAdded(t *testing.T) {
 		legacy, base []Entry
 		notes        string
 	}{
-		{"前からある", []Entry{entry(2)}, []Entry{entry(2)}, ""},
+		{"前からある", []Entry{entry(2)}, []Entry{entry(2)}, "legacy-reused"},
 		{"差し替え", []Entry{entry(2)}, []Entry{entry(1)}, "legacy-added"},
 		{"一覧の追加", []Entry{entry(2)}, nil, "legacy-added"},
 	} {
