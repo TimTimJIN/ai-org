@@ -24,31 +24,31 @@ func testStableGitGuards(t *testing.T, exe, guardSource string) {
 	for _, dir := range []string{hooks, chain, scripts, filepath.Join(home, "native")} {
 		check(t, os.MkdirAll(dir, 0700))
 	}
-	write := func(path string, b []byte) { t.Helper(); check(t, os.WriteFile(path, b, 0700)) }
-	read := func(path string) []byte { t.Helper(); b, e := os.ReadFile(path); check(t, e); return b }
+	write := func(t *testing.T, path string, b []byte) { t.Helper(); check(t, os.WriteFile(path, b, 0700)) }
+	read := func(t *testing.T, path string) []byte { t.Helper(); b, e := os.ReadFile(path); check(t, e); return b }
 	location, e := json.Marshal(map[string]string{"project": project, "data": data})
 	check(t, e)
-	write(filepath.Join(current, "location.json"), location)
+	write(t, filepath.Join(current, "location.json"), location)
 	ptr := filepath.Join(data, "ai-org-home.txt")
 	if _, err := os.Lstat(ptr); !os.IsNotExist(err) {
 		t.Fatal("unexpected pointer")
 	}
-	write(ptr, []byte(home))
+	write(t, ptr, []byte(home))
 	defer os.Remove(ptr)
-	write(filepath.Join(home, "native", "ai-org.exe"), read(exe))
-	write(filepath.Join(scripts, "_chain.sh"), read(filepath.Join(guardSource, "../../../extensions/dev/githooks/_chain.sh")))
+	write(t, filepath.Join(home, "native", "ai-org.exe"), read(t, exe))
+	write(t, filepath.Join(scripts, "_chain.sh"), read(t, filepath.Join(guardSource, "../../../extensions/dev/githooks/_chain.sh")))
 	build := exec.Command("go", "build", "-trimpath", "-o", filepath.Join(current, "dev.exe"), "../forward")
 	build.Dir = guardSource
 	if out, err := build.CombinedOutput(); err != nil {
 		t.Fatal(err, string(out))
 	}
-	wrapper := read(filepath.Join(guardSource, "../forward/guard.sh"))
+	wrapper := read(t, filepath.Join(guardSource, "../forward/guard.sh"))
 	token := os.Getenv("AI_ORG_TOKEN_FILE")
 	if token == "" {
 		t.Fatal("expected fixture claim")
 	}
 	input := filepath.Join(base, "input")
-	write(input, []byte("synthetic input\n"))
+	write(t, input, []byte("synthetic input\n"))
 	runHook := func(t *testing.T, name, claim string, allowed, called bool) {
 		t.Helper()
 		result := filepath.Join(base, "seen-"+name)
@@ -72,11 +72,11 @@ func testStableGitGuards(t *testing.T, exe, guardSource string) {
 	}
 	script := []byte("#!/bin/sh\nread -r line\nprintf '%s|%s|%s\\n' \"$1\" \"$2\" \"$line\" >\"$SYNTH_MARK\"\n")
 	for _, name := range []string{"pre-commit", "prepare-commit-msg", "pre-merge-commit", "pre-applypatch", "pre-push"} {
-		write(filepath.Join(hooks, name), wrapper)
-		write(filepath.Join(chain, name), script)
+		write(t, filepath.Join(hooks, name), wrapper)
+		write(t, filepath.Join(chain, name), script)
 		runHook(t, name, "", false, false)
 		runHook(t, name, token, true, true)
-		write(filepath.Join(chain, name), append(script, []byte("exit 1\n")...))
+		write(t, filepath.Join(chain, name), append(script, []byte("exit 1\n")...))
 		runHook(t, name, token, false, true)
 	}
 	// These hooks check no claim and use files of their own, so a few run at a time.
@@ -87,17 +87,17 @@ func testStableGitGuards(t *testing.T, exe, guardSource string) {
 				t.Parallel()
 				slots <- struct{}{}
 				defer func() { <-slots }()
-				write(filepath.Join(hooks, name), wrapper)
-				write(filepath.Join(scripts, name), read(filepath.Join(guardSource, "../../../extensions/dev/githooks", name)))
-				write(filepath.Join(chain, name), script)
+				write(t, filepath.Join(hooks, name), wrapper)
+				write(t, filepath.Join(scripts, name), read(t, filepath.Join(guardSource, "../../../extensions/dev/githooks", name)))
+				write(t, filepath.Join(chain, name), script)
 				runHook(t, name, "", true, true)
-				write(filepath.Join(chain, name), append(script, []byte("exit 1\n")...))
+				write(t, filepath.Join(chain, name), append(script, []byte("exit 1\n")...))
 				runHook(t, name, "", false, true)
 			})
 		}
 	})
 
-	write(ptr, []byte(filepath.Join(base, "v2.0.0")))
+	write(t, ptr, []byte(filepath.Join(base, "v2.0.0")))
 	runHook(t, "pre-push", token, false, false)
 	runHook(t, "post-commit", token, false, false)
 }
