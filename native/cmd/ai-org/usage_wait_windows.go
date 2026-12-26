@@ -55,15 +55,19 @@ func usageWait(root *os.Root, codex func() ([]allocate.Usage, error), clock func
 		return until, err
 	}
 	c.Agents = withRelayAgents(c.Agents) // A record of Codex needs its agent.
-	if rows, err := codex(); err == nil {
-		if merged, err := allocate.Merge(c, rows); err == nil {
+	rows, unread := codex()
+	now := clock()
+	// A clock set back leaves future records. Merged, they would hide valid ones.
+	future := func(u allocate.Usage) bool { return u.ReadAt.After(now) }
+	c.Usage = slices.DeleteFunc(c.Usage, future)
+	if unread == nil {
+		if merged, err := allocate.Merge(c, slices.DeleteFunc(rows, future)); err == nil {
 			c = merged
 		}
 	}
-	now := clock()
 	for _, u := range c.Usage {
 		needed := slices.ContainsFunc(relayAgents, func(a allocate.Agent) bool { return a.ID == u.Agent })
-		if needed && u.UsedPercent >= criticalUse && !u.ReadAt.After(now) && now.Before(u.ResetsAt) && u.ResetsAt.After(until) {
+		if needed && u.UsedPercent >= criticalUse && now.Before(u.ResetsAt) && u.ResetsAt.After(until) {
 			until = u.ResetsAt
 		}
 	}

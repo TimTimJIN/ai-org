@@ -40,6 +40,9 @@ func TestUsageWait(t *testing.T) {
 		"newer log":         {saved: []allocate.Usage{row("codex", "5h", 100, -h, h)}, codex: []allocate.Usage{row("codex", "5h", 3, -m, 5*h)}},
 		"log unread":        {err: unread},
 		"log unread, saved": {saved: []allocate.Usage{row("codex", "5h", 100, -m, h)}, err: unread, want: h},
+		"future saved, log": {saved: []allocate.Usage{row("codex", "5h", 20, 2*h, 3*h)}, codex: []allocate.Usage{row("codex", "5h", 95, 0, 5*h)}, want: 5 * h},
+		"future log, saved": {saved: []allocate.Usage{row("codex", "5h", 95, 0, 5*h)}, codex: []allocate.Usage{row("codex", "5h", 20, 2*h, 3*h)}, want: 5 * h},
+		"future log":        {codex: []allocate.Usage{row("codex", "5h", 100, m, h)}},
 		"bad log row":       {codex: []allocate.Usage{row("codex", "", 100, -m, h)}},
 	} {
 		t.Run(name, func(t *testing.T) {
