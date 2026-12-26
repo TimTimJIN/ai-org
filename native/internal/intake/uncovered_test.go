@@ -26,7 +26,7 @@ func TestUncovered(t *testing.T) {
 		{"青で作る、金曜まで。", []string{"青で作る、", "金曜まで"}, nil},
 		{"a b\r\nc", []string{"a", "b"}, []string{"c"}},
 	} {
-		if got := uncovered(x.request, x.quotes); !reflect.DeepEqual(got, x.want) {
+		if got := Uncovered(x.request, x.quotes); !reflect.DeepEqual(got, x.want) {
 			t.Errorf("%q %q: %q", x.request, x.quotes, got)
 		}
 	}

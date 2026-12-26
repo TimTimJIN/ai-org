@@ -24,19 +24,9 @@ func intakeCommand(args []string, out io.Writer) error {
 	if f.Parse(args[1:]) != nil || f.NArg() != 0 || *request == "" || *record == "" {
 		return errArguments
 	}
-	var text string
-	for _, path := range []string{*request, *answers} {
-		if path == "" {
-			continue
-		}
-		b, err := readSmall(path)
-		if err != nil {
-			return err
-		}
-		if !utf8.Valid(b) || strings.TrimSpace(string(b)) == "" {
-			return errors.New("依頼文か回答が空、または UTF-8 ではありません。")
-		}
-		text += strings.TrimPrefix(string(b), "\ufeff") + "\n"
+	text, err := requestText(*request, *answers)
+	if err != nil {
+		return err
 	}
 	raw, err := readSmall(*record)
 	if err != nil {
@@ -90,6 +80,24 @@ func intakeCommand(args []string, out io.Writer) error {
 		return errNotReady
 	}
 	return err
+}
+
+// requestText joins the request and the owner's answers, each from its own file.
+func requestText(paths ...string) (text string, err error) {
+	for _, path := range paths {
+		if path == "" {
+			continue
+		}
+		b, err := readSmall(path)
+		if err != nil {
+			return "", err
+		}
+		if !utf8.Valid(b) || strings.TrimSpace(string(b)) == "" {
+			return "", errors.New("依頼文か回答が空、または UTF-8 ではありません。")
+		}
+		text += strings.TrimPrefix(string(b), "\ufeff") + "\n"
+	}
+	return text, nil
 }
 
 func readSmall(path string) ([]byte, error) {

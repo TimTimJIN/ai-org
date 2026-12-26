@@ -205,14 +205,14 @@ func Check(request string, r Record) Report {
 		}
 	}
 	slices.SortStableFunc(out.Ask, func(a, b Open) int { return priority(b.Impact) - priority(a.Impact) })
-	out.Uncovered = uncovered(request, quotes)
+	out.Uncovered = Uncovered(request, quotes)
 	out.Ready = len(out.Problems)+len(out.Ask)+len(out.Uncovered) == 0
 	return out
 }
 
-// uncovered lists the sentences that the quotes do not cover from end to end. It goes by
+// Uncovered lists the sentences that the quotes do not cover from end to end. It goes by
 // position, so a short sentence is not covered by the same words in another one.
-func uncovered(request string, quotes []string) (out []string) {
+func Uncovered(request string, quotes []string) (out []string) {
 	covered := make([]bool, len(request))
 	for _, q := range quotes {
 		if i := strings.Index(request, q); i >= 0 {
