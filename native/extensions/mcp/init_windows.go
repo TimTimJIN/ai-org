@@ -23,7 +23,7 @@ var fixtureSchema = []string{
 	"CREATE TABLE audit_anchor(id INTEGER PRIMARY KEY CHECK(id=1), seq INTEGER, hash TEXT)",
 	"CREATE TABLE audit_segments(name TEXT PRIMARY KEY, sha256 TEXT, last_seq INTEGER)",
 	"CREATE TABLE audit_samples(key TEXT PRIMARY KEY, at REAL)",
-	"CREATE TRIGGER audit_no_update BEFORE UPDATE ON audit BEGIN SELECT RAISE(ABORT, 'append only'); END",
+	preventUpdate,
 	preventDelete,
 }
 

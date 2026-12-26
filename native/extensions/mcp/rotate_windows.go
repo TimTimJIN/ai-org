@@ -12,6 +12,7 @@ import (
 )
 
 const rotateAfter = 5000
+const preventUpdate = "CREATE TRIGGER audit_no_update BEFORE UPDATE ON audit BEGIN SELECT RAISE(ABORT, 'append only'); END"
 const preventDelete = "CREATE TRIGGER audit_no_delete BEFORE DELETE ON audit BEGIN SELECT RAISE(ABORT, 'append only'); END"
 
 // Write and flush before publishing metadata. An aborted transaction can leave
@@ -54,6 +55,7 @@ func exportAudit(ctx context.Context, db connection, root *os.Root) (string, str
 // The caller owns a BEGIN IMMEDIATE transaction. Verify the newly referenced
 // file against the previous chain before allowing any append to commit.
 func rotate(ctx context.Context, db connection, root *os.Root, before AuditSummary) error {
+	db.mark.drop()
 	name, digest, err := exportAudit(ctx, db, root)
 	if err != nil {
 		return err

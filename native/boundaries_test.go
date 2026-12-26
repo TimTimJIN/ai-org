@@ -53,6 +53,10 @@ func internalPolicy(layer string) importRule {
 		return func(dep string) bool {
 			return slices.Contains([]string{"bytes", "encoding/json", "errors", "fmt", "io", "regexp", "slices", "strings", "unicode", "unicode/utf8"}, dep)
 		}
+	case "auditmark":
+		return func(dep string) bool {
+			return slices.Contains([]string{"container/list", "context", "encoding/binary", "errors", "io", "maps", "path/filepath", "strings", "sync", "syscall", "time", "unsafe"}, dep)
+		}
 	case "receipt":
 		return func(dep string) bool {
 			return slices.Contains([]string{"os", "io", "bytes", "syscall", "path/filepath", "unsafe"}, dep)
@@ -85,7 +89,7 @@ var extensionImports = map[string][]string{
 	"autopilot": {"internal/receipt", "extensions/dev", "internal/policy"},
 	"desktop":   {"internal/casestore", "internal/catalog", "internal/editing"},
 	"dev":       {"internal/casestore", "internal/editing", "extensions/dev/branchbind"},
-	"mcp":       {"internal/casestore", "internal/catalog", "internal/editing"},
+	"mcp":       {"internal/auditmark", "internal/casestore", "internal/catalog", "internal/editing"},
 	"progress":  {"internal/allocate", "internal/casestore", "internal/catalog", "internal/editing"},
 	"relay":     {"internal/receipt", "internal/casestore", "internal/editing"},
 }

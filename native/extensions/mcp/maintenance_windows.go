@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"strconv"
 	"time"
+
+	"ai-org/native/internal/auditmark"
 )
 
 type ArchiveResult struct {
@@ -15,27 +17,49 @@ type ArchiveResult struct {
 }
 
 // Journal mutations share a single SQLite write reservation from first read
-// until commit. Only for offline migration copies.
+// until commit. Only for offline migration copies. Writers in this process
+// queue in order before they compete for the reservation.
 func (s Store) changeJournal(ctx context.Context, fn func(connection, *os.Root) error) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	release, err := auditmark.GateFor(s.Path).Acquire(ctx)
+	if err != nil {
+		return err
+	}
+	defer release()
+	mark := &journalMark{state: journalOf(s.Path)}
+	committed := false
+	defer func() {
+		if !committed {
+			mark.state.memory.Forget()
+		}
+	}()
 	root, err := os.OpenRoot(filepath.Dir(s.Path))
 	if err != nil {
 		return ErrStorage
 	}
 	defer root.Close()
-	return withDB(s.Path, readWrite, func(db connection) error {
+	err = withDB(s.Path, readWrite, func(db connection) error {
+		db.mark = mark
 		return db.transaction(true, func() error {
 			if err := ctx.Err(); err != nil {
 				return err
 			}
+			mark.begin(db, root, s.Path)
 			if err := fn(db, root); err != nil {
 				return err
 			}
+			mark.settle(db)
 			return ctx.Err()
 		})
 	})
+	if err != nil {
+		return err
+	}
+	committed = true
+	mark.remember(root, s.Path)
+	return nil
 }
 
 // ArchiveAudit publishes the current segment, if any. Physical compaction

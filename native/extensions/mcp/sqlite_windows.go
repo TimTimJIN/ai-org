@@ -29,6 +29,7 @@ const (
 type connection struct {
 	proc map[string]*syscall.Proc
 	db   uintptr
+	mark *journalMark // Set only by changeJournal.
 }
 
 func withDB(path string, flags uintptr, fn func(connection) error) error {
@@ -68,7 +69,7 @@ func withDB(path string, flags uintptr, fn func(connection) error) error {
 	if rc, _, _ := proc["busy_timeout"].Call(db, 1500); rc != 0 {
 		return ErrStorage
 	}
-	return fn(connection{proc, db})
+	return fn(connection{proc: proc, db: db})
 }
 
 func (db connection) rows(statement string, visit func([]byte) error, args ...string) error {

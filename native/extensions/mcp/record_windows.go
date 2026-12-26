@@ -40,7 +40,7 @@ func (s Store) recordLookup(ctx context.Context, p Principal, project, action, i
 	})
 }
 func appendEvent(ctx context.Context, db connection, root *os.Root, e auditEvent) error {
-	summary, n, err := history(ctx, db, root)
+	summary, n, err := db.mark.history(ctx, db, root)
 	if err != nil {
 		return err
 	}
@@ -62,6 +62,7 @@ func appendEvent(ctx context.Context, db connection, root *os.Root, e auditEvent
 	if err != nil || json.Unmarshal(b, &got) != nil || got != e {
 		return ErrAudit
 	}
+	db.mark.wrote(e, summary.Segments, n+1)
 	return ctx.Err()
 }
 
