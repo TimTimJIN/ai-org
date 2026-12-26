@@ -76,6 +76,7 @@ var (
 //	recovery-<32 hex>.json             .editing  Read, Create (audit history, never changed)
 //	STATUS.md                          case      Replace (existing status)
 //	ROLES.json                         case      Read, Replace (the role plan)
+//	branches.json                      case      Read, Create, Replace (child working copies)
 //	reviews/<32 hex>.zip               reviews   CreateStream, OpenRecord (review copy)
 //	reviews/<32 hex>-<32 hex>.json     reviews   Read, Create (review note)
 func locate(name string, op int) (dir, base string, err error) {
@@ -129,6 +130,10 @@ func locateCaseFile(name string, op int) (string, string, error) {
 	switch name {
 	case "STATUS.md":
 		if op == opReplace {
+			return "", name, nil
+		}
+	case "branches.json":
+		if allows(op, opRead, opCreate, opReplace) {
 			return "", name, nil
 		}
 	case "ROLES.json":

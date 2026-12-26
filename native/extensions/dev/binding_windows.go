@@ -22,7 +22,7 @@ func MatchesCase(dir, id, data string) bool {
 	if !filepath.IsAbs(dir) || !isRoot(dir) {
 		return false
 	}
-	p, e := binding(dir)
+	p, e := binding(dir, policy{Data: data})
 	return e == nil && p.Case == id && (p.Data == "" || strings.EqualFold(filepath.Clean(p.Data), filepath.Clean(data)))
 }
 
@@ -33,6 +33,7 @@ type project struct {
 	Data   string   `json:"data"`
 	Status []string `json:"status_files"`
 	Check  []string `json:"check"`
+	Parent string   `json:"-"` // set only in a child working copy
 }
 type policy struct {
 	Roots   []string `json:"dev_roots"`
@@ -65,11 +66,15 @@ func loadPolicy() (policy, error) {
 	return p, e
 }
 func git(dir string, args ...string) (string, error) {
+	s, e := gitRaw(dir, args...)
+	return strings.TrimSpace(s), e
+}
+func gitRaw(dir string, args ...string) (string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "git", append([]string{"-C", dir}, args...)...)
 	b, e := cmd.Output()
-	return strings.TrimSpace(string(b)), e
+	return string(b), e
 }
 
 // Head is the commit checked out in dir.
@@ -108,7 +113,16 @@ func option(dir, k string) (string, error) {
 	}
 	return s, e
 }
-func binding(dir string) (project, error) {
+
+// binding gives the case whose claim allows writing in the working copy.
+func binding(dir string, pol policy) (project, error) {
+	p, e := registered(dir)
+	if e != nil {
+		return p, e
+	}
+	return p.child(dir, pol)
+}
+func registered(dir string) (project, error) {
 	work, e := worktree(dir)
 	if e != nil {
 		return work, e

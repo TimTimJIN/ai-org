@@ -1,6 +1,7 @@
 package dev
 
 import (
+	"ai-org/native/extensions/dev/branchbind"
 	"ai-org/native/internal/casestore"
 	"ai-org/native/internal/editing"
 	"encoding/json"
@@ -41,7 +42,7 @@ func (rt Runtime) guard(p project, pol policy, path string) error {
 		return m.WithWrite(t, func() error { return nil })
 	})
 }
-func (rt Runtime) gitGuard(dir string, pol policy) error {
+func (rt Runtime) gitGuard(dir, op string, pol policy) error {
 	top, e := git(dir, "rev-parse", "--show-toplevel")
 	if e != nil {
 		return e
@@ -50,12 +51,20 @@ func (rt Runtime) gitGuard(dir string, pol policy) error {
 	if e != nil {
 		return e
 	}
-	p, e := binding(root)
+	p, e := binding(root, pol)
 	if e != nil {
 		return e
 	}
 	if p.Case == "" {
 		return pol.unregistered(root)
+	}
+	if op == "commit" {
+		if e = p.checkStaged(root); e != nil {
+			return e
+		}
+	}
+	if p, e = p.forOperation(op); e != nil {
+		return e
 	}
 	if e = rt.guard(p, pol, os.Getenv("AI_ORG_TOKEN_FILE")); e != nil {
 		owner, _ := holder(p, pol)
@@ -80,7 +89,7 @@ type input struct {
 
 var sessionName = regexp.MustCompile(`^[A-Za-z0-9-]+$`)
 
-func targetBinding(target, content string) (project, error) {
+func targetBinding(target, content string, pol policy) (project, error) {
 	var repo, config string
 	for dir := filepath.Dir(target); ; dir = filepath.Dir(dir) {
 		name := strings.ToLower(filepath.Base(dir))
@@ -90,8 +99,8 @@ func targetBinding(target, content string) (project, error) {
 				return project{}, e
 			}
 			first := strings.TrimRight(strings.ToLower(strings.Split(rel, string(filepath.Separator))[0]), " .")
-			if first == ".editing" || first == "roles.json" {
-				return project{}, errors.New("ROLES.json と .editing は AI が編集しません。")
+			if first == ".editing" || first == "roles.json" || first == branchFile {
+				return project{}, errors.New("ROLES.json・branches.json・.editing は AI が直接編集しません。")
 			}
 			return project{Case: name, Data: filepath.Dir(filepath.Dir(dir))}, nil
 		}
@@ -117,7 +126,14 @@ func targetBinding(target, content string) (project, error) {
 	var p project
 	var e error
 	if repo != "" {
-		p, e = binding(repo)
+		p, e = binding(repo, pol)
+		if e == nil && p.Parent != "" {
+			rel, err := filepath.Rel(repo, target)
+			if err != nil {
+				return project{}, err
+			}
+			e = branchbind.CheckPath(p.decision(), rel)
+		}
 	} else if config != "" {
 		p, e = worktree(config)
 	}
@@ -146,7 +162,7 @@ func (rt Runtime) claudeGuard(in io.Reader, pol policy) error {
 	if e != nil {
 		return e
 	}
-	p, e := targetBinding(target, v.Tool.Content)
+	p, e := targetBinding(target, v.Tool.Content, pol)
 	if e != nil {
 		return e
 	}

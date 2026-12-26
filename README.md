@@ -88,6 +88,12 @@ ChatGPT向けMCP拡張を `extensions/mcp/` に追加しました。OAuth/PKCE�
 - Claude Code の編集前フック：PreToolUse（Edit／Write／NotebookEdit）で `python <使う版>/extensions/dev/dev.py claude-guard` を呼ぶ。設定では `"command": "python"`、`"args": [<dev.py のパス>, "claude-guard"]`、`"onFailure": "block"` とし、フック自体が動かないときも止める（`onFailure` に対応した Claude Code の版が必要）。
   - 案件と結び付いたリポジトリと案件フォルダーへの書き込みを、その会話が編集権を持つときだけ許す。案件フォルダーは、データフォルダーの設定に頼らず `…\cases\case-<32桁>\` の形で見分ける。`\\?\` や `\\localhost\C$\` の形のパスも通常の形に直してから判定する。
   - サブエージェントの書き込み、ROLES.json と `.editing` への書き込みは常に止める。想定外のエラーでも止める。
+- ブランチごとの編集権（子の作業コピー）：1つのリポジトリで、子案件を別の作業コピーとブランチに分けて進める。親案件の編集権で、元の作業コピーから登録・解除する。子の案件を誰かが編集中なら登録も解除もしない。
+  - 登録：`ai-org.exe dev branch add --project <元の作業コピー> --case <子案件ID> --topic <英小文字の題> --path <元の外の新しい絶対パス> --token-file <親のトークン>`。`git worktree` とブランチ `case/<8桁>-<題>` を作り、親案件フォルダーの `branches.json` に記録する。このファイルは直接編集しない。
+  - 解除：`ai-org.exe dev branch remove --project <元の作業コピー> --case <子案件ID> --token-file <親のトークン>`。未コミットのファイルや無視の対象のファイル（`.env` など）が残っていれば止まる。ブランチとコミットは残すので、同じ案件を登録し直すときは別の題にする。
+  - 子の作業コピーでの編集・コミット・finish には子の編集権が要る。push と元の作業コピーには親の編集権が要る。子はルートの `STATUS.md`・`AGENTS.md`・`CLAUDE.md`・`.ai-org.json` を変えない（finish もリポジトリの STATUS を見ない）。
+  - 登録と違うブランチ、切り離した HEAD、子のブランチを別の場所で開いた場合、記録を読めない場合は、親の編集権に切り替えず止める。
+  - 限界：`git update-ref` や `git branch -f` は commit・push のフックを通らず、この仕組みだけでは止まらない。`git stash` は作業コピーの間で共有されるため使わない。子では統合（merge）のコミットを作れない。統合は親が行う。作成が途中で落ちて解除できないときは、中身を確かめた親が `git worktree remove -f -f <場所>` を実行し、もう一度 remove で登録を外す。
 - 終了：`python <使う版>/extensions/dev/dev.py finish --project <リポジトリ> --token-file <パス>`。編集権の照合 → 検証コマンド（30分で打ち切り）→ リポジトリの STATUS（`--status-unchanged` で省略）→ 未コミット → 中核の finish（案件の STATUS は `--case-status-unchanged` で省略、番を終えて交互に入れ替えるなら `--turn-done`）。
 
 ### 必須化（利用者の設定）

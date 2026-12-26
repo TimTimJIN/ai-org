@@ -84,7 +84,7 @@ func internalPolicy(layer string) importRule {
 var extensionImports = map[string][]string{
 	"autopilot": {"internal/receipt", "extensions/dev", "internal/policy"},
 	"desktop":   {"internal/casestore", "internal/catalog", "internal/editing"},
-	"dev":       {"internal/casestore", "internal/editing"},
+	"dev":       {"internal/casestore", "internal/editing", "extensions/dev/branchbind"},
 	"mcp":       {"internal/casestore", "internal/catalog", "internal/editing"},
 	"relay":     {"internal/receipt", "internal/casestore", "internal/editing"},
 }

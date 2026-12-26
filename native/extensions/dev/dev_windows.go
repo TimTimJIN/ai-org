@@ -32,9 +32,11 @@ func (rt Runtime) Run(args []string, in io.Reader, out io.Writer) error {
 		if len(args) != 2 || args[1] != "commit" && args[1] != "push" {
 			return errors.New("commit または push が必要です。")
 		}
-		return rt.gitGuard(".", pol)
+		return rt.gitGuard(".", args[1], pol)
 	case "claude-guard":
 		return rt.claudeGuard(in, pol)
+	case "branch":
+		return rt.branch(args[1:], pol, out)
 	case "register", "finish":
 	default:
 		return errors.New("dev の操作が不正です。")
@@ -76,7 +78,7 @@ func (rt Runtime) Run(args []string, in io.Reader, out io.Writer) error {
 	if e != nil || !strings.EqualFold(root, dir) {
 		return errors.New("リポジトリのルートを指定してください。")
 	}
-	prior, e := binding(dir)
+	prior, e := binding(dir, pol)
 	if e != nil {
 		return e
 	}
@@ -102,7 +104,11 @@ func (rt Runtime) Run(args []string, in io.Reader, out io.Writer) error {
 	if e != nil {
 		return e
 	}
-	if p.Case == "" || p.Case != prior.Case {
+	base := prior.Case
+	if prior.Parent != "" {
+		base = prior.Parent
+	}
+	if p.Case == "" || p.Case != base {
 		return errors.New("案件が未登録です。")
 	}
 	if len(p.Check) == 0 || p.Check[0] == "" {
@@ -126,11 +132,11 @@ func (rt Runtime) Run(args []string, in io.Reader, out io.Writer) error {
 		if err != nil || before != after {
 			return errors.New("検証中にコミットが変わりました。")
 		}
-		latest, e := binding(dir)
+		latest, e := binding(dir, pol)
 		if e != nil || !reflect.DeepEqual(prior, latest) {
 			return errors.New("検証中に案件設定が変わりました。")
 		}
-		if !unchanged {
+		if !unchanged && prior.Parent == "" { // The parent keeps the STATUS of the repository.
 			for _, name := range p.Status {
 				if !dated(dir, name) {
 					return fmt.Errorf("%s の更新日を確認してください。", name)
