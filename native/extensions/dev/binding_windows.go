@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 )
@@ -70,11 +71,58 @@ func git(dir string, args ...string) (string, error) {
 	return strings.TrimSpace(s), e
 }
 func gitRaw(dir string, args ...string) (string, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	for try := 1; ; try++ {
+		s, e := gitOnce(dir, args...)
+		if !readsOnly(args) || !unreadConfig(e) {
+			return s, e
+		}
+		if try == 8 {
+			// Not an ExitError: exit code 1 would be taken for "not set".
+			return "", errors.New("git の設定を読み取れません。ほかの git の処理が終わってから、もう一度実行してください。")
+		}
+		time.Sleep(time.Duration(try) * 10 * time.Millisecond)
+	}
+}
+
+// gitLimit is how long one git command may take.
+var gitLimit = 30 * time.Second
+
+func gitOnce(dir string, args ...string) (string, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), gitLimit)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "git", append([]string{"-C", dir}, args...)...)
 	b, e := cmd.Output()
+	if e != nil && ctx.Err() != nil {
+		// Windows ends a killed program with code 1, the code for "not set".
+		return "", errors.New("git が時間内に終わりませんでした。")
+	}
 	return string(b), e
+}
+
+// readsOnly tells whether the command may be run again without a side effect.
+func readsOnly(args []string) bool {
+	switch args[0] {
+	case "rev-parse", "ls-tree", "ls-files", "show", "status", "diff":
+		return true
+	case "symbolic-ref":
+		return len(args) == 3 && args[1] == "--quiet"
+	case "config":
+		return slices.Contains(args, "--get-all")
+	case "worktree":
+		return len(args) > 1 && args[1] == "list"
+	}
+	return false
+}
+
+// unreadConfig tells whether git failed because another git was replacing the
+// shared config at that moment. On Windows git then warns "Permission denied"
+// and can end with code 1, the same code as for a key that is not set.
+func unreadConfig(e error) bool {
+	var ex *exec.ExitError
+	if !errors.As(e, &ex) || len(bytes.TrimSpace(ex.Stderr)) == 0 {
+		return false
+	}
+	return ex.ExitCode() == 1 || ex.ExitCode() == 128 && bytes.Contains(ex.Stderr, []byte("reading the configuration files"))
 }
 
 // Head is the commit checked out in dir.
