@@ -32,7 +32,7 @@ func TestUsageWait(t *testing.T) {
 		"30% left":          {saved: []allocate.Usage{row("codex", "5h", 70, -m, h), row("claude-code", "5h", 70, -m, h)}},
 		"old record":        {saved: []allocate.Usage{row("codex", "week", 95, -20*h, h)}, want: h},
 		"reset now":         {saved: []allocate.Usage{row("codex", "5h", 100, -h, 0)}},
-		"future record":     {saved: []allocate.Usage{row("codex", "5h", 100, m, h)}},
+		"future record":     {saved: []allocate.Usage{row("codex", "5h", 100, 5*m+1, h)}},
 		"both, latest":      {saved: []allocate.Usage{row("codex", "5h", 100, -m, 3*h), row("claude-code", "5h", 95, -m, 2*h)}, want: 3 * h},
 		"other window":      {saved: []allocate.Usage{row("codex", "5h", 100, -6*h, -h), row("codex", "week", 92, -6*h, 9*h)}, want: 9 * h},
 		"not in a relay":    {saved: []allocate.Usage{row("gemini", "day", 100, -m, h)}},
@@ -42,7 +42,8 @@ func TestUsageWait(t *testing.T) {
 		"log unread, saved": {saved: []allocate.Usage{row("codex", "5h", 100, -m, h)}, err: unread, want: h},
 		"future saved, log": {saved: []allocate.Usage{row("codex", "5h", 20, 2*h, 3*h)}, codex: []allocate.Usage{row("codex", "5h", 95, 0, 5*h)}, want: 5 * h},
 		"future log, saved": {saved: []allocate.Usage{row("codex", "5h", 95, 0, 5*h)}, codex: []allocate.Usage{row("codex", "5h", 20, 2*h, 3*h)}, want: 5 * h},
-		"future log":        {codex: []allocate.Usage{row("codex", "5h", 100, m, h)}},
+		"future log":        {codex: []allocate.Usage{row("codex", "5h", 100, 5*m+1, h)}},
+		"corrected clock":   {codex: []allocate.Usage{row("codex", "5h", 100, 5*m, h)}, want: h},
 		"bad log row":       {codex: []allocate.Usage{row("codex", "", 100, -m, h)}},
 	} {
 		t.Run(name, func(t *testing.T) {

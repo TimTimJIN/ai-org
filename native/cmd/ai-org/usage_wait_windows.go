@@ -14,6 +14,9 @@ import (
 // criticalUse is the used percentage that allocate calls critical: 10% remains.
 const criticalUse = 90
 
+// clockSlack keeps the records just read when the clock is corrected a little.
+const clockSlack = 5 * time.Minute
+
 // Every relay needs both, whoever implements.
 var relayAgents = []allocate.Agent{
 	{ID: "codex", Name: "Codex", State: "ready", Roles: []string{"implement", "review"}},
@@ -58,7 +61,7 @@ func usageWait(root *os.Root, codex func() ([]allocate.Usage, error), clock func
 	rows, unread := codex()
 	now := clock()
 	// A clock set back leaves future records. Merged, they would hide valid ones.
-	future := func(u allocate.Usage) bool { return u.ReadAt.After(now) }
+	future := func(u allocate.Usage) bool { return u.ReadAt.After(now.Add(clockSlack)) }
 	c.Usage = slices.DeleteFunc(c.Usage, future)
 	if unread == nil {
 		if merged, err := allocate.Merge(c, slices.DeleteFunc(rows, future)); err == nil {
