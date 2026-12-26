@@ -18,7 +18,7 @@ const maxApprovalBytes = 4096
 // VerifyStepApproval reports whether raw is a strict approval object bound to
 // the expected digest and queue step index.
 func VerifyStepApproval(raw []byte, digest string, index int) bool {
-	if index < 0 || !isApprovalDigest(digest) {
+	if index < 0 || !isLowerHex64(digest) {
 		return false
 	}
 	if len(raw) == 0 || len(raw) > maxApprovalBytes || !utf8.Valid(raw) || !json.Valid(raw) {
@@ -76,17 +76,4 @@ func VerifyStepApproval(raw []byte, digest string, index int) bool {
 	}
 	// Only the three known keys can be recorded, so three means all are present.
 	return len(seen) == 3
-}
-
-func isApprovalDigest(s string) bool {
-	if len(s) != 64 {
-		return false
-	}
-	for i := 0; i < len(s); i++ {
-		c := s[i]
-		if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
-			return false
-		}
-	}
-	return true
 }
