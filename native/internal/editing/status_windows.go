@@ -1,5 +1,13 @@
 package editing
 
+import (
+	"errors"
+	"io/fs"
+	"reflect"
+
+	"ai-org/native/internal/casestore"
+)
+
 // Status deliberately excludes proof and claim ID from command output.
 type Status struct {
 	Case      string  `json:"case"`
@@ -27,6 +35,27 @@ func (m *Manager) Observe() (Status, error) {
 	s := Status{Case: m.caseID()}
 	e := m.fillStatus(&s, "")
 	return s, e
+}
+
+// ReadOnlyStatus is Status for a reader that may not open the gate for writing, such as a
+// reviewer in a read-only sandbox. Without the gate two equal reads in a row
+// stand in for it. It is a report: writers must still pass the gate.
+func (m *Manager) ReadOnlyStatus(token string) (Status, error) {
+	last, e := m.Status(token)
+	if !errors.Is(e, fs.ErrPermission) {
+		return last, e
+	}
+	for attempt := 0; attempt < 4; attempt++ {
+		s := Status{Case: m.caseID()}
+		if e = m.fillStatus(&s, token); e != nil {
+			return s, e
+		}
+		if attempt > 0 && reflect.DeepEqual(s, last) {
+			return s, nil
+		}
+		last = s
+	}
+	return Status{Case: m.caseID()}, casestore.ErrBusy
 }
 
 func (m *Manager) fillStatus(s *Status, token string) error {

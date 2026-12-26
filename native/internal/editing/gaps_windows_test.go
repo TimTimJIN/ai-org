@@ -7,9 +7,11 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"io/fs"
 	"maps"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"syscall"
@@ -96,6 +98,40 @@ func TestAcquireSaved(t *testing.T) {
 		t.Fatal(err, token == saved)
 	}
 	must(m.Verify(saved))
+}
+
+func TestReadOnlyStatus(t *testing.T) {
+	m, base := fixture(t)
+	token, err := m.Acquire("holder")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want, err := m.Status(token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gate := filepath.Join(base, testID, ".editing", "gate")
+	must(os.Chmod(gate, 0400)) // Opening it for writing is now denied.
+	defer os.Chmod(gate, 0600)
+	if _, err = m.Status(token); !errors.Is(err, fs.ErrPermission) {
+		t.Fatal("gate still writable", err)
+	}
+	if s, err := m.ReadOnlyStatus(token); err != nil || !reflect.DeepEqual(s, want) || !s.Mine {
+		t.Error("view", s, err)
+	}
+	if s, err := m.ReadOnlyStatus("other"); err != nil || s.Mine || s.Owner == nil {
+		t.Error("other", s, err)
+	}
+	if _, err = m.Acquire("second"); err == nil {
+		t.Error("a claim passed without the gate")
+	}
+	if err = m.WithWrite(token, func() error { t.Error("wrote without the gate"); return nil }); err == nil {
+		t.Error("guard passed without the gate")
+	}
+	put(t, base, controlFile, "{")
+	if s, err := m.ReadOnlyStatus(token); err == nil {
+		t.Error("damaged", s)
+	}
 }
 
 func TestStatusRecords(t *testing.T) {

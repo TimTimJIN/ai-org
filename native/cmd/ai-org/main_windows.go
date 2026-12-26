@@ -189,7 +189,11 @@ func sessionCommand(args []string, out io.Writer) error {
 	if cmd == "guard" {
 		return m.WithWrite(token, func() error { fmt.Fprintln(out, "[ai-org] 編集権を確認しました。"); return nil })
 	}
-	s, e := m.Status(token)
+	look := m.Status
+	if cmd == "status" {
+		look = m.ReadOnlyStatus // Read-only: also works where the gate cannot be written.
+	}
+	s, e := look(token)
 	if e != nil {
 		return e
 	}
