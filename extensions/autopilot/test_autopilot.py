@@ -313,6 +313,20 @@ class AutopilotTests(unittest.TestCase):
         self.assertEqual(self.pilot.resume(), [self.case])
         self.assertFalse((self.store.folder(self.case) / "relay" / "STOP").exists())
 
+    def test_unfinished_version_switch_blocks_a_start(self):
+        base = Path(self.pilot.root) / "releases"
+        (base / "v1.0.0").mkdir(parents=True)
+        pending = base / "release-pending.json"
+        pending.write_text("{}", encoding="utf-8")
+        with mock.patch.object(autopilot, "HOME", base / "v1.0.0"):
+            result = self.pilot.tick()
+            self.assertEqual(result["action"], "none")
+            self.assertIn("切り替え", result["why"])
+            self.assertFalse(self.pilot.lock_file.exists())
+            self.assertEqual(self.relay.calls, [])
+            pending.unlink()
+            self.assertEqual(self.pilot.tick()["action"], "ran")
+
     def test_case_pause_stop_file_and_claim_block(self):
         relay_stop = self.store.folder(self.case) / "relay" / "STOP"
         relay_stop.parent.mkdir()

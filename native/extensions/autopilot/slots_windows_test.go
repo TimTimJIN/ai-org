@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -147,6 +148,65 @@ func TestReserveTogether(t *testing.T) {
 		t.Fatal(won, taken(root))
 	}
 	t.Log("reservations", won, "most at once", most)
+}
+
+// No run starts while the installed version is replaced or left half replaced.
+func TestReserveWhileSwitching(t *testing.T) {
+	root, _, _ := controlFixture(t)
+	base := t.TempDir()
+	pointer := filepath.Join(filepath.Dir(root.Name()), "ai-org-home.txt")
+	put := func(path, text string) {
+		if e := os.WriteFile(path, []byte(text), 0600); e != nil {
+			t.Fatal(e)
+		}
+	}
+	try := func(want bool) {
+		t.Helper()
+		_, reserve := ScheduledReservation(root, number(1), `C:\a`)
+		release, e := reserve()
+		if (e == nil) != want {
+			t.Fatal(e)
+		}
+		if e == nil && release() != nil {
+			t.Fatal("release")
+		}
+		_, free, e := (QueueHost{Root: root, Case: number(1)}).acquire(time.Now(), "run", "result")
+		if (e == nil) != want {
+			t.Fatal("queue", e)
+		}
+		if e == nil && !free() {
+			t.Fatal("release")
+		}
+		if len(taken(root)) != 0 {
+			t.Fatal("left a reservation")
+		}
+	}
+	if _, e := os.Lstat(pointer); e == nil {
+		t.Fatal("fixture has a version")
+	}
+	try(true)
+	put(pointer, filepath.Join(base, "v1.0.0")+"\r\n")
+	defer os.Remove(pointer)
+	try(true)
+	for _, name := range []string{"release.lock", "release-pending.json"} {
+		put(filepath.Join(base, name), "")
+		try(false)
+		if e := os.Remove(filepath.Join(base, name)); e != nil {
+			t.Fatal(e)
+		}
+		try(true)
+	}
+	for _, text := range []string{"", "v1.0.0", "..\\v1.0.0"} {
+		put(pointer, text)
+		try(false)
+	}
+	if e := os.Remove(pointer); e != nil {
+		t.Fatal(e)
+	}
+	if e := os.Mkdir(pointer, 0700); e != nil {
+		t.Fatal(e)
+	}
+	try(false)
 }
 
 func TestReservationGuard(t *testing.T) {

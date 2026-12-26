@@ -26,6 +26,7 @@ func synthetic(t *testing.T) release {
 	must(t, os.MkdirAll(filepath.Join(r.Data, "cases", cid), 0700))
 	must(t, os.WriteFile(filepath.Join(r.Data, "cases", cid, "TASK.json"), []byte(`{"id":"`+cid+`","title":"test","schema_version":1,"objective":"test","acceptance":"test","created_at":"2026-12-22T00:00:00+00:00"}`), 0600))
 	must(t, os.Mkdir(filepath.Join(r.Data, "autopilot"), 0700))
+	must(t, os.WriteFile(filepath.Join(r.Data, "autopilot", "STOP"), nil, 0600))
 	must(t, os.WriteFile(r.pointer(), []byte(filepath.Join(r.Base, r.From)), 0600))
 	return r
 }
@@ -121,6 +122,50 @@ func TestSwitch(t *testing.T) {
 			}
 			if mode == "rollback-fail" && !strings.Contains(e.Error(), "unconfirmed") {
 				t.Fatal(e)
+			}
+		})
+	}
+}
+
+// A switch needs the stop and no reservation, before and after its record is out.
+func TestQuiet(t *testing.T) {
+	for _, mode := range []string{"no stop", "stop folder", "LOCK", "LOCK-2", "LOCK-3", "relay"} {
+		disturb := func(r release) {
+			stop := filepath.Join(r.Data, "autopilot", "STOP")
+			switch mode {
+			case "no stop":
+				must(t, os.Remove(stop))
+			case "stop folder":
+				must(t, os.Remove(stop))
+				must(t, os.Mkdir(stop, 0700))
+			case "relay":
+				must(t, os.Mkdir(filepath.Join(r.Data, "relay"), 0700))
+				must(t, os.WriteFile(filepath.Join(r.Data, "relay", "LOCK"), nil, 0600))
+			default:
+				must(t, os.WriteFile(filepath.Join(r.Data, "autopilot", mode), nil, 0600))
+			}
+		}
+		t.Run(mode, func(t *testing.T) {
+			r := synthetic(t)
+			disturb(r)
+			if r.idle(func() error { t.Fatal("switched"); return nil }) == nil {
+				t.Fatal("allowed")
+			}
+			// The same during the checks, after the first look has passed.
+			r = synthetic(t)
+			n := 0
+			e := r.idle(func() error {
+				return r.switchVersion(func(string) error {
+					if n++; n == 2 {
+						disturb(r)
+					}
+					return nil
+				}, "fixture")
+			})
+			v, err := r.current()
+			must(t, err)
+			if e == nil || n != 2 || v != r.From || !absent(filepath.Join(r.Base, "release-pending.json")) || previous(r.Base) != "" || !absent(filepath.Join(r.Base, "release-history.jsonl")) {
+				t.Fatal(e, n, v)
 			}
 		})
 	}

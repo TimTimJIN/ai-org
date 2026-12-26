@@ -28,4 +28,6 @@ ai-org 本体で --project を明示した通常の finish 成功後だけ routi
 
 隔離試験で指定キューの予測を調べるには、preview-native DATA BASE SHA256 の末尾に `--queue case-<小文字16進数32桁>` を付ける。指定した案件に一致する読取専用の応答だけを返す。通常予測と指定キューの予測は別々に検証し、いずれも実行を許可しない。
 
-自動運転を使っている場合は、`ai-org.exe autopilot stop` で全体停止を置き、予約（`autopilot/LOCK`・`LOCK-2`・`LOCK-3`）がなくなってから切り替え、確認の後に `resume` で戻す。利用者が置いた停止は戻さない。
+切り替え（apply と通常更新）には、全体停止の印 `autopilot/STOP` が必須。`ai-org.exe autopilot stop` で置き、予約（`autopilot/LOCK`・`LOCK-2`・`LOCK-3`）がなくなってから切り替え、確認の後に `resume` で戻す。利用者が置いた停止は戻さない。通常更新も、印がなければ反映を見送り、申請はそのまま残す。停止と予約は、全案件のロックを取った後と、`release-pending.json` を書いた後の2回確かめる。2回目で止まったときは、その記録を消し、使用版は変えない。
+
+自動運転は、予約を作った後に `ai-org-home.txt` の指す版の親フォルダーを見て、`release.lock` か `release-pending.json` があれば予約を返して始めない。使用版の記録がないデータでは調べない。Python の入口は、呼び出し元の tick が `release.lock` を持つため、`release-pending.json` だけを見る。固定した場所の古い実行物（`tools/`）にはこの確認がないため、停止の印で止める。

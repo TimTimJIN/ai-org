@@ -136,13 +136,25 @@ func (r release) idle(fn func() error) error {
 		if e != nil || !slices.Equal(names, again) {
 			return busy
 		}
-		for _, p := range []string{"autopilot/LOCK", "autopilot/LOCK-2", "autopilot/LOCK-3", "relay/LOCK"} {
-			if _, e := os.Lstat(filepath.Join(r.Data, p)); !errors.Is(e, fs.ErrNotExist) {
-				return busy
-			}
+		if e := r.quiet(); e != nil {
+			return e
 		}
 		return fn()
 	})
+}
+
+// quiet requires the operator's stop and no reservation. The scheduler reserves
+// first and looks for the stop and the switch records afterwards.
+func (r release) quiet() error {
+	if !plain(filepath.Join(r.Data, "autopilot", "STOP"), false) {
+		return errors.New("autopilot stop required; release blocked")
+	}
+	for _, p := range []string{"autopilot/LOCK", "autopilot/LOCK-2", "autopilot/LOCK-3", "relay/LOCK"} {
+		if _, e := os.Lstat(filepath.Join(r.Data, p)); !errors.Is(e, fs.ErrNotExist) {
+			return busy
+		}
+	}
+	return nil
 }
 
 type entry struct {
@@ -185,6 +197,10 @@ func (r release) switchVersion(check func(string) error, changes string) error {
 	ce := f.Close()
 	if e != nil || ce != nil {
 		return invalid
+	}
+	// Look again now that a start can see the record. Nothing has changed yet.
+	if e = r.quiet(); e != nil {
+		return errors.Join(e, os.Remove(pending))
 	}
 	if e = r.record("begin", changes); e != nil {
 		return e

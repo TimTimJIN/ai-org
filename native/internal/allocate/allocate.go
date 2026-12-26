@@ -30,23 +30,33 @@ type Choice struct {
 	RetryAt     time.Time
 }
 
+func usable(u Usage, now time.Time) bool {
+	return !u.ReadAt.After(now) && now.Before(u.ResetsAt) && u.UsedPercent >= 0 && u.UsedPercent <= 100
+}
+
 func Assess(c Config, now time.Time, maxAge time.Duration) []Standing {
 	out := make([]Standing, len(c.Agents))
 	for i, a := range c.Agents {
 		s := Standing{ID: a.ID, Remaining: 101}
 		invalid := false
+		fresh, stale := 101, 101
 		for _, u := range c.Usage {
 			if u.Agent != a.ID {
 				continue
 			}
-			if u.ReadAt.After(now) || now.After(u.ReadAt.Add(maxAge)) || !now.Before(u.ResetsAt) || u.UsedPercent < 0 || u.UsedPercent > 100 {
+			if !usable(u, now) {
 				invalid = true
 				continue
 			}
 			if u.UsedPercent == 100 && (s.Remaining != 0 || u.ResetsAt.After(s.ResetsAt)) {
 				s.ResetsAt = u.ResetsAt
 			}
-			s.Remaining = min(s.Remaining, 100-u.UsedPercent)
+			if now.After(u.ReadAt.Add(maxAge)) {
+				stale = min(stale, 100-u.UsedPercent)
+			} else {
+				fresh = min(fresh, 100-u.UsedPercent)
+			}
+			s.Remaining = min(fresh, stale)
 		}
 		switch {
 		case s.Remaining == 0:
@@ -57,8 +67,13 @@ func Assess(c Config, now time.Time, maxAge time.Duration) []Standing {
 			s.Level, s.Reason = "critical", "残りが10%以下です"
 		case s.Remaining <= 30:
 			s.Level, s.Reason = "saving", "残りが30%以下です"
+		case stale <= 100:
+			s.Level, s.Remaining, s.Reason = "unknown", -1, "古い記録があり枠が不明です"
 		default:
 			s.Level, s.Reason = "ample", "残りが30%を超えています"
+		}
+		if stale < fresh && s.Remaining >= 0 {
+			s.Reason = "古い記録によると、" + s.Reason
 		}
 		out[i] = s
 	}
@@ -69,17 +84,14 @@ func Choose(c Config, task Task, now time.Time, maxAge time.Duration) Choice {
 	wait := Choice{Decision: "wait"}
 	standings := Assess(c, now, maxAge)
 	var candidates []int
-	retrySet := false
+	var exhausted []int
 	for i, a := range c.Agents {
 		s := standings[i]
 		switch {
 		case a.State != "ready":
 			wait.Reasons = append(wait.Reasons, a.ID+" は状態が "+a.State+" のため対象外です")
 		case s.Level == "exhausted":
-			if !retrySet || s.ResetsAt.Before(wait.RetryAt) {
-				wait.RetryAt = s.ResetsAt
-				retrySet = true
-			}
+			exhausted = append(exhausted, i)
 			wait.Reasons = append(wait.Reasons, a.ID+" は利用枠を使い切りました")
 		case s.Level == "critical" && !task.Essential:
 			wait.Reasons = append(wait.Reasons, a.ID+" は必須作業に限ります")
@@ -105,20 +117,13 @@ func Choose(c Config, task Task, now time.Time, maxAge time.Duration) Choice {
 		}
 		return -1
 	})
-	// The first implementer who leaves enough reviewers wins, so one who is also
-	// needed for the review does not block a pair that would work.
-	id, able := "", false
-	var reviewers []string
-	for _, i := range candidates {
-		a := c.Agents[i]
-		if task.Implementer != "" && a.ID != task.Implementer || !slices.Contains(a.Roles, "implement") {
-			continue
-		}
-		able = true
-		if reviewers = reviewersFor(c, candidates, i, task.Reviewers); reviewers != nil {
-			id = a.ID
-			break
-		}
+	known := len(candidates)
+	for known > 0 && standings[candidates[known-1]].Level == "unknown" {
+		known--
+	}
+	id, reviewers, able := findTeam(c, task, candidates[:known])
+	if id == "" && known < len(candidates) {
+		id, reviewers, able = findTeam(c, task, candidates)
 	}
 	if id == "" {
 		reason := "レビュー担当が不足しています"
@@ -129,6 +134,7 @@ func Choose(c Config, task Task, now time.Time, maxAge time.Duration) Choice {
 			}
 		}
 		wait.Reasons = append(wait.Reasons, reason)
+		wait.RetryAt = firstRetry(c, task, now, standings, candidates, exhausted)
 		return wait
 	}
 	run := Choice{Decision: "run", Implementer: id, Reviewers: reviewers, Reasons: wait.Reasons}
@@ -138,6 +144,51 @@ func Choose(c Config, task Task, now time.Time, maxAge time.Duration) Choice {
 		}
 	}
 	return run
+}
+
+func findTeam(c Config, task Task, candidates []int) (id string, reviewers []string, able bool) {
+	for _, i := range candidates {
+		a := c.Agents[i]
+		if task.Implementer != "" && a.ID != task.Implementer || !slices.Contains(a.Roles, "implement") {
+			continue
+		}
+		able = true
+		if ids := reviewersFor(c, candidates, i, task.Reviewers); ids != nil {
+			return a.ID, ids, true
+		}
+	}
+	return "", nil, able
+}
+
+func firstRetry(c Config, task Task, now time.Time, standings []Standing, candidates, exhausted []int) time.Time {
+	type recovery struct {
+		index int
+		at    time.Time
+	}
+	var returns []recovery
+	for _, i := range exhausted {
+		s := standings[i]
+		at := s.ResetsAt
+		if !task.Essential {
+			for _, u := range c.Usage {
+				if u.Agent == s.ID && usable(u, now) && u.UsedPercent >= 90 && u.ResetsAt.After(at) {
+					at = u.ResetsAt
+				}
+			}
+		}
+		returns = append(returns, recovery{i, at})
+	}
+	slices.SortFunc(returns, func(a, b recovery) int { return a.at.Compare(b.at) })
+	for i, r := range returns {
+		candidates = append(candidates, r.index)
+		if i+1 < len(returns) && returns[i+1].at.Equal(r.at) {
+			continue
+		}
+		if id, _, _ := findTeam(c, task, candidates); id != "" {
+			return r.at
+		}
+	}
+	return time.Time{}
 }
 
 // reviewersFor takes the first n candidates that may review besides the implementer.

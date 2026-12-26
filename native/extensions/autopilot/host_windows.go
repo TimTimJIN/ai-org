@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"syscall"
 	"time"
 )
@@ -59,6 +60,27 @@ func releaseSlot(root *os.Root, name string, original os.FileInfo, lock []byte) 
 	}
 }
 
+// switching reports whether the installed version is being replaced, or was left
+// half replaced. It is asked after the reservation exists, because the switch
+// writes its records first and looks for reservations afterwards. Data without
+// an installed version has nothing to switch.
+func switching(root *os.Root) bool {
+	raw, e := os.ReadFile(filepath.Join(filepath.Dir(root.Name()), "ai-org-home.txt"))
+	if errors.Is(e, os.ErrNotExist) {
+		return false
+	}
+	home := strings.TrimSpace(strings.TrimPrefix(string(raw), "\ufeff"))
+	if e != nil || !filepath.IsAbs(home) {
+		return true
+	}
+	for _, name := range []string{"release.lock", "release-pending.json"} {
+		if _, e = os.Lstat(filepath.Join(filepath.Dir(home), name)); !errors.Is(e, os.ErrNotExist) {
+			return true
+		}
+	}
+	return false
+}
+
 // acquire reserves the scheduler for a queue run, which tolerates no other run.
 func (h QueueHost) acquire(at time.Time, run, result string) (owned, release func() bool, err error) {
 	return h.acquireSlot(slots[0], "", 1, at, run, result)
@@ -87,7 +109,7 @@ func (h QueueHost) acquireSlot(name, project string, parallel int, at time.Time,
 	}
 	release = func() bool { return releaseSlot(h.Root, name, original, lock) }
 	others := slices.DeleteFunc(taken(h.Root), func(s slot) bool { return s.name == name })
-	if occupied(others, h.Case, project, parallel) {
+	if occupied(others, h.Case, project, parallel) || switching(h.Root) {
 		release()
 		return nil, nil, ErrBlocked
 	}

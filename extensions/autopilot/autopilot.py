@@ -696,6 +696,11 @@ class Autopilot:
             if not plan or self.read_lock() == lock:
                 self.lock_file.unlink(missing_ok=True)
             return {"action": "none", "why": "全体の停止中（autopilot resume で再開）"}
+        # release.lock は予定の入口が自分で持つので、ここでは切り替え途中の記録だけを見る。
+        if (HOME.parent / "release-pending.json").exists():
+            if not plan or self.read_lock() == lock:
+                self.lock_file.unlink(missing_ok=True)
+            return {"action": "none", "why": "使用版の切り替え中、または途中で止まった記録がある"}
         reserved = not plan
         try:
             extra = {}
