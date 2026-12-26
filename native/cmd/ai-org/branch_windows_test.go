@@ -6,8 +6,10 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"ai-org/native/extensions/dev"
 )
@@ -63,6 +65,7 @@ func TestDevBranch(t *testing.T) {
 	call(true, "register", "--project", repo, "--case", parent, "--status-file", "STATUS.md", "--check-json", `["git","--version"]`)
 	write(repo, "STATUS.md")
 	write(repo, "a.txt")
+	write(repo, "メモ.txt")
 	git(true, repo, "add", ".")
 	git(true, repo, "commit", "-qm", "start")
 	hooks := t.TempDir()
@@ -190,7 +193,25 @@ func TestDevBranch(t *testing.T) {
 			t.Fatalf("accepted %q", bad)
 		}
 	}
+	// A lost file does not turn the child back into its parent.
+	check(t, os.Remove(records))
+	if ask(copyDir, "a.txt") || guard(copyDir, "commit") || guard(copyDir, "push") || dev.MatchesCase(copyDir, parent, data) || dev.MatchesCase(repo, parent, data) {
+		t.Fatal("accepted a lost record")
+	}
+	call(false, "finish", "--project", copyDir, "--case-status-unchanged")
+	// An old backup without the child.
+	check(t, os.WriteFile(records, []byte("[]"), 0600))
+	if ask(copyDir, "a.txt") || guard(copyDir, "commit") || guard(copyDir, "push") || dev.MatchesCase(copyDir, parent, data) || !dev.MatchesCase(repo, parent, data) {
+		t.Fatal("a child without its record became its parent")
+	}
 	check(t, os.WriteFile(records, good, 0600))
+	// A step of Git that waits for its commit, with clean files.
+	git(true, copyDir, "merge", "-q", "--no-commit", "--no-ff", "-s", "ours", git(true, copyDir, "commit-tree", "side^{tree}", "-p", "side", "-m", "side"))
+	if git(true, copyDir, "status", "--porcelain") != "" {
+		t.Fatal("the merge changed files")
+	}
+	call(false, "finish", "--project", copyDir, "--case-status-unchanged")
+	git(true, copyDir, "merge", "--abort")
 	call(true, "finish", "--project", copyDir, "--case-status-unchanged")
 
 	command(t, "start", parent, "--agent", "Claude Code parent", "--token-file", pad(parent))
@@ -209,6 +230,23 @@ func TestDevBranch(t *testing.T) {
 	write(copyDir, "keys.local")
 	call(false, "branch", "remove", "--project", repo, "--case", child)
 	check(t, os.Remove(filepath.Join(copyDir, "keys.local")))
+	// Changes that git status does not show, also under a name that Git quotes.
+	hiddenName := "メモ.txt"
+	for _, mark := range []string{"assume-unchanged", "skip-worktree"} {
+		git(true, copyDir, "update-index", "--"+mark, hiddenName)
+		old, e := os.ReadFile(filepath.Join(copyDir, hiddenName))
+		check(t, e)
+		check(t, os.WriteFile(filepath.Join(copyDir, hiddenName), []byte("hidden"), 0600))
+		if git(true, copyDir, "status", "--porcelain") != "" {
+			t.Fatal("the change is not hidden", mark)
+		}
+		call(false, "branch", "remove", "--project", repo, "--case", child)
+		if b, e := os.ReadFile(filepath.Join(copyDir, hiddenName)); e != nil || string(b) != "hidden" {
+			t.Fatal("lost a hidden change", mark, e)
+		}
+		check(t, os.WriteFile(filepath.Join(copyDir, hiddenName), old, 0600))
+		git(true, copyDir, "update-index", "--no-"+mark, hiddenName)
+	}
 	git(true, copyDir, "switch", "-q", "--detach")
 	call(false, "branch", "remove", "--project", repo, "--case", child)
 	git(true, copyDir, "switch", "-q", branch)
@@ -234,6 +272,49 @@ func TestDevBranch(t *testing.T) {
 	check(t, os.Remove(hook))
 	if !dev.MatchesCase(copyDir, child, data) {
 		t.Fatal("a copy without its record")
+	}
+	call(true, "branch", "remove", "--project", repo, "--case", child)
+	// The program dies while Git fills the copy.
+	attributes := filepath.Join(repo, ".git", "info", "attributes")
+	hold := filepath.Join(base, "hold")
+	check(t, os.WriteFile(attributes, []byte("a.txt filter=slow\n"), 0600))
+	check(t, os.WriteFile(hold, nil, 0600))
+	slow := filepath.ToSlash(filepath.Join(base, "slow"))
+	check(t, os.WriteFile(slow, []byte("#!/bin/sh\n: > \""+slow+".started\"\ni=0\nwhile [ -e \""+filepath.ToSlash(hold)+"\" ] && [ $i -lt 60 ]; do sleep 1; i=$((i+1)); done\ncat\n"), 0700))
+	git(true, repo, "config", "filter.slow.smudge", "sh '"+slow+"'")
+	dying := exec.Command(exe, "dev", "branch", "add", "--project", repo, "--case", child, "--topic", "crash", "--path", copyDir)
+	check(t, dying.Start())
+	for i := 0; ; i++ {
+		if _, e := os.Stat(slow + ".started"); e == nil {
+			break
+		}
+		if i == 300 {
+			t.Fatal("Git did not start to fill the copy")
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	if b, e := exec.Command("taskkill", "/T", "/F", "/PID", strconv.Itoa(dying.Process.Pid)).CombinedOutput(); e != nil {
+		t.Fatal(e, string(b))
+	}
+	if dying.Wait() == nil {
+		t.Fatal("the program was not stopped")
+	}
+	check(t, os.Remove(hold))
+	check(t, os.Remove(attributes))
+	git(true, repo, "config", "--unset", "filter.slow.smudge")
+	if ask(copyDir, "a.txt") || guard(copyDir, "commit") || !ask(repo, "a.txt") {
+		t.Fatal("wrong rights after the stop")
+	}
+	call(false, "branch", "remove", "--project", repo, "--case", child)
+	for i := 0; ; i++ { // The README tells the parent to do this.
+		b, e := exec.Command("git", "-C", repo, "worktree", "remove", "-f", "-f", copyDir).CombinedOutput()
+		if e == nil {
+			break
+		}
+		if i == 100 {
+			t.Fatal(e, string(b))
+		}
+		time.Sleep(100 * time.Millisecond)
 	}
 	call(true, "branch", "remove", "--project", repo, "--case", child)
 	// A folder that Git no longer knows is left alone.

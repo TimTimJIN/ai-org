@@ -118,6 +118,9 @@ func (rt Runtime) Run(args []string, in io.Reader, out io.Writer) error {
 		if e := m.WithWrite(t, func() error { return nil }); e != nil {
 			return e
 		}
+		if e := settled(dir); e != nil {
+			return e
+		}
 		before, err := git(dir, "rev-parse", "--verify", "HEAD")
 		if err != nil {
 			return errors.New("検証対象のコミットを確認できません。")
@@ -149,6 +152,9 @@ func (rt Runtime) Run(args []string, in io.Reader, out io.Writer) error {
 		}
 		if dirty != "" {
 			return errors.New("未コミットの変更があります。")
+		}
+		if e := settled(dir); e != nil {
+			return e
 		}
 		if rt.ReadToken(*token) != t {
 			return errors.New("検証中にトークンが変わりました。")

@@ -14,12 +14,20 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 )
 
 // branchFile, in the folder of the parent case, lists the child working copies.
 const branchFile = "branches.json"
+
+// branchMark, in the shared Git settings, says that branchFile must exist. A
+// lost file would otherwise turn every child back into its parent.
+const branchMark = "ai-org.branches"
+
+// childBranch matches the names that branchbind.BranchName gives.
+var childBranch = regexp.MustCompile(`(?i)^refs/heads/case/[0-9a-f]{8}-`)
 
 func readBranches(s *casestore.Store) ([]branchbind.Record, error) {
 	b, e := s.Read(branchFile)
@@ -105,7 +113,14 @@ func (p project) child(dir string, pol policy) (project, error) {
 	}
 	defer s.Close()
 	records, e := readBranches(s)
-	if e != nil || len(records) == 0 {
+	if e != nil {
+		return p, e
+	}
+	if records == nil {
+		mark, e := option(dir, branchMark)
+		if e == nil && mark != "" {
+			e = errors.New("ブランチの登録（親案件の branches.json）がありません。控えから戻してください。")
+		}
 		return p, e
 	}
 	f, e := gitFacts(dir)
@@ -123,6 +138,9 @@ func (p project) child(dir string, pol policy) (project, error) {
 			return p, errors.New("作業コピーの作成が途中か、固定されています。")
 		}
 		p.Parent, p.Case = p.Case, d.Case
+	} else if childBranch.MatchString(f.Head) && !strings.EqualFold(f.GitDir, f.Common) {
+		// An old backup of the records can lack a child that is still in use.
+		return p, errors.New("子のブランチの作業コピーですが、登録がありません。親案件の branches.json を git worktree list と照合してください。")
 	}
 	return p, nil
 }
@@ -236,6 +254,10 @@ func addBranch(dir string, r branchbind.Record, s *casestore.Store, list []branc
 	if e := writeBranches(s, append(slices.Clone(list), r)); e != nil {
 		return e
 	}
+	// The mark comes before the first copy, and after the file it asks for.
+	if _, e := git(dir, "config", "--local", "--replace-all", branchMark, "1"); e != nil {
+		return errors.Join(errors.New("git の設定に印を付けられません。"), e, writeBranches(s, list))
+	}
 	if _, e := git(dir, "worktree", "add", "-b", strings.TrimPrefix(r.Branch, "refs/heads/"), r.Path, "HEAD"); e != nil {
 		if _, left := os.Lstat(r.Path); !os.IsNotExist(left) {
 			// A hook can fail after the copy exists. Without its record it would belong to the parent.
@@ -274,6 +296,9 @@ func removeBranch(dir, id string, s *casestore.Store, list []branchbind.Record, 
 		if left, e := git(path, "status", "--porcelain", "--untracked-files=all", "--ignored"); e != nil || left != "" {
 			return errors.New("未コミットのファイルか、無視の対象のファイルが残っています。移すか消してからやり直してください。")
 		}
+		if e = hidden(path); e != nil {
+			return e
+		}
 		if _, e = git(dir, "worktree", "remove", path); e != nil {
 			return errors.New("作業コピーを外せません。使用中のプログラムを閉じてやり直してください。")
 		}
@@ -285,6 +310,45 @@ func removeBranch(dir, id string, s *casestore.Store, list []branchbind.Record, 
 	}
 	_, e = fmt.Fprintln(out, "作業コピーの登録を外しました。ブランチは残しています。")
 	return e
+}
+
+// hidden refuses files whose changes git status does not show, because they are
+// marked assume-unchanged or skip-worktree. Without a file nothing can be lost.
+func hidden(dir string) error {
+	s, e := gitRaw(dir, "ls-files", "-v", "-z")
+	if e != nil {
+		return e
+	}
+	for _, line := range strings.Split(s, "\x00") {
+		tag, name, ok := strings.Cut(line, " ")
+		if !ok || tag == "H" {
+			continue
+		}
+		if _, e := os.Lstat(filepath.Join(dir, filepath.FromSlash(name))); !os.IsNotExist(e) {
+			return fmt.Errorf("変更を表示しない設定のファイルがあります。git update-index の --no-assume-unchanged と --no-skip-worktree で戻し、中身を確かめてください：%s", name)
+		}
+	}
+	return nil
+}
+
+// settled refuses a working copy in the middle of a merge or a similar step.
+// Its files can be clean while the step still waits for a commit.
+func settled(dir string) error {
+	args := []string{"rev-parse", "--path-format=absolute"}
+	for _, name := range []string{"MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "sequencer", "rebase-merge", "rebase-apply", "BISECT_LOG"} {
+		args = append(args, "--git-path", name)
+	}
+	s, e := git(dir, args...)
+	if e != nil {
+		return e
+	}
+	for _, path := range strings.Split(s, "\n") {
+		path = strings.TrimSuffix(path, "\r")
+		if _, e := os.Lstat(path); !os.IsNotExist(e) {
+			return fmt.Errorf("git の途中の操作が残っています。完了するか中止してください：%s", filepath.Base(path))
+		}
+	}
+	return nil
 }
 
 // listed tells whether Git still knows a working copy at the path or with the
