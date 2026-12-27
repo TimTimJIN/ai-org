@@ -85,17 +85,22 @@ func stampSegments(root *os.Root, path string, names []string) (map[string]audit
 	return found, nil
 }
 
-// history returns the remembered tail, or verifies everything. A segment that
-// is due for rotation is always verified.
+// Always read the entire history before appending. A remembered tail is
+// secondary evidence only: matching file metadata cannot authorize a write.
 func (m *journalMark) history(ctx context.Context, db connection, root *os.Root) (AuditSummary, int64, error) {
-	if m != nil && m.known && m.tail.Current < rotateAfter {
-		return AuditSummary{Events: m.tail.Events, Head: m.tail.Head, Segments: m.tail.Segments}, m.tail.Current, ctx.Err()
+	summary, n, err := history(ctx, db, root)
+	if m == nil || err != nil {
+		return summary, n, err
 	}
-	if m == nil {
-		return history(ctx, db, root)
+	if m.known && m.tail.Current < rotateAfter {
+		observed := auditmark.Tail{Events: summary.Events, Head: summary.Head, Segments: summary.Segments, Current: n}
+		if observed != m.tail {
+			return AuditSummary{}, 0, ErrAudit
+		}
+	} else {
+		m.known, m.verified = false, m.state.now()
 	}
-	m.known, m.verified = false, m.state.now()
-	return history(ctx, db, root)
+	return summary, n, nil
 }
 
 func (m *journalMark) wrote(e auditEvent, segments int, current int64) {

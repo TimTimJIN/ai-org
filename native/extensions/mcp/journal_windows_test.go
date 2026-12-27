@@ -107,7 +107,7 @@ func TestJournalKeepsVerifiedTail(t *testing.T) {
 		}
 	}
 	if !verifiedAt(t, s).Equal(first) {
-		t.Fatal("an unchanged journal was verified again")
+		t.Fatal("the original observation timestamp changed")
 	}
 	if a, e := s.VerifyAudit(context.Background()); e != nil || a.Events != 15 || a.Segments != 1 {
 		t.Fatal(a, e)
@@ -168,7 +168,7 @@ func TestJournalFindsTamperingOnNextWrite(t *testing.T) {
 }
 
 // Model a change that left every stamp intact by remembering the stamps of the
-// damaged file. The periodic verification has to find it.
+// damaged file. Full verification must find it even inside the observation window.
 func TestJournalVerifiesAgainAfterWindow(t *testing.T) {
 	s := trustedJournal(t)
 	state := journalOf(s.Path)
@@ -184,6 +184,7 @@ func TestJournalVerifiesAgainAfterWindow(t *testing.T) {
 		t.Fatal(e)
 	}
 	tail = auditmark.Tail{Events: a.Events, Head: a.Head, Segments: a.Segments, Current: a.Events - 4}
+	checkRememberedTail(t, s, root, tail, verified)
 	patchFile(t, s.Path, "list_cases", "list_casex")
 	after, e := auditmark.ReadStamp(s.Path, true)
 	if e != nil {
@@ -199,8 +200,14 @@ func TestJournalVerifiesAgainAfterWindow(t *testing.T) {
 		t.Fatal("fixture")
 	}
 	state.now = func() time.Time { return verified.Add(10*time.Minute - time.Nanosecond) }
-	if e = lookupOnce(s); e != nil {
-		t.Fatal("within the window", e)
+	if e = lookupOnce(s); e == nil {
+		t.Fatal("matching metadata concealed damaged history")
+	}
+	if _, ok := state.memory.VerifiedAt(); ok {
+		t.Fatal("failed write kept stale journal state")
+	}
+	if !state.memory.Remember(before, after, segments, tail, verified) {
+		t.Fatal("expiry fixture")
 	}
 	state.now = func() time.Time { return verified.Add(10 * time.Minute) }
 	if e = lookupOnce(s); e == nil {
@@ -346,5 +353,30 @@ func fillJournal(t *testing.T, s Store, count int) {
 		})
 	}); e != nil {
 		t.Fatal(e)
+	}
+}
+
+func checkRememberedTail(t *testing.T, s Store, root *os.Root, tail auditmark.Tail, verified time.Time) {
+	t.Helper()
+	state := journalOf(s.Path)
+	after, e := auditmark.ReadStamp(s.Path, true)
+	if e != nil {
+		t.Fatal(e)
+	}
+	segments, e := stampSegments(root, s.Path, []string{filepath.Base(onlySegment(t, s))})
+	if e != nil {
+		t.Fatal(e)
+	}
+	before := after
+	before.Counter--
+	tail.Events++
+	if !state.memory.Remember(before, after, segments, tail, verified) {
+		t.Fatal("fixture")
+	}
+	if e = lookupOnce(s); e == nil {
+		t.Fatal("accepted inconsistent remembered event count")
+	}
+	if _, ok := state.memory.VerifiedAt(); ok {
+		t.Fatal("retained inconsistent tail")
 	}
 }
