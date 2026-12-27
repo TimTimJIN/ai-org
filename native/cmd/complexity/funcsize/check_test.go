@@ -256,3 +256,30 @@ func FuzzCheck(f *testing.F) {
 		Check(Input{Today: today, Now: []Func{fn(k, v)}, Ledger: []Entry{{x, p, p}}, Exceptions: []Exception{{k, v, p, date, today}}})
 	})
 }
+
+// Assert the identity and interval of each finding, not only the rule names.
+func TestFindingAttribution(t *testing.T) {
+	x := Increase{Package: "p", Metric: "Import", Detail: "fmt", After: 2}
+	old := Entry{x, "change", ""}
+	added := Entry{x, "change", "reason"}
+	r := verify(t, Input{Legacy: []Entry{old}, Ledger: []Entry{added}, LegacyMax: 1, PackageIncreases: []Increase{x}}, "ledger-duplicate", "legacy-added needs-approval")
+	k := Key{Package: "p"}
+	if !reflect.DeepEqual(r.Violations, []Finding{{"ledger-duplicate", k, 0, 0, 2, "Import fmt"}}) ||
+		!reflect.DeepEqual(r.Notes, []Finding{{"legacy-added", k, 0, 0, 2, "Import fmt"}, {"needs-approval", k, 0, 0, 2, "Import fmt"}}) {
+		t.Fatal(r)
+	}
+	pair := func(a, b int) []Func {
+		return []Func{{Key: key, File: "x.go", Value: a}, {Key: key, File: "x.go", Value: b}}
+	}
+	for _, v := range [][4]int{{22, 22, 28, 15}, {28, 21, 29, 19}, {28, 21, 21, 28}} {
+		r, err := Check(Input{Base: pair(v[0], v[1]), Now: pair(v[2], v[3]), Today: today})
+		bad := []Finding{}
+		if v[2] > v[0] {
+			bad = append(bad, Finding{"ledger-missing", key, 0, v[0], v[2], ""})
+		}
+		if err != nil || !reflect.DeepEqual(r.Violations, bad) ||
+			!reflect.DeepEqual(r.Notes, []Finding{{"same-file-ambiguous", key, 0, 2, 2, "x.go"}}) {
+			t.Fatal(v, r, err)
+		}
+	}
+}
