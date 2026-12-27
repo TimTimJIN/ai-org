@@ -26,9 +26,10 @@ func journalOf(path string) *journalState {
 	return v.(*journalState)
 }
 
-// journalMark follows one write transaction. An append continues from the
-// remembered tail only while the database and every segment are unchanged.
-// Anything unreadable or unexpected falls back to the full verification.
+// journalMark follows one write transaction. Every append verifies the full
+// history. While the database and every segment look unchanged since the last
+// append here, the verified tail must also equal the remembered one. Without
+// a usable remembered tail, only the full verification applies.
 type journalMark struct {
 	state    *journalState
 	before   auditmark.Stamp
@@ -110,7 +111,7 @@ func (m *journalMark) wrote(e auditEvent, segments int, current int64) {
 	}
 }
 
-// drop forces full verification for the rest of the transaction and the next one.
+// drop skips the tail comparison for the rest of the transaction and the next one.
 func (m *journalMark) drop() {
 	if m != nil {
 		m.usable, m.known = false, false
