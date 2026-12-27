@@ -467,6 +467,25 @@ func TestGateRecheckError(t *testing.T) {
 		}
 	}
 }
+
+// A failed read without a gate stops there and shows nothing it had read so far.
+func TestUnlockedReadError(t *testing.T) {
+	for _, last := range []int{1, 2} {
+		m, _ := fixture(t)
+		fail, count := errors.New("synthetic"), 0
+		got, err := m.sharedStatus("", func(s *Status, _ string) error {
+			count++
+			s.Mine = true
+			if count == last {
+				return fail
+			}
+			return nil
+		})
+		if count != last || !errors.Is(err, fail) || !reflect.DeepEqual(got, Status{Case: m.caseID()}) {
+			t.Fatal(last, count, got, err)
+		}
+	}
+}
 func TestNonfinitePrefix(t *testing.T) {
 	var values []any
 	if err := json.Unmarshal(protect([]byte(`[NaN,"NaN","\u0000fNaN"]`)), &values); err != nil {
