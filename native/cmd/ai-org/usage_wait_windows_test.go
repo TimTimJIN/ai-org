@@ -25,6 +25,10 @@ func TestUsageWait(t *testing.T) {
 		err          error
 		want         time.Duration // Zero starts.
 	}{
+		// Merge sorts by window name. Exercise both orders after sorting.
+		"5h resets later":   {saved: []allocate.Usage{row("codex", "5h", 90, -m, 4*h), row("codex", "week", 100, -m, h)}, want: 4 * h},
+		"week resets later": {saved: []allocate.Usage{row("codex", "5h", 100, -m, h), row("codex", "week", 90, -m, 24*h)}, want: 24 * h},
+
 		"none":              {},
 		"used up":           {saved: []allocate.Usage{row("codex", "5h", 100, -m, h)}, want: h},
 		"10% left":          {saved: []allocate.Usage{row("claude-code", "5h", 90, -m, h)}, want: h},
