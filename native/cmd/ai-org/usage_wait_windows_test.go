@@ -26,8 +26,11 @@ func TestUsageWait(t *testing.T) {
 		want         time.Duration // Zero starts.
 	}{
 		// Merge sorts by window name. Exercise both orders after sorting.
-		"5h resets later":   {saved: []allocate.Usage{row("codex", "5h", 90, -m, 4*h), row("codex", "week", 100, -m, h)}, want: 4 * h},
-		"week resets later": {saved: []allocate.Usage{row("codex", "5h", 100, -m, h), row("codex", "week", 90, -m, 24*h)}, want: 24 * h},
+		"5h resets later":       {saved: []allocate.Usage{row("codex", "5h", 90, -m, 4*h), row("codex", "week", 100, -m, h)}, want: 4 * h},
+		"week resets later":     {saved: []allocate.Usage{row("codex", "5h", 100, -m, h), row("codex", "week", 90, -m, 24*h)}, want: 24 * h},
+		"reversed input":        {saved: []allocate.Usage{row("codex", "week", 100, -m, h), row("codex", "5h", 90, -m, 4*h)}, want: 4 * h},
+		"equal resets":          {saved: []allocate.Usage{row("codex", "week", 91, -m, h), row("codex", "5h", 90, -m, h)}, want: h},
+		"later below threshold": {saved: []allocate.Usage{row("codex", "week", 89, -m, 24*h), row("codex", "5h", 90, -m, h)}, want: h},
 
 		"none":              {},
 		"used up":           {saved: []allocate.Usage{row("codex", "5h", 100, -m, h)}, want: h},
