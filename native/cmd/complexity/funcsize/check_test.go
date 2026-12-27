@@ -179,6 +179,9 @@ func TestSameKeyRise(t *testing.T) {
 		now, base  []Func
 		bad, notes string
 	}{
+		{"同一20", []Func{at("l", 20), at("l", 19)}, []Func{at("l", 20)}, "", ""},
+		{"同一21削除", []Func{at("l", 21)}, []Func{at("l", 21), at("l", 19)}, "", "same-file-ambiguous"},
+		{"同一21追加", []Func{at("l", 21), at("l", 19)}, []Func{at("l", 21)}, "", "same-file-ambiguous"},
 		{"同一ファイル内の交換", []Func{at("l", 21), at("l", 28)}, []Func{at("l", 28), at("l", 21)}, "", "same-file-ambiguous"},
 		{"同点からの上昇", []Func{at("l", 28), at("l", 15)}, []Func{at("l", 22), at("l", 22)}, "ledger-missing", "same-file-ambiguous"},
 		{"同一ファイルで順位上昇", []Func{at("l", 29), at("l", 19)}, []Func{at("l", 28), at("l", 21)}, "ledger-missing", "same-file-ambiguous"},

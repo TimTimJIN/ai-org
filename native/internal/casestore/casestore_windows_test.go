@@ -579,11 +579,24 @@ func TestAuditNamesAndOperations(t *testing.T) {
 }
 
 func TestSharedGate(t *testing.T) {
-	cases, _ := newCase(t, testID)
+	cases, dir := newCase(t, testID)
 	a, b := open(t, cases), open(t, cases)
 	unexpected := func() error { t.Fatal("entered a conflicting gate"); return nil }
 	if err := a.WithReadLock(unexpected); !errors.Is(err, os.ErrNotExist) {
 		t.Fatal(err)
+	}
+	editing := filepath.Join(dir, ".editing")
+	if _, err := os.Lstat(editing); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("unexpected editing directory", err)
+	}
+	if err := os.Mkdir(editing, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.WithReadLock(unexpected); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal(err)
+	}
+	if _, err := os.Lstat(filepath.Join(editing, "gate")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("unexpected gate", err)
 	}
 	if err := a.WithLock(func() error {
 		if err := b.WithReadLock(unexpected); !errors.Is(err, ErrBusy) {

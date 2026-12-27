@@ -5,6 +5,7 @@ package editing
 import (
 	"bufio"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -12,6 +13,8 @@ import (
 	"path/filepath"
 	"testing"
 	"time"
+
+	"ai-org/native/internal/casestore"
 )
 
 // A separate test process per claimant. No token is written to stdout or disk.
@@ -33,6 +36,8 @@ func TestProcessClaim(t *testing.T) {
 			fmt.Println("won")
 		} else if f, ok := err.(*failure); ok && f.kind == "value" {
 			fmt.Println("held")
+		} else if errors.Is(err, casestore.ErrBusy) {
+			fmt.Println("busy")
 		} else {
 			t.Fatal(err)
 		}
@@ -71,7 +76,7 @@ func TestProcessClaim(t *testing.T) {
 		must(e)
 		w.in.Close()
 	}
-	winners, held := 0, 0
+	winners, held, busy := 0, 0, 0
 	for _, w := range clients {
 		for w.out.Scan() {
 			switch w.out.Text() {
@@ -79,15 +84,18 @@ func TestProcessClaim(t *testing.T) {
 				winners++
 			case "held":
 				held++
+			case "busy":
+				busy++
 			}
 		}
 		must(w.out.Err())
 		must(w.cmd.Wait())
 	}
-	if winners != 1 || held != 7 {
-		t.Fatal(winners, held)
+	if winners != 1 || held+busy != 7 {
+		t.Fatal(winners, held, busy)
 	}
-	if _, e := m.Acquire("new"); e == nil {
+	_, e = m.Acquire("new")
+	if f, ok := e.(*failure); !ok || f.kind != "value" {
 		t.Fatal("claim did not survive process exit")
 	}
 }

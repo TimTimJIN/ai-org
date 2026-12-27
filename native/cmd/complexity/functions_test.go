@@ -62,6 +62,7 @@ func TestFunctions(t *testing.T) {
 		{"最初の一覧", capOf("F", 35), "", same(body("F", 35)), "cap-new"},
 		{"改名", capOf("F", 35), capOf("F", 35), [2]map[string]string{{"p/a.go": body("G", 35)}, {"p/a.go": body("F", 35)}}, "ledger-missing over"},
 		{"期限の当日", exception("2026-03-31"), none, same(body("F", 35)), ""},
+		{"例外延長", exception("2026-03-31"), exception("2026-03-30"), same(body("F", 35)), "exception-renewal over"},
 		{"期限切れ", exception("2026-03-30"), none, same(body("F", 35)), "exception-expired over"},
 		{"相殺", none, none, [2]map[string]string{{"p/a.go": body("F", 22) + body("G", 23)}, {"p/a.go": body("F", 23) + body("G", 22)}}, "ledger-missing"},
 		{"同名", capOf("F", 35), capOf("F", 35), [2]map[string]string{

@@ -445,3 +445,34 @@ func TestStableStatus(t *testing.T) {
 		})
 	}
 }
+
+func TestGateRecheckError(t *testing.T) {
+	for _, fail := range []error{casestore.ErrBusy, fs.ErrNotExist} {
+		m, _ := fixture(t)
+		count := 0
+		got, err := m.sharedStatus("", func(s *Status, _ string) error {
+			count++
+			if count == 2 {
+				_, e := m.Acquire("holder")
+				return e
+			}
+			if count == 3 {
+				s.Mine = true
+				return fail
+			}
+			return nil
+		})
+		if count != 3 || !errors.Is(err, fail) || !reflect.DeepEqual(got, Status{Case: m.caseID()}) {
+			t.Fatal(count, got, err)
+		}
+	}
+}
+func TestNonfinitePrefix(t *testing.T) {
+	var values []any
+	if err := json.Unmarshal(protect([]byte(`[NaN,"NaN","\u0000fNaN"]`)), &values); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(normalized(values), []any{nonfinite("NaN"), "NaN", "\x00zfNaN"}) {
+		t.Fatal(values)
+	}
+}
