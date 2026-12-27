@@ -194,6 +194,11 @@ func TestSurvivorRecordTarget(t *testing.T) {
 			t.Error(c, survivorRows(t, s), e)
 		}
 	}
+	// A well-formed ID survives format validation but must not survive denial.
+	denied := testJournal(t, "")
+	if err := denied.recordLookup(ctx, Principal{"one", "client", nil}, "one", "get_job", job, "attempt"); err != nil || survivorRows(t, denied) != "unauthorized||acl||denied" {
+		t.Fatal("denied lookup", survivorRows(t, denied), err)
+	}
 	s := testJournal(t, "")
 	if e := s.recordLookup(ctx, p, "one", "get_job", job, "secret"); e != ErrUnavailable || survivorRows(t, s) != "none" {
 		t.Error("outcome", survivorRows(t, s), e)
