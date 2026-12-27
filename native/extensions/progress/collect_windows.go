@@ -34,6 +34,7 @@ type parsed struct {
 	size    int64
 	changed time.Time
 	calls   []Call
+	points  []point // Of Codex, to join the files of one session.
 	cwd     string
 	skipped int
 }
@@ -291,10 +292,7 @@ func (s *Source) Read() (Report, error) {
 		}
 	}
 	runs := match(files, log, in.Turns, itemCase, parent, now)
-	var calls []Call
-	for _, f := range files {
-		calls = append(calls, f.calls...)
-	}
+	calls := joined(files)
 	if r.Tokens, err = window(calls, runs, firstDay(now)); err != nil {
 		miss("トークンの集計")
 	}
@@ -316,6 +314,19 @@ func (s *Source) Read() (Report, error) {
 	}
 	r.Quotas = s.quotas(folder, now)
 	return r, nil
+}
+
+// joined counts a Codex session once, also when it is spread over files.
+func joined(files []parsed) (calls []Call) {
+	var points []point
+	for _, f := range files {
+		if f.points == nil {
+			calls = append(calls, f.calls...)
+		}
+		points = append(points, f.points...)
+	}
+	codex, _ := codexCalls(points)
+	return append(calls, codex...)
 }
 
 // window keeps the days from first on. A session that began earlier keeps its
@@ -492,11 +503,13 @@ func parse(path string, codex bool) (parsed, error) {
 	if _, err = f.Seek(0, io.SeekStart); err != nil {
 		return p, err
 	}
-	read := ReadClaude
-	if codex {
-		read = ReadCodex
+	if !codex {
+		p.calls, p.skipped, err = ReadClaude(f)
+		return p, err
 	}
-	p.calls, p.skipped, err = read(f)
+	p.points, p.skipped, err = readPoints(f)
+	calls, bad := codexCalls(p.points)
+	p.calls, p.skipped = calls, p.skipped+bad
 	return p, err
 }
 

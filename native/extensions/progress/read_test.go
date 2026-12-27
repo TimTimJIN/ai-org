@@ -72,3 +72,43 @@ func TestCodex(t *testing.T) {
 		t.Fatal(calls, n, err)
 	}
 }
+
+func TestCodexJoinsTheFilesOfASession(t *testing.T) {
+	report := func(minute int, total, last counters) point {
+		return point{"s", start.Add(time.Duration(minute) * time.Minute), total, last}
+	}
+	a := report(0, counters{100, 60, 0, 10}, counters{100, 60, 0, 10})
+	b := report(1, counters{250, 160, 0, 30}, counters{150, 100, 0, 20})
+	c := report(5, counters{250, 160, 0, 35}, counters{150, 100, 0, 20}) // The next file goes on from the total.
+	d := report(6, counters{450, 300, 0, 50}, counters{200, 140, 0, 15})
+	late := b
+	late.at = d.at.Add(time.Minute)
+	sum := func(points ...point) (n counters) {
+		t.Helper()
+		calls, bad := codexCalls(points)
+		ids := map[string]bool{}
+		for _, x := range calls {
+			n = counters{n.input + x.Input + x.CacheRead, n.read + x.CacheRead, 0, n.output + x.Output}
+			ids[x.ID] = true
+		}
+		if bad != 0 || len(ids) != len(calls) {
+			t.Fatal(calls, bad)
+		}
+		return
+	}
+	for name, points := range map[string][]point{
+		"files in order": {a, b, c, d}, "files reversed": {c, d, a, b}, "copy": {a, b, a, b, c, d, c}, "replay with a new time": {a, b, c, d, late},
+	} {
+		if got := sum(points...); got != d.total {
+			t.Error(name, got)
+		}
+	}
+	// The earlier file is not read: only the calls of the later one count.
+	if got := sum(c, d); got != (counters{350, 240, 0, 35}) {
+		t.Error("continued file alone", got)
+	}
+	// A total that begins again counts from there.
+	if got := sum(a, b, report(8, counters{40, 0, 0, 5}, counters{40, 0, 0, 5})); got != (counters{290, 160, 0, 35}) {
+		t.Error("new start", got)
+	}
+}

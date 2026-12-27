@@ -232,12 +232,32 @@
   {
    "Increase": {
     "Package": "extensions/progress",
+    "Metric": "Branches",
+    "Before": 310,
+    "After": 321
+   },
+   "Change": "複数のファイルに分かれたCodexの会話を、累計の順に並べてから差分を計算",
+   "Reason": "続きのファイルで前の累計を二重に数えることと、別の呼出しを複製と誤って統合することを防ぐ"
+  },
+  {
+   "Increase": {
+    "Package": "extensions/progress",
+    "Metric": "Edges",
+    "Before": 38,
+    "After": 39
+   },
+   "Change": "複数のファイルに分かれたCodexの会話を、累計の順に並べてから差分を計算",
+   "Reason": "続きのファイルで前の累計を二重に数えることと、別の呼出しを複製と誤って統合することを防ぐ"
+  },
+  {
+   "Increase": {
+    "Package": "extensions/progress",
     "Metric": "Functions",
     "Before": 72,
-    "After": 75
+    "After": 82
    },
-   "Change": "順番表の読み込み、セッション集約、保留行の抽出を分離",
-   "Reason": "記録の欠落と表示用の復旧処理を区別し、壊れた順番表でも保留を表示する"
+   "Change": "順番表の読み込み、セッション集約、保留行の抽出を分離。複数のファイルに分かれたCodexの会話を、累計の順に並べてから差分を計算",
+   "Reason": "記録の欠落と表示用の復旧処理を区別し、壊れた順番表でも保留を表示する。続きのファイルで前の累計を二重に数えることと、別の呼出しを複製と誤って統合することを防ぐ"
   },
   {
    "Increase": {

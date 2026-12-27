@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"slices"
 	"strconv"
 	"time"
 )
@@ -130,9 +131,27 @@ func (n counters) delta(p counters) counters {
 	return counters{n.input - p.input, n.read - p.read, n.write - p.write, n.output - p.output}
 }
 
-func ReadCodex(r io.Reader) (calls []Call, skipped int, err error) {
+// point is one report of a Codex session: its running total and its last call.
+type point struct {
+	session     string
+	at          time.Time
+	total, last counters
+}
+
+func (n counters) valid() bool {
+	return min(n.input, n.read, n.write, n.output) >= 0 && n.input-n.read >= n.write
+}
+
+func usage(u record) counters {
+	n := counters{u.count("input_tokens"), u.count("cached_input_tokens"), 0, u.count("output_tokens")}
+	if _, ok := u["cache_write_input_tokens"]; ok {
+		n.write = u.count("cache_write_input_tokens")
+	}
+	return n
+}
+
+func readPoints(r io.Reader) (points []point, skipped int, err error) {
 	var session string
-	var prev counters
 	skipped, err = lines(r, func(o record) bool {
 		switch o.str("type") {
 		case "session_meta":
@@ -151,25 +170,66 @@ func ReadCodex(r io.Reader) (calls []Call, skipped int, err error) {
 		if p.str("type") != "token_count" || string(p["info"]) == "null" {
 			return true
 		}
-		at := o.at()
-		u := p.obj("info").obj("total_token_usage")
-		n := counters{u.count("input_tokens"), u.count("cached_input_tokens"), 0, u.count("output_tokens")}
-		if _, ok := u["cache_write_input_tokens"]; ok {
-			n.write = u.count("cache_write_input_tokens")
-		}
-		if session == "" || at.IsZero() || min(n.input, n.read, n.write, n.output) < 0 || n.input-n.read < n.write {
+		info := p.obj("info")
+		x := point{session, o.at(), usage(info.obj("total_token_usage")), counters{}}
+		if session == "" || x.at.IsZero() || !x.total.valid() {
 			return false
 		}
-		if n == prev {
-			return true
+		if _, ok := info["last_token_usage"]; ok {
+			x.last = usage(info.obj("last_token_usage"))
 		}
-		d := n.delta(prev)
-		if d.input-d.read < d.write {
-			return false
-		}
-		calls = append(calls, Call{session + "#" + strconv.Itoa(len(calls)+1), session, "codex", at, d.input - d.read - d.write, d.read, d.write, d.output})
-		prev = n
+		points = append(points, x)
 		return true
 	})
 	return
+}
+
+// first is the use of a call without a known total before it. A continued
+// session starts from the total of its earlier file, so its last call counts.
+func (x point) first() counters {
+	if l := x.last; l != (counters{}) && l.valid() && l.input <= x.total.input && l.read <= x.total.read && l.write <= x.total.write && l.output <= x.total.output {
+		return l
+	}
+	return x.total
+}
+
+// codexCalls takes the differences in the order of time, over all files of a
+// session. A total seen before is a repeat or a copy and adds nothing.
+func codexCalls(points []point) (calls []Call, skipped int) {
+	type progress struct {
+		prev counters
+		seen map[counters]bool
+		n    int
+	}
+	sessions := map[string]*progress{}
+	points = slices.Clone(points)
+	slices.SortStableFunc(points, func(a, b point) int { return a.at.Compare(b.at) })
+	for _, x := range points {
+		s := sessions[x.session]
+		if s == nil {
+			s = &progress{seen: map[counters]bool{{}: true}}
+			sessions[x.session] = s
+		}
+		if s.seen[x.total] {
+			continue
+		}
+		d := x.total.delta(s.prev)
+		if d == x.total { // The first report, or a total that began again.
+			d = x.first()
+		}
+		if !d.valid() {
+			skipped++
+			continue
+		}
+		s.n++
+		calls = append(calls, Call{x.session + "#" + strconv.Itoa(s.n), x.session, "codex", x.at, d.input - d.read - d.write, d.read, d.write, d.output})
+		s.prev, s.seen[x.total] = x.total, true
+	}
+	return
+}
+
+func ReadCodex(r io.Reader) ([]Call, int, error) {
+	points, skipped, err := readPoints(r)
+	calls, bad := codexCalls(points)
+	return calls, skipped + bad, err
 }

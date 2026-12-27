@@ -350,3 +350,41 @@ func TestReadReportsUnreadableLines(t *testing.T) {
 		t.Fatal(r.Missing)
 	}
 }
+
+func TestReadJoinsASplitCodexSession(t *testing.T) {
+	w := newWorld(t)
+	day := filepath.Join(w.s.Codex, "sessions", "2026", "03", "10")
+	at := time.Date(2026, 3, 10, 11, 0, 0, 0, time.Local).UTC().Format(time.RFC3339)
+	put(t, filepath.Join(day, "y.jsonl"), fmt.Sprintf(`{"type":"session_meta","timestamp":%q,"payload":{"id":"cx"}}`+"\n", at)+
+		fmt.Sprintf(`{"type":"event_msg","timestamp":%q,"payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":80,"cached_input_tokens":40,"output_tokens":7}}}}`+"\n", at))
+	r, err := w.s.Read()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, s := range r.Tokens.Sessions {
+		if s.Session == "cx" {
+			if s.Sum.Input != 40 || s.Sum.CacheRead != 40 || s.Sum.Output != 7 {
+				t.Fatalf("%+v", s)
+			}
+			return
+		}
+	}
+	t.Fatal("session not shown")
+}
+
+func TestStopStillShowsRightsAndUnreadableRecords(t *testing.T) {
+	w := newWorld(t)
+	own(t, w, heldCase, "Codex 0a1b2c3d")
+	put(t, filepath.Join(w.s.Cases, workCase, ".editing", "owner.json"), "{broken")
+	put(t, filepath.Join(w.root, "data", "autopilot", "STOP"), "")
+	r, err := w.s.Read()
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := r.Text(false)
+	for _, part := range []string{"【停止中】", "Codex 0a1b2c3d", "順番表を通さない作業", "読めなかった記録：一部の編集権"} {
+		if !strings.Contains(text, part) {
+			t.Error("missing", part)
+		}
+	}
+}
