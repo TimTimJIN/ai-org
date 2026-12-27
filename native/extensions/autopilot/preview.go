@@ -51,6 +51,10 @@ func ValidPreview(raw []byte) bool {
 	if !nextDelim(dec, '}') {
 		return false
 	}
+	return validAction(seen, text)
+}
+
+func validAction(seen map[string]bool, text map[string]string) bool {
 	if seen["case"] && !validCaseID(text["case"]) {
 		return false
 	}

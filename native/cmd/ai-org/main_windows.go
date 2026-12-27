@@ -202,10 +202,7 @@ func sessionCommand(args []string, out io.Writer) error {
 	}
 	switch cmd {
 	case "status":
-		if asJSON {
-			return json.NewEncoder(out).Encode(s)
-		}
-		return writeSessionStatus(out, s)
+		return displayStatus(out, s, asJSON)
 	case "start":
 		if s.State != "active" {
 			return errors.New("案件は停止中です。")
@@ -313,4 +310,11 @@ func writeSessionStatus(out io.Writer, s editing.Status) error {
 	}
 	fmt.Fprintf(out, "方針（direction）：%s\n方針確認が必要：%s\n編集権の保持者：%s\nこの会話のトークン：%s\n", s.Direction, needs, owner, valid)
 	return nil
+}
+
+func displayStatus(out io.Writer, s editing.Status, asJSON bool) error {
+	if asJSON {
+		return json.NewEncoder(out).Encode(s)
+	}
+	return writeSessionStatus(out, s)
 }

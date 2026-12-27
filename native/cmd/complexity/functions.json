@@ -128,6 +128,196 @@
   }
  ],
  "Exceptions": [],
- "Ledger": [],
+ "Ledger": [
+  {
+   "Increase": {
+    "Package": "cmd/ai-org",
+    "Metric": "Functions",
+    "Before": 195,
+    "After": 197
+   },
+   "Change": "利用枠の時刻判定と状態の出力を分離",
+   "Reason": "時計が戻ったときの記録除外を共通にし、状態表示の形式選択を編集権の処理から切り離す"
+  },
+  {
+   "Increase": {
+    "Package": "cmd/complexity",
+    "Metric": "Branches",
+    "Before": 119,
+    "After": 124
+   },
+   "Change": "比較の終了コードと診断を独立した関数で判定",
+   "Reason": "表示専用との互換性を保ち、入力不備・書き込み失敗と規則違反を呼び出し側で判別する"
+  },
+  {
+   "Increase": {
+    "Package": "cmd/complexity",
+    "Metric": "Edges",
+    "Before": 33,
+    "After": 34
+   },
+   "Change": "比較の終了コードと診断を独立した関数で判定",
+   "Reason": "表示専用との互換性を保ち、入力不備・書き込み失敗と規則違反を呼び出し側で判別する"
+  },
+  {
+   "Increase": {
+    "Package": "cmd/complexity",
+    "Metric": "Functions",
+    "Before": 16,
+    "After": 17
+   },
+   "Change": "比較の終了コードと診断を独立した関数で判定",
+   "Reason": "表示専用との互換性を保ち、入力不備・書き込み失敗と規則違反を呼び出し側で判別する"
+  },
+  {
+   "Increase": {
+    "Package": "extensions/autopilot",
+    "Metric": "Functions",
+    "Before": 295,
+    "After": 296
+   },
+   "Change": "プレビューの操作別の判定を分離",
+   "Reason": "JSONの重複と型の検査を済ませた後に操作ごとの必須項目を判定する"
+  },
+  {
+   "Increase": {
+    "Package": "extensions/mcp",
+    "Metric": "Branches",
+    "Before": 1973,
+    "After": 2004
+   },
+   "Change": "監査記録の検証結果と更新処理をデータベース単位で管理",
+   "Reason": "検証済みの状態が変わった場合の再検証と同時書き込みの調停に共通のauditmarkを使う"
+  },
+  {
+   "Increase": {
+    "Package": "extensions/mcp",
+    "Metric": "Edges",
+    "Before": 463,
+    "After": 472
+   },
+   "Change": "監査記録の検証結果と更新処理をデータベース単位で管理",
+   "Reason": "検証済みの状態が変わった場合の再検証と同時書き込みの調停に共通のauditmarkを使う"
+  },
+  {
+   "Increase": {
+    "Package": "extensions/mcp",
+    "Metric": "Files",
+    "Before": 59,
+    "After": 60
+   },
+   "Change": "監査記録の検証結果と更新処理をデータベース単位で管理",
+   "Reason": "検証済みの状態が変わった場合の再検証と同時書き込みの調停に共通のauditmarkを使う"
+  },
+  {
+   "Increase": {
+    "Package": "extensions/mcp",
+    "Metric": "Functions",
+    "Before": 504,
+    "After": 515
+   },
+   "Change": "監査記録の検証結果と更新処理をデータベース単位で管理",
+   "Reason": "検証済みの状態が変わった場合の再検証と同時書き込みの調停に共通のauditmarkを使う"
+  },
+  {
+   "Increase": {
+    "Package": "extensions/mcp",
+    "Metric": "Import",
+    "Detail": "ai-org/native/internal/auditmark",
+    "After": 1
+   },
+   "Change": "監査記録の検証結果と更新処理をデータベース単位で管理",
+   "Reason": "検証済みの状態が変わった場合の再検証と同時書き込みの調停に共通のauditmarkを使う"
+  },
+  {
+   "Increase": {
+    "Package": "extensions/progress",
+    "Metric": "Functions",
+    "Before": 72,
+    "After": 75
+   },
+   "Change": "順番表の読み込み、セッション集約、保留行の抽出を分離",
+   "Reason": "記録の欠落と表示用の復旧処理を区別し、壊れた順番表でも保留を表示する"
+  },
+  {
+   "Increase": {
+    "Package": "extensions/relay",
+    "Metric": "Branches",
+    "Before": 447,
+    "After": 450
+   },
+   "Change": "中継する会話に固有のIDと一時フォルダーを用意",
+   "Reason": "編集権を会話と対応づけ、返し忘れた編集権の記録を消さない"
+  },
+  {
+   "Increase": {
+    "Package": "extensions/relay",
+    "Metric": "Edges",
+    "Before": 81,
+    "After": 82
+   },
+   "Change": "中継する会話に固有のIDと一時フォルダーを用意",
+   "Reason": "編集権を会話と対応づけ、返し忘れた編集権の記録を消さない"
+  },
+  {
+   "Increase": {
+    "Package": "extensions/relay",
+    "Metric": "Functions",
+    "Before": 84,
+    "After": 87
+   },
+   "Change": "中継する会話に固有のIDと一時フォルダーを用意",
+   "Reason": "編集権を会話と対応づけ、返し忘れた編集権の記録を消さない"
+  },
+  {
+   "Increase": {
+    "Package": "internal/auditmark",
+    "Metric": "Package",
+    "After": 1
+   },
+   "Change": "監査対象の変更検出と書き込み調停を独立させた",
+   "Reason": "データベースと保管済みの記録をまとめて確認し、別の書き込みがあれば以前の検証結果を無効にする"
+  },
+  {
+   "Increase": {
+    "Package": "internal/editing",
+    "Metric": "Branches",
+    "Before": 357,
+    "After": 362
+   },
+   "Change": "書き込み不要の状態取得で連続する観測結果を比較",
+   "Reason": "書き込み不能な環境でも読み取れるようにし、観測中に保持者が変わった場合に不確かな結果を返さない"
+  },
+  {
+   "Increase": {
+    "Package": "internal/editing",
+    "Metric": "Edges",
+    "Before": 41,
+    "After": 45
+   },
+   "Change": "書き込み不要の状態取得で連続する観測結果を比較",
+   "Reason": "書き込み不能な環境でも読み取れるようにし、観測中に保持者が変わった場合に不確かな結果を返さない"
+  },
+  {
+   "Increase": {
+    "Package": "internal/editing",
+    "Metric": "Functions",
+    "Before": 82,
+    "After": 83
+   },
+   "Change": "書き込み不要の状態取得で連続する観測結果を比較",
+   "Reason": "書き込み不能な環境でも読み取れるようにし、観測中に保持者が変わった場合に不確かな結果を返さない"
+  },
+  {
+   "Increase": {
+    "Package": "internal/editing",
+    "Metric": "Import",
+    "Detail": "reflect",
+    "After": 1
+   },
+   "Change": "書き込み不要の状態取得で連続する観測結果を比較",
+   "Reason": "書き込み不能な環境でも読み取れるようにし、観測中に保持者が変わった場合に不確かな結果を返さない"
+  }
+ ],
  "Legacy": []
 }

@@ -1,7 +1,10 @@
 package main
 
 import (
+	"bytes"
+	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
@@ -121,3 +124,46 @@ func TestSizesAgree(t *testing.T) {
 		t.Fatal(total, out.Functions, out.Increases)
 	}
 }
+
+func TestFunctionCommand(t *testing.T) {
+	const date = "2026-12-27"
+	base := tree(t, "{}", map[string]string{"p/p.go": body("F", 1)})
+	missing := tree(t, "", map[string]string{"p/p.go": body("F", 1)})
+	bad := tree(t, "{", map[string]string{"p/p.go": body("F", 1)})
+	over := tree(t, "{}", map[string]string{"p/p.go": body("F", 31)})
+	for _, tc := range []struct {
+		name, dir, old string
+		enforce        bool
+		want           int
+	}{
+		{"ok", base, base, true, 0},
+		{"violation", over, base, true, 1},
+		{"report only", over, base, false, 0},
+		{"missing policy", base, missing, true, 2},
+		{"invalid policy", bad, base, true, 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var out, stderr bytes.Buffer
+			if code := functionCommand(&out, &stderr, tc.dir, tc.old, date, tc.enforce); code != tc.want {
+				t.Fatalf("exit %d: %s", code, stderr.String())
+			}
+			if tc.want == 2 {
+				if out.Len() != 0 || stderr.Len() == 0 {
+					t.Fatal("invalid error output")
+				}
+				return
+			}
+			var report functionReport
+			if err := json.Unmarshal(out.Bytes(), &report); err != nil || report.AdvisoryOnly == tc.enforce || (report.ViolationCount > 0) != (tc.dir == over) {
+				t.Fatalf("report: %s", out.String())
+			}
+		})
+	}
+	if code := functionCommand(failedOutput{}, io.Discard, base, base, date, true); code != 2 {
+		t.Fatal(code)
+	}
+}
+
+type failedOutput struct{}
+
+func (failedOutput) Write([]byte) (int, error) { return 0, io.ErrClosedPipe }

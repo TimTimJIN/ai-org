@@ -249,33 +249,7 @@ func (s *Source) Read() (Report, error) {
 	auto := filepath.Join(filepath.Dir(s.Cases), "autopilot")
 	in.Stopped = exists(filepath.Join(auto, "STOP"))
 	folder, parent := s.runFolder()
-	var queue []order
-	var log []logged
-	var names []string // Sessions with a turn.
-	if folder == "" {
-		miss("順番表")
-	} else {
-		if readJSON(filepath.Join(folder, "queue.json"), &queue) != nil {
-			miss("順番表")
-		}
-		var turns []struct {
-			At                         float64
-			Start, Item, Case, Session string
-		}
-		if err := readJSON(filepath.Join(folder, "turn.json"), &turns); err != nil && !errors.Is(err, fs.ErrNotExist) {
-			miss("実行中の記録")
-		}
-		for _, t := range turns {
-			if t.Session != "" {
-				names = append(names, t.Session)
-			}
-			in.Turns = append(in.Turns, Turn{Item: t.Item, Case: t.Case, Agent: "Claude Code", Start: clock(t.Start), Last: time.UnixMilli(int64(t.At * 1000))})
-		}
-		var bad bool
-		if log, bad = readLog(filepath.Join(folder, "runlog.jsonl")); bad {
-			miss("実行ログ")
-		}
-	}
+	queue, log, names := readTurns(folder, &in, miss)
 	labels := map[string]string{}
 	for _, b := range board {
 		labels[b.Key] = b.Label
@@ -335,13 +309,7 @@ func (s *Source) Read() (Report, error) {
 	if r.View, err = Build(in); err != nil {
 		miss("順番表の内容")
 		// Still show the work in progress and every hold, by case.
-		var holds []Row
-		for _, row := range in.Rows {
-			if row.Held && row.Case != "" && !slices.ContainsFunc(holds, func(h Row) bool { return h.Case == row.Case }) {
-				holds = append(holds, Row{Item: row.Case, Case: row.Case, State: "ready", Title: r.Titles[row.Case], Held: true})
-			}
-		}
-		in.Rows = holds
+		in.Rows = heldRows(in, r.Titles)
 		if r.View, err = Build(in); err != nil {
 			return Report{}, err
 		}
@@ -581,38 +549,7 @@ func boundCase(folder string) string {
 // repository of the parent case by the time of the logged turns. The latter is
 // an estimate, because the log does not name the session.
 func match(files []parsed, log []logged, turns []Turn, itemCase map[string]string, parent string, now time.Time) []Run {
-	type session struct {
-		id, home   string
-		start, end time.Time
-		calls      map[string]bool
-		claude     bool
-	}
-	found := map[string]*session{}
-	bound := map[string]string{}
-	for _, f := range files {
-		home, ok := bound[f.cwd]
-		if !ok {
-			home = boundCase(f.cwd)
-			bound[f.cwd] = home
-		}
-		for _, c := range f.calls {
-			s := found[c.Session]
-			if s == nil {
-				s = &session{id: c.Session, home: home, start: c.At, end: c.At, calls: map[string]bool{}, claude: c.Agent == "claude"}
-				found[c.Session] = s
-			}
-			if s.home == "" {
-				s.home = home
-			}
-			if c.At.Before(s.start) {
-				s.start = c.At
-			}
-			if c.At.After(s.end) {
-				s.end = c.At
-			}
-			s.calls[c.ID] = true
-		}
-	}
+	found := groupSessions(files)
 	type work struct {
 		start time.Time
 		id    string
@@ -659,4 +596,82 @@ func match(files []parsed, log []logged, turns []Turn, itemCase map[string]strin
 		runs = append(runs, r)
 	}
 	return runs
+}
+
+func readTurns(folder string, in *Input, miss func(string)) ([]order, []logged, []string) {
+	var queue []order
+	var log []logged
+	var names []string // Sessions with a turn.
+	if folder == "" {
+		miss("順番表")
+	} else {
+		if readJSON(filepath.Join(folder, "queue.json"), &queue) != nil {
+			miss("順番表")
+		}
+		var turns []struct {
+			At                         float64
+			Start, Item, Case, Session string
+		}
+		if err := readJSON(filepath.Join(folder, "turn.json"), &turns); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			miss("実行中の記録")
+		}
+		for _, t := range turns {
+			if t.Session != "" {
+				names = append(names, t.Session)
+			}
+			in.Turns = append(in.Turns, Turn{Item: t.Item, Case: t.Case, Agent: "Claude Code", Start: clock(t.Start), Last: time.UnixMilli(int64(t.At * 1000))})
+		}
+		var bad bool
+		if log, bad = readLog(filepath.Join(folder, "runlog.jsonl")); bad {
+			miss("実行ログ")
+		}
+	}
+	return queue, log, names
+}
+
+type matchedSession struct {
+	id, home   string
+	start, end time.Time
+	calls      map[string]bool
+	claude     bool
+}
+
+func groupSessions(files []parsed) map[string]*matchedSession {
+	found := map[string]*matchedSession{}
+	bound := map[string]string{}
+	for _, f := range files {
+		home, ok := bound[f.cwd]
+		if !ok {
+			home = boundCase(f.cwd)
+			bound[f.cwd] = home
+		}
+		for _, c := range f.calls {
+			s := found[c.Session]
+			if s == nil {
+				s = &matchedSession{id: c.Session, home: home, start: c.At, end: c.At, calls: map[string]bool{}, claude: c.Agent == "claude"}
+				found[c.Session] = s
+			}
+			if s.home == "" {
+				s.home = home
+			}
+			if c.At.Before(s.start) {
+				s.start = c.At
+			}
+			if c.At.After(s.end) {
+				s.end = c.At
+			}
+			s.calls[c.ID] = true
+		}
+	}
+	return found
+}
+
+func heldRows(in Input, titles map[string]string) []Row {
+	var holds []Row
+	for _, row := range in.Rows {
+		if row.Held && row.Case != "" && !slices.ContainsFunc(holds, func(h Row) bool { return h.Case == row.Case }) {
+			holds = append(holds, Row{Item: row.Case, Case: row.Case, State: "ready", Title: titles[row.Case], Held: true})
+		}
+	}
+	return holds
 }

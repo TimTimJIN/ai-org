@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"io/fs"
 	"os"
@@ -109,4 +110,25 @@ func packageIncreases(dir, baseDir string) ([]funcsize.Increase, error) {
 		out = append(out, funcsize.Increase{Package: x.Package, Metric: x.Metric, Detail: x.Dependency, Before: x.Before, After: x.After})
 	}
 	return out, nil
+}
+
+func functionCommand(stdout, stderr io.Writer, dir, baseDir, today string, enforce bool) int {
+	report, err := functions(dir, baseDir, today)
+	if err != nil {
+		fmt.Fprintln(stderr, err)
+		return 2
+	}
+	if enforce && !report.BasePolicy {
+		fmt.Fprintln(stderr, "比較元の上限一覧がありません")
+		return 2
+	}
+	report.AdvisoryOnly = !enforce
+	if err := json.NewEncoder(stdout).Encode(report); err != nil {
+		fmt.Fprintln(stderr, err)
+		return 2
+	}
+	if enforce && report.ViolationCount != 0 {
+		return 1
+	}
+	return 0
 }
