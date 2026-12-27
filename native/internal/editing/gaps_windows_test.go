@@ -17,6 +17,8 @@ import (
 	"syscall"
 	"testing"
 	"unsafe"
+
+	"ai-org/native/internal/casestore"
 )
 
 // These close gaps that changing one decision at a time had shown.
@@ -326,5 +328,48 @@ func TestSourceUnreadable(t *testing.T) {
 	free()
 	if err != nil || changed != 1 {
 		t.Error("unreadable file counted as unchanged", changed, err)
+	}
+}
+
+func TestStableStatus(t *testing.T) {
+	// The initial zero value must not count as a successful read.
+	calls := 0
+	got, err := stableStatus("", "", func(*Status, string) error { calls++; return nil })
+	if err != nil || calls != 2 || got != (Status{}) {
+		t.Fatalf("empty: %d %+v %v", calls, got, err)
+	}
+
+	for _, tc := range []struct {
+		name, reads, want string
+		err               error
+	}{
+		{"immediate", "aa", "a", nil},
+		{"change", "abb", "b", nil},
+		{"last pair", "abaa", "a", nil},
+		{"unstable", "abab", "", casestore.ErrBusy},
+		{"read failure", "a!", "", fs.ErrNotExist},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			n := 0
+			got, err := stableStatus("case", "test", func(s *Status, token string) error {
+				if n >= len(tc.reads) || token != "test" || *s != (Status{Case: "case"}) {
+					t.Fatalf("unexpected read %d: %+v", n, *s)
+				}
+				state := tc.reads[n : n+1]
+				n++
+				if state == "!" {
+					return fs.ErrNotExist
+				}
+				s.Owner = &state
+				return nil
+			})
+			want := Status{Case: "case"}
+			if tc.want != "" {
+				want.Owner = &tc.want
+			}
+			if n != len(tc.reads) || !errors.Is(err, tc.err) || !reflect.DeepEqual(got, want) {
+				t.Fatalf("reads %d, status %+v, error %v", n, got, err)
+			}
+		})
 	}
 }

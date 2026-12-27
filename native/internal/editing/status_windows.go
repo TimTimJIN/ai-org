@@ -45,9 +45,14 @@ func (m *Manager) ReadOnlyStatus(token string) (Status, error) {
 	if !errors.Is(e, fs.ErrPermission) {
 		return last, e
 	}
+	return stableStatus(m.caseID(), token, m.fillStatus)
+}
+
+func stableStatus(id, token string, read func(*Status, string) error) (Status, error) {
+	var last Status
 	for attempt := 0; attempt < 4; attempt++ {
-		s := Status{Case: m.caseID()}
-		if e = m.fillStatus(&s, token); e != nil {
+		s := Status{Case: id}
+		if e := read(&s, token); e != nil {
 			return s, e
 		}
 		if attempt > 0 && reflect.DeepEqual(s, last) {
@@ -55,7 +60,7 @@ func (m *Manager) ReadOnlyStatus(token string) (Status, error) {
 		}
 		last = s
 	}
-	return Status{Case: m.caseID()}, casestore.ErrBusy
+	return Status{Case: id}, casestore.ErrBusy
 }
 
 func (m *Manager) fillStatus(s *Status, token string) error {
