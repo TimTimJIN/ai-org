@@ -367,6 +367,36 @@
    },
    "Change": "状態表示で共有ロックを使い、未作成の場合は観測後に再確認",
    "Reason": "複数ファイルの更新途中の組み合わせを返さず、読み取り専用で未使用の案件も表示する"
+  },
+  {
+   "Increase": {
+    "Package": "cmd/complexity/funcsize",
+    "Metric": "Max",
+    "Before": 18,
+    "After": 19
+   },
+   "Change": "台帳内の重複、同じファイルの同名関数、例外の付け直しを区別",
+   "Reason": "記録の欠落と重複を別に示し、順位だけでは追えない増加や期限の再設定を見逃さない"
+  },
+  {
+   "Increase": {
+    "Package": "cmd/complexity/funcsize",
+    "Metric": "Functions",
+    "Before": 29,
+    "After": 30
+   },
+   "Change": "台帳内の重複、同じファイルの同名関数、例外の付け直しを区別",
+   "Reason": "記録の欠落と重複を別に示し、順位だけでは追えない増加や期限の再設定を見逃さない"
+  },
+  {
+   "Increase": {
+    "Package": "cmd/complexity/funcsize",
+    "Metric": "Branches",
+    "Before": 122,
+    "After": 134
+   },
+   "Change": "台帳内の重複、同じファイルの同名関数、例外の付け直しを区別",
+   "Reason": "記録の欠落と重複を別に示し、順位だけでは追えない増加や期限の再設定を見逃さない"
   }
  ],
  "Legacy": []

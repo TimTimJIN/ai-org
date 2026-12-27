@@ -12,7 +12,7 @@ type fileKey struct {
 }
 
 // sameKey notes a rise that ranking hides: functions sharing a key can trade
-// sizes between files. Trades inside one file stay invisible.
+// sizes between files. Within one file ranking alone cannot establish identity.
 func (r *Report) sameKey(now, base []Func, nowRanks, baseRanks ranks) {
 	// Each recorded increase accounts for one identical rise in one file.
 	recorded := map[Increase]int{}
@@ -30,6 +30,10 @@ func (r *Report) sameKey(now, base []Func, nowRanks, baseRanks ranks) {
 		values := files[fk]
 		if len(nowRanks[fk.Key]) < 2 && len(baseRanks[fk.Key]) < 2 {
 			continue
+		}
+		// Even unchanged ranks can conceal a change of identity.
+		if fk.File != "" && (len(values) > 1 || len(old[fk]) > 1) && values[0] > ListLimit {
+			r.Notes = append(r.Notes, Finding{"same-file-ambiguous", fk.Key, 0, len(old[fk]), len(values), fk.File})
 		}
 		for i, v := range values {
 			prev := 0

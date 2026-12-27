@@ -64,7 +64,7 @@ func (r *Report) ledger(in Input) bool {
 					known[e]--
 					// It was written before the comparison commit, so a person must check whether it really
 					// explains this increase. If a new Ledger entry explains it, remove this one: left in
-					// place, the two do not connect and Check reports ledger-gap.
+					// place, the two overlap and Check rejects the chain.
 					if used {
 						r.Notes = append(r.Notes, x.finding("legacy-reused"))
 					}
@@ -86,11 +86,24 @@ func (r *Report) ledger(in Input) bool {
 			r.Violations = append(r.Violations, x.finding("ledger-missing"))
 			continue
 		}
-		if !connected(x, chain) {
+		if duplicateStep(chain) {
+			r.Violations = append(r.Violations, x.finding("ledger-duplicate"))
+		} else if !connected(x, chain) {
 			r.Violations = append(r.Violations, x.finding("ledger-gap"))
 		}
 	}
 	return true
+}
+
+func duplicateStep(chain []Increase) bool {
+	seen := map[Increase]bool{}
+	for _, x := range chain {
+		if seen[x] {
+			return true
+		}
+		seen[x] = true
+	}
+	return false
 }
 
 // connected reports whether the steps, each of them an increase, lead from x.Before to x.After.

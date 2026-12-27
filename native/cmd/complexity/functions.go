@@ -80,7 +80,7 @@ func functions(dir, baseDir, today string) (functionReport, error) {
 	}
 	out.Report, err = funcsize.Check(funcsize.Input{
 		Now: now, Base: base, Caps: current.Caps, BaseCaps: old.Caps,
-		Exceptions: current.Exceptions, Ledger: current.Ledger, Legacy: current.Legacy, BaseLegacy: old.Legacy,
+		Exceptions: current.Exceptions, BaseExceptions: old.Exceptions, Ledger: current.Ledger, Legacy: current.Legacy, BaseLegacy: old.Legacy,
 		LegacyMax: legacyMax, PackageIncreases: packages, Today: today,
 	})
 	if err != nil {

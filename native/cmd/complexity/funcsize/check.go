@@ -34,14 +34,14 @@ type Entry struct {
 	Change, Reason string
 }
 type Input struct {
-	Now, Base        []Func
-	Caps, BaseCaps   []Limit
-	Exceptions       []Exception
-	Ledger, Legacy   []Entry
-	BaseLegacy       []Entry
-	LegacyMax        int
-	PackageIncreases []Increase
-	Today            string
+	Now, Base                  []Func
+	Caps, BaseCaps             []Limit
+	Exceptions, BaseExceptions []Exception
+	Ledger, Legacy             []Entry
+	BaseLegacy                 []Entry
+	LegacyMax                  int
+	PackageIncreases           []Increase
+	Today                      string
 }
 type Finding struct {
 	Rule                 string
@@ -107,7 +107,7 @@ func Check(in Input) (Report, error) {
 	}
 	r := Report{[]Finding{}, []Finding{}, append([]Increase{}, in.PackageIncreases...)}
 	allowed := r.checkCaps(now, caps, old)
-	if !r.exceptions(in.Exceptions, today, allowed) {
+	if !r.exceptions(in.Exceptions, in.BaseExceptions, today, allowed) {
 		return Report{}, invalid
 	}
 	allowed.sort()
@@ -145,7 +145,9 @@ func (r *Report) checkCaps(now, caps, old ranks) ranks {
 		}
 		for i, v := range values {
 			prev := old.at(k, i)
-			if v > prev {
+			if prev == 0 {
+				r.Violations = append(r.Violations, Finding{"cap-new", k, i, 0, v, ""})
+			} else if v > prev {
 				r.Violations = append(r.Violations, Finding{"cap-raised", k, i, prev, v, ""})
 			}
 			if k.Literal {
@@ -163,7 +165,12 @@ func (r *Report) checkCaps(now, caps, old ranks) ranks {
 	return allowed
 }
 
-func (r *Report) exceptions(list []Exception, today time.Time, allowed ranks) bool {
+func (r *Report) exceptions(list, base []Exception, today time.Time, allowed ranks) bool {
+	prior := map[Key]Exception{}
+	for _, e := range base {
+		prior[e.Key] = e
+	}
+	seen := map[Key]bool{}
 	for _, e := range list {
 		start, a := time.Parse(time.DateOnly, e.Approved)
 		end, b := time.Parse(time.DateOnly, e.Expires)
@@ -172,6 +179,10 @@ func (r *Report) exceptions(list []Exception, today time.Time, allowed ranks) bo
 		}
 		n := len(r.Violations)
 		fail := func(rule string) { r.Violations = append(r.Violations, Finding{rule, e.Key, 0, 0, e.Value, e.Reason}) }
+		if old, ok := prior[e.Key]; seen[e.Key] || (ok && old != e) {
+			fail("exception-renewal")
+		}
+		seen[e.Key] = true
 		if e.Key.Literal {
 			fail("literal-exempt")
 		}

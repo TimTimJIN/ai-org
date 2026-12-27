@@ -56,7 +56,7 @@ func TestCompare(t *testing.T) {
 		{"移動", []Func{fn(Key{Package: "q", Name: "F"}, 35)}, []Func{fn(key, 35)}, cap35, cap35, "ledger-missing over", "cap-remove"},
 		{"相殺", []Func{fn(other, 22), fn(key, 21)}, []Func{fn(key, 23), fn(other, 21)}, nil, nil, "ledger-missing", ""},
 		{"上限の共有禁止", []Func{fn(key, 31), fn(key, 33)}, []Func{fn(key, 33), fn(key, 31)}, cap35, cap35, "over", "cap-lower"},
-		{"追加", []Func{fn(key, 30)}, []Func{fn(key, 30)}, cap35, nil, "cap-raised", "cap-remove"},
+		{"追加", []Func{fn(key, 30)}, []Func{fn(key, 30)}, cap35, nil, "cap-new", "cap-remove"},
 		{"引上げ", nil, nil, cap35, []Limit{{key, 34}}, "cap-raised", "cap-remove"},
 		{"リテラル", []Func{fn(lit, 31)}, []Func{fn(lit, 31)}, []Limit{{lit, 31}}, []Limit{{lit, 31}}, "literal-exempt literal-over", ""},
 	} {
@@ -72,6 +72,14 @@ func TestCompare(t *testing.T) {
 	}
 }
 
+func TestRenewal(t *testing.T) {
+	e := Exception{Key: key, Value: 45, Reason: "temporary", Approved: "2026-03-01", Expires: "2026-04-20"}
+	old := e
+	old.Expires = "2026-04-10"
+	verify(t, Input{Exceptions: []Exception{e}, BaseExceptions: []Exception{old}}, "exception-renewal", "")
+	verify(t, Input{Exceptions: []Exception{e, e}}, "exception-renewal", "needs-approval")
+	verify(t, Input{Exceptions: []Exception{e}, BaseExceptions: []Exception{e}}, "", "needs-approval")
+}
 func TestExceptions(t *testing.T) {
 	for _, tc := range []struct {
 		name, start, end, reason, bad, notes string
@@ -111,6 +119,7 @@ func TestLedger(t *testing.T) {
 	}{
 		{"上限ちょうど", []Entry{step(0, 1, "")}, []Entry{b}, "", "legacy-added needs-approval"},
 		{"超過", []Entry{a, b}, nil, "legacy-over", "legacy-added legacy-added"},
+		{"古い一覧を残したまま新しい理由", []Entry{step(0, 2, "")}, []Entry{both}, "ledger-duplicate", "legacy-added needs-approval"},
 		{"途切れ", nil, []Entry{a, both}, "ledger-gap", "needs-approval needs-approval"},
 		{"逆順", nil, []Entry{b, a}, "ledger-gap", "needs-approval needs-approval"},
 		{"末尾", nil, []Entry{a}, "ledger-gap", "needs-approval"},
@@ -170,6 +179,9 @@ func TestSameKeyRise(t *testing.T) {
 		now, base  []Func
 		bad, notes string
 	}{
+		{"同一ファイル内の交換", []Func{at("l", 21), at("l", 28)}, []Func{at("l", 28), at("l", 21)}, "", "same-file-ambiguous"},
+		{"同点からの上昇", []Func{at("l", 28), at("l", 15)}, []Func{at("l", 22), at("l", 22)}, "ledger-missing", "same-file-ambiguous"},
+		{"同一ファイルで順位上昇", []Func{at("l", 29), at("l", 19)}, []Func{at("l", 28), at("l", 21)}, "ledger-missing", "same-file-ambiguous"},
 		{"入れ替わり", []Func{at("l", 22), at("w", 25)}, []Func{at("l", 25), at("w", 22)}, "", "same-key-rise"},
 		{"変化なし", []Func{at("l", 25), at("w", 22)}, []Func{at("w", 22), at("l", 25)}, "", ""},
 		{"20以下", []Func{at("l", 19), at("w", 20)}, []Func{at("l", 20), at("w", 19)}, "", ""},
@@ -212,7 +224,7 @@ func TestLegacyAdded(t *testing.T) {
 		{"差し替え", []Entry{entry(2)}, []Entry{entry(1)}, "", "legacy-added"},
 		{"一覧の追加", []Entry{entry(2)}, nil, "", "legacy-added"},
 		{"使われない", []Entry{entry(2), other}, []Entry{entry(2), other}, "", "ledger-unused legacy-reused"},
-		{"同じ記録の複製", []Entry{entry(2), entry(2)}, []Entry{entry(2)}, "ledger-gap", "legacy-added legacy-reused"},
+		{"同じ記録の複製", []Entry{entry(2), entry(2)}, []Entry{entry(2)}, "ledger-duplicate", "legacy-added legacy-reused"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			verify(t, Input{Legacy: tc.legacy, BaseLegacy: tc.base, LegacyMax: 2, PackageIncreases: now}, tc.violations, tc.notes)
