@@ -136,6 +136,78 @@ func TestReadOnlyStatus(t *testing.T) {
 	}
 }
 
+func TestGateAppearsDuringObservation(t *testing.T) {
+	m, _ := fixture(t)
+	count := 0
+	var token string
+	view, err := m.sharedStatus("", func(s *Status, tok string) error {
+		count++
+		if err := m.fillStatus(s, tok); err != nil {
+			return err
+		}
+		if count == 2 {
+			var e error
+			token, e = m.Acquire("new holder")
+			return e
+		}
+		return nil
+	})
+	if err != nil || count != 4 || view.Owner == nil || *view.Owner != "new holder" || view.Mine {
+		t.Fatal(view, count, err)
+	}
+	must(m.Release(token))
+}
+
+func TestSharedStatusLifecycle(t *testing.T) {
+	m, base := fixture(t)
+	gate := filepath.Join(base, testID, ".editing", "gate")
+	if s, err := m.sharedStatus("", m.fillStatus); err != nil || s.Owner != nil {
+		t.Fatal(s, err)
+	}
+	if _, err := os.Stat(gate); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatal("created gate", err)
+	}
+	token, err := m.Acquire("holder")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Interrupt a synthetic two-file update. Neither a contested nor
+	// a damaged snapshot may expose the previous holder as current.
+	owner, err := m.store.Read(ownerFile)
+	must(err)
+	must(m.store.WithLock(func() error {
+		must(m.store.Create(controlFile, []byte("{")))
+		if s, e := m.sharedStatus(token, m.fillStatus); !errors.Is(e, casestore.ErrBusy) || s != (Status{Case: testID}) {
+			t.Fatal(s, e)
+		}
+		return m.store.Remove(ownerFile)
+	}))
+	must(os.Chmod(gate, 0400))
+	defer os.Chmod(gate, 0600)
+	if s, e := m.ReadOnlyStatus(token); e == nil || s != (Status{Case: testID}) {
+		t.Fatal("damaged", s, e)
+	}
+	must(os.Chmod(gate, 0600))
+	must(m.store.WithLock(func() error {
+		must(m.store.Remove(controlFile))
+		return m.store.Create(ownerFile, owner)
+	}))
+	must(os.Chmod(gate, 0400))
+	if s, e := m.ReadOnlyStatus(token); e != nil || !s.Mine {
+		t.Fatal(s, e)
+	}
+	if e := m.Release(token); e == nil {
+		t.Fatal("released without write access")
+	}
+	must(os.Chmod(gate, 0600))
+	if e := m.Release(token); e != nil {
+		t.Fatal(e)
+	}
+	if s, e := m.ReadOnlyStatus(token); e != nil || s.Owner != nil || s.Mine {
+		t.Fatal(s, e)
+	}
+}
+
 func TestStatusRecords(t *testing.T) {
 	m, base := fixture(t)
 	if s, err := m.Status(""); err != nil || s.RequestID != nil {

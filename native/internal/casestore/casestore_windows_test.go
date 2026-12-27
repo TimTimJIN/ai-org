@@ -577,3 +577,28 @@ func TestAuditNamesAndOperations(t *testing.T) {
 		t.Fatal("listed another folder:", err)
 	}
 }
+
+func TestSharedGate(t *testing.T) {
+	cases, _ := newCase(t, testID)
+	a, b := open(t, cases), open(t, cases)
+	unexpected := func() error { t.Fatal("entered a conflicting gate"); return nil }
+	if err := a.WithReadLock(unexpected); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal(err)
+	}
+	if err := a.WithLock(func() error {
+		if err := b.WithReadLock(unexpected); !errors.Is(err, ErrBusy) {
+			t.Fatal(err)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.WithReadLock(func() error {
+		if err := b.WithLock(unexpected); !errors.Is(err, ErrBusy) {
+			t.Fatal(err)
+		}
+		return b.WithReadLock(func() error { return nil })
+	}); err != nil {
+		t.Fatal(err)
+	}
+}

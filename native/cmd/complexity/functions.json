@@ -327,6 +327,46 @@
    },
    "Change": "連続観測の判定を独立した関数へ分離",
    "Reason": "別プロセスのタイミングに依存せず、保持者の変化や読み取り失敗を再現して検査する"
+  },
+  {
+   "Increase": {
+    "Package": "internal/casestore",
+    "Metric": "Functions",
+    "Before": 70,
+    "After": 73
+   },
+   "Change": "状態表示で共有ロックを使い、未作成の場合は観測後に再確認",
+   "Reason": "複数ファイルの更新途中の組み合わせを返さず、読み取り専用で未使用の案件も表示する"
+  },
+  {
+   "Increase": {
+    "Package": "internal/casestore",
+    "Metric": "Branches",
+    "Before": 276,
+    "After": 277
+   },
+   "Change": "状態表示で共有ロックを使い、未作成の場合は観測後に再確認",
+   "Reason": "複数ファイルの更新途中の組み合わせを返さず、読み取り専用で未使用の案件も表示する"
+  },
+  {
+   "Increase": {
+    "Package": "internal/editing",
+    "Metric": "Functions",
+    "Before": 84,
+    "After": 86
+   },
+   "Change": "状態表示で共有ロックを使い、未作成の場合は観測後に再確認",
+   "Reason": "複数ファイルの更新途中の組み合わせを返さず、読み取り専用で未使用の案件も表示する"
+  },
+  {
+   "Increase": {
+    "Package": "internal/editing",
+    "Metric": "Branches",
+    "Before": 362,
+    "After": 368
+   },
+   "Change": "状態表示で共有ロックを使い、未作成の場合は観測後に再確認",
+   "Reason": "複数ファイルの更新途中の組み合わせを返さず、読み取り専用で未使用の案件も表示する"
   }
  ],
  "Legacy": []

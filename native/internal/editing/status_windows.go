@@ -37,15 +37,44 @@ func (m *Manager) Observe() (Status, error) {
 	return s, e
 }
 
-// ReadOnlyStatus is Status for a reader that may not open the gate for writing, such as a
-// reviewer in a read-only sandbox. Without the gate two equal reads in a row
-// stand in for it. It is a report: writers must still pass the gate.
+// ReadOnlyStatus is a report only. Writers still need the exclusive gate.
+// If the gate cannot be opened for writing, share its first byte for reading.
 func (m *Manager) ReadOnlyStatus(token string) (Status, error) {
-	last, e := m.Status(token)
-	if !errors.Is(e, fs.ErrPermission) {
-		return last, e
+	s, err := m.Status(token)
+	if !errors.Is(err, fs.ErrPermission) {
+		return s, err
 	}
-	return stableStatus(m.caseID(), token, m.fillStatus)
+	return m.sharedStatus(token, m.fillStatus)
+}
+
+func (m *Manager) sharedStatus(token string, fill func(*Status, string) error) (Status, error) {
+	id := m.caseID()
+	s := Status{Case: id}
+	ran := false
+	read := func() error {
+		ran = true
+		var err error
+		s, err = stableStatus(id, token, fill)
+		return err
+	}
+	err := m.store.WithReadLock(read)
+	if !ran && errors.Is(err, fs.ErrNotExist) {
+		// An untouched case may lack a gate. Every writer creates it before
+		// updating anything and leaves it in place. If it appeared during the
+		// read, discard the sample and read again under the shared lock.
+		if err = read(); err != nil {
+			return Status{Case: id}, err
+		}
+		ran = false
+		err = m.store.WithReadLock(read)
+		if !ran && errors.Is(err, fs.ErrNotExist) {
+			return s, nil
+		}
+	}
+	if err != nil {
+		return Status{Case: id}, err
+	}
+	return s, nil
 }
 
 func stableStatus(id, token string, read func(*Status, string) error) (Status, error) {

@@ -221,24 +221,37 @@ func (s *Store) Remove(name string) error {
 // WithLock runs fn while holding an exclusive lock on the first byte of .editing\gate.
 // It waits about 124ms for another holder, then returns ErrBusy without running fn.
 func (s *Store) WithLock(fn func() error) error {
+	return s.withGate(true, fn)
+}
+
+// WithReadLock shares the writer's byte range without creating or writing the gate.
+func (s *Store) WithReadLock(fn func() error) error {
+	return s.withGate(false, fn)
+}
+
+func (s *Store) withGate(write bool, fn func() error) error {
 	if err := s.begin(); err != nil {
 		return err
 	}
 	defer s.end()
-	dir, err := s.subDir(".editing", true)
+	dir, err := s.subDir(".editing", write)
 	if err != nil {
 		return err
 	}
-	// The gate is opened like Python's open("a+b"): read/write sharing, created if missing.
-	h, err := s.openFileChecked(dir+`\gate`, syscall.GENERIC_READ|syscall.GENERIC_WRITE, shareRW,
-		syscall.OPEN_ALWAYS)
+	access, mode, flags := uint32(syscall.GENERIC_READ), uint32(syscall.OPEN_EXISTING), uintptr(lockFailImmediately)
+	if write {
+		access |= syscall.GENERIC_WRITE
+		mode = syscall.OPEN_ALWAYS
+		flags |= lockExclusive
+	}
+	h, err := s.openFileChecked(dir+`\gate`, access, shareRW, mode)
 	if err != nil {
 		return err
 	}
 	defer syscall.CloseHandle(h)
 	var ov syscall.Overlapped // offset 0, length 1: the byte msvcrt.locking locks
 	for attempt := 0; ; attempt++ {
-		r, _, e := procLockFileEx.Call(uintptr(h), lockExclusive|lockFailImmediately, 0, 1, 0,
+		r, _, e := procLockFileEx.Call(uintptr(h), flags, 0, 1, 0,
 			uintptr(unsafe.Pointer(&ov)))
 		if r != 0 {
 			break

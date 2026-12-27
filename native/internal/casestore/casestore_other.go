@@ -25,3 +25,5 @@ func (s *Store) OpenRecord(name string) (*os.File, error)                    { r
 func (s *Store) List(folder string) ([]string, error)                        { return nil, errPlatform }
 func (s *Store) OpenSource(rel string) (string, *os.File, error)             { return "", nil, errPlatform }
 func (s *Store) CaseID() string                                              { return "" }
+
+func (s *Store) WithReadLock(fn func() error) error { return errPlatform }
