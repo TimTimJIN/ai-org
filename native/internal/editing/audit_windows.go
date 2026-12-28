@@ -266,6 +266,53 @@ func (m *Manager) CompleteTurn(agent, revision string) (string, error) {
 	return note, nil
 }
 
+// ErrPlanChanged means that the plan is no longer the one the person chose from.
+var ErrPlanChanged = errors.New("担当予定が別の画面で変更されました。表示を更新してから選び直してください。")
+
+// SetPlan saves the split a person chose, as CaseStore.set_roles does. revision is that of
+// the plan they saw. The claim, if any, stays as it is.
+func (m *Manager) SetPlan(implementer string, alternate bool, revision string) error {
+	plan := ""
+	for name, pair := range rolePlans {
+		if pair[0] == implementer {
+			plan = name
+		}
+	}
+	if plan == "" {
+		return valueErr("担当予定が不正です。")
+	}
+	return m.store.WithLock(func() error {
+		now, err := m.planRevision()
+		if err != nil {
+			return err
+		}
+		if now != revision {
+			return ErrPlanChanged
+		}
+		record := m.planRecord(plan, alternate)
+		if claim := m.readRoles().turnClaim; claim != "" {
+			record[turnClaimKey] = claim // Otherwise the same claim could swap the plan twice.
+		}
+		raw, f := encodeRecord(record)
+		if f != nil {
+			return f
+		}
+		return m.store.Replace(rolesFile, raw)
+	})
+}
+
+// planRecord mirrors CaseStore.role_record.
+func (m *Manager) planRecord(plan string, alternate bool) object {
+	pair, note := rolePlans[plan], "担当予定です。編集権（.editing）とは別に管理します。"
+	if alternate {
+		note += "交互：実装担当が番を終えて（--turn-done）編集権を返すと、基盤が実装とレビューを入れ替えます。"
+	}
+	return object{
+		"case_id": m.caseID(), "plan": plan, "implementer": pair[0], "reviewer": pair[1],
+		"alternate": alternate, "updated_at": stamp(), "schema_version": json.Number("1"), "note": note,
+	}
+}
+
 type roles struct {
 	plan      string
 	alternate bool
@@ -364,12 +411,8 @@ func (m *Manager) rotate(agent, claim string) (note string, ok bool) {
 	if r.plan == "codex-implements" {
 		next = "claude-implements"
 	}
-	record := object{
-		"case_id": m.caseID(), "plan": next, "implementer": pair[1], "reviewer": pair[0],
-		"alternate": true, "updated_at": stamp(), "schema_version": json.Number("1"),
-		"note":       "担当予定です。編集権（.editing）とは別に管理します。交互：実装担当が番を終えて（--turn-done）編集権を返すと、基盤が実装とレビューを入れ替えます。",
-		"changed_by": "交互（" + agent + " の作業終了）",
-	}
+	record := m.planRecord(next, true)
+	record["changed_by"] = "交互（" + agent + " の作業終了）"
 	if claim == "" {
 		claim = r.turnClaim
 	}

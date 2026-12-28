@@ -22,6 +22,8 @@ const (
 	actionFolder      = 2
 	actionOutputs     = 3
 	actionPath        = 4
+	actionPlan        = 10 // Followed by one number for each of implementers.
+	actionAlternate   = 20
 	actionReview      = 100 // The first review copy. The rest follow in the shown order.
 )
 
@@ -31,6 +33,10 @@ type caseActions struct {
 	button     uintptr
 	copy, show func(string) error
 }
+
+// implementers are the choices for the plan. The other one reviews.
+var implementers = [2]string{"Codex", "Claude Code"}
+
 type reviewCopy struct {
 	id   string
 	when time.Time
@@ -38,9 +44,10 @@ type reviewCopy struct {
 
 // caseMenu is what one opened menu showed. A choice is carried out only against this.
 type caseMenu struct {
-	key     string
-	plan    editing.Assignment
-	reviews []reviewCopy
+	key      string
+	plan     editing.Assignment
+	revision string // Of the saved plan. Empty: it cannot be changed here.
+	reviews  []reviewCopy
 }
 
 func readMenu(root, key string) (caseMenu, error) {
@@ -50,6 +57,10 @@ func readMenu(root, key string) (caseMenu, error) {
 		return m, err
 	}
 	defer s.Close()
+	// The revision is read first. If the plan changes in between, saving is refused.
+	if p, err := editing.New(s).Plan(); err == nil {
+		m.revision = p.Revision
+	}
 	m.plan = editing.New(s).Assignment()
 	names, err := s.List("reviews")
 	if err != nil {
@@ -128,9 +139,32 @@ func (v *view) showActions() {
 }
 
 type menuItem struct {
-	id   uintptr // 0 shows the text only.
-	text string
-	sub  []menuItem
+	id    uintptr // 0 shows the text only.
+	text  string
+	sub   []menuItem
+	check bool
+}
+
+// planItem offers the change of the plan. A choice is saved at once, so nothing is left unsaved.
+func (m caseMenu) planItem() menuItem {
+	if m.revision == "" {
+		return menuItem{text: "担当予定は変更できません（ROLES.json を確認してください）"}
+	}
+	out := menuItem{text: "担当予定を変更"}
+	saved := m.plan.Warning == "" && m.revision != "default"
+	if m.plan.Warning != "" {
+		out.text = "担当予定を選び直す（今の記録を読み取れません）"
+	} else if !saved {
+		out.text = "担当予定を変更（今は既定値）"
+	}
+	for i, name := range implementers {
+		out.sub = append(out.sub, menuItem{id: actionPlan + uintptr(i), text: "実装 " + name + " → レビュー " + implementers[1-i],
+			check: saved && name == m.plan.Implementer})
+	}
+	if m.plan.Warning == "" {
+		out.sub = append(out.sub, menuItem{id: actionAlternate, text: "実装の番が終わるたびに担当を入れ替える（交互）", check: m.plan.Alternate})
+	}
+	return out
 }
 
 func (m caseMenu) items() []menuItem {
@@ -149,7 +183,7 @@ func (m caseMenu) items() []menuItem {
 			out = append(out, review)
 		}
 	}
-	return append(out,
+	return append(out, m.planItem(),
 		menuItem{id: actionFolder, text: "案件フォルダーを開く"},
 		menuItem{id: actionOutputs, text: "成果物フォルダーを開く"},
 		menuItem{id: actionPath, text: "案件フォルダーの場所をコピー"})
@@ -162,6 +196,9 @@ func popup(items []menuItem) uintptr {
 			flags, id = 0x10, popup(item.sub) // MF_POPUP
 		} else if id == 0 {
 			flags = 1 // MF_GRAYED
+		}
+		if item.check {
+			flags |= 8 // MF_CHECKED
 		}
 		p := wide(item.text)
 		call("AppendMenuW", menu, flags, id, uintptr(unsafe.Pointer(p)))
@@ -197,6 +234,10 @@ func (v *view) say(text string) {
 // act carries out one choice. The files are read again, because the menu may have
 // stayed open while another AI finished its turn.
 func (v *view) act(shown caseMenu, id uintptr) {
+	if id >= actionPlan && id <= actionAlternate {
+		v.changePlan(shown, id)
+		return
+	}
 	now, err := readMenu(v.catalog.Cases, shown.key)
 	if err != nil {
 		v.say("案件の記録を確認できません。更新してから、もう一度選んでください。")
@@ -240,6 +281,36 @@ func (v *view) act(shown caseMenu, id uintptr) {
 		return
 	}
 	v.copyText(reviewerText(now.plan, folder, shown.key, review.id), now.plan.Reviewer+" 用の開始指示をコピーしました。会話に貼り付けてください（未送信）。")
+}
+
+// changePlan saves the chosen plan, unless it is no longer the one the menu showed.
+func (v *view) changePlan(shown caseMenu, id uintptr) {
+	implementer, alternate := shown.plan.Implementer, shown.plan.Alternate
+	if id == actionAlternate {
+		alternate = !alternate
+	} else if i := id - actionPlan; i < uintptr(len(implementers)) {
+		implementer = implementers[i]
+	} else {
+		return
+	}
+	err := savePlan(v.catalog.Cases, shown.key, implementer, alternate, shown.revision)
+	switch {
+	case errors.Is(err, editing.ErrPlanChanged):
+		v.say("担当予定が変わりました。担当を確認して、もう一度選んでください。")
+	case err != nil:
+		v.say("担当予定を保存できません。少し待ってから、もう一度選んでください。")
+	default:
+		v.say("担当予定を保存しました。作業中のAIには通知しません。")
+	}
+	v.refreshAfterChange()
+}
+func savePlan(root, key, implementer string, alternate bool, revision string) error {
+	s, err := casestore.Open(root, key)
+	if err != nil {
+		return err
+	}
+	defer s.Close()
+	return editing.New(s).SetPlan(implementer, alternate, revision)
 }
 func (v *view) copyText(text, done string) {
 	if v.actions.copy(text) != nil {

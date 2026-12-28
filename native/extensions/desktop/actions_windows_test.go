@@ -341,6 +341,26 @@ func TestActionMenu(t *testing.T) {
 	if n := press(down, down, right, enter); !strings.Contains(n, "Claude Code 用") || read() != crlf(reviewerText(p, folder, actCase, newCopy)) {
 		t.Fatal(n, read())
 	}
+	// The saved plan carries a real check mark, and a choice by keyboard is saved.
+	m, e := readMenu(root, actCase)
+	if e != nil {
+		t.Fatal(e)
+	}
+	if n := press(down, down, down, right, down, enter); !strings.Contains(n, "担当予定を保存しました") {
+		t.Fatal(n)
+	}
+	wait()
+	was := m.revision
+	if m, e = readMenu(root, actCase); e != nil || m.revision == was || m.plan.Implementer != "Claude Code" {
+		t.Fatal(m, e)
+	}
+	menu := popup(m.planItem().sub)
+	for i, want := range []uintptr{0, 8, 0} {
+		if got := call("GetMenuState", menu, uintptr(i), 0x400) & 8; got != want {
+			t.Fatal("check mark", i, got)
+		}
+	}
+	call("DestroyMenu", menu)
 	before := read()
 	if n := press(esc); n != "" || read() != before {
 		t.Fatal("cancelled", n)
@@ -349,9 +369,95 @@ func TestActionMenu(t *testing.T) {
 	if call("OpenClipboard", v.list) == 0 {
 		t.Fatal("hold")
 	}
-	e := v.setClipboard("x")
+	e = v.setClipboard("x")
 	call("CloseClipboard")
 	if e == nil || read() != before {
 		t.Fatal("busy clipboard", e)
 	}
+}
+
+func TestChangePlan(t *testing.T) {
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	v, root, wait := openCase(t)
+	defer v.close()
+	choose(t, v, wait)
+	menu := func() (caseMenu, menuItem) {
+		t.Helper()
+		m, e := readMenu(root, actCase)
+		if e != nil {
+			t.Fatal(e)
+		}
+		return m, m.planItem()
+	}
+	checks := func(i menuItem) string {
+		var out string
+		for _, s := range i.sub {
+			if s.check {
+				out += "x"
+			} else {
+				out += "-"
+			}
+		}
+		return out
+	}
+	act := func(m caseMenu, id uintptr, notice, detail string) {
+		t.Helper()
+		v.act(m, id)
+		wait()
+		if !strings.Contains(textOf(v.notice), notice) || !strings.Contains(v.details.text, detail) {
+			t.Fatal(id, textOf(v.notice), v.details.text)
+		}
+	}
+	const saved, stale = "担当予定を保存しました", "担当予定が変わりました"
+	first, item := menu()
+	if item.text != "担当予定を変更（今は既定値）" || checks(item) != "---" ||
+		item.sub[0].text != "実装 Codex → レビュー Claude Code" || item.sub[1].text != "実装 Claude Code → レビュー Codex" {
+		t.Fatal(item)
+	}
+	// The default can be saved as it is.
+	act(first, actionPlan, saved, "実装 Codex → レビュー Claude Code\r\n")
+	m, item := menu()
+	if item.text != "担当予定を変更" || checks(item) != "x--" {
+		t.Fatal(item)
+	}
+	act(first, actionPlan+1, stale, "実装 Codex → レビュー Claude Code\r\n") // The first menu showed no saved plan.
+	act(m, actionAlternate, saved, "実装 Codex → レビュー Claude Code（交互）")
+	m, item = menu()
+	if checks(item) != "x-x" {
+		t.Fatal(item)
+	}
+	act(m, actionPlan+1, saved, "実装 Claude Code → レビュー Codex（交互）")
+	m, item = menu()
+	if checks(item) != "-xx" {
+		t.Fatal(item)
+	}
+	act(m, actionAlternate, saved, "実装 Claude Code → レビュー Codex\r\n")
+	m, _ = menu()
+	act(m, actionPlan+2, saved, "実装 Claude Code → レビュー Codex\r\n") // No such choice: the notice stays.
+	if now, _ := menu(); now.revision != m.revision {
+		t.Fatal("unknown choice saved")
+	}
+
+	// A record that cannot be read may be replaced, but its setting is not guessed.
+	put(t, root, "ROLES.json", "{")
+	m, item = menu()
+	if !strings.Contains(item.text, "読み取れません") || checks(item) != "--" {
+		t.Fatal(item)
+	}
+	act(m, actionPlan+1, saved, "実装 Claude Code → レビュー Codex\r\n")
+
+	// Nothing is offered when the record itself cannot be opened.
+	path := filepath.Join(root, actCase, "ROLES.json")
+	if e := os.Remove(path); e != nil {
+		t.Fatal(e)
+	}
+	if e := os.Mkdir(path, 0700); e != nil {
+		t.Fatal(e)
+	}
+	m, item = menu()
+	if item.id != 0 || item.sub != nil || !strings.Contains(item.text, "変更できません") {
+		t.Fatal(item)
+	}
+	act(m, actionPlan, "保存できません", "担当予定を確認できません")
 }
