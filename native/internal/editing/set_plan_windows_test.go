@@ -72,3 +72,53 @@ func TestSetPlan(t *testing.T) {
 		t.Fatal("written without the gate")
 	}
 }
+
+func TestPlanReadErrorCannotDropMarker(t *testing.T) {
+	m, base := fixture(t)
+	drop(base, rolesFile)
+	prior, err := m.Plan()
+	if err != nil || prior.Revision != "default" {
+		t.Fatal(prior, err)
+	}
+	data := strings.Repeat("z", 210000)
+	put(t, base, rolesFile, data)
+	if _, err = m.Plan(); !errors.Is(err, casestore.ErrTooLarge) {
+		t.Fatal(err)
+	}
+	if err = m.SetPlan("Codex", true, prior.Revision); !errors.Is(err, casestore.ErrTooLarge) {
+		t.Fatal(err)
+	}
+	b, err := os.ReadFile(recordPath(base, rolesFile))
+	if err != nil || string(b) != data {
+		t.Fatal("unreadable plan changed", err)
+	}
+}
+
+func TestMenuAssignmentSingleRead(t *testing.T) {
+	m, base := fixture(t)
+	drop(base, rolesFile)
+	if err := m.SetPlan("Claude Code", true, "default"); err != nil {
+		t.Fatal(err)
+	}
+	reads := 0
+	read := func(name string) ([]byte, error) {
+		reads++
+		if reads > 1 {
+			return nil, os.ErrPermission
+		}
+		return m.store.Read(name)
+	}
+	a, rev := m.assignmentSnapshot(read)
+	if reads != 1 || a.Warning != "" || a.Implementer != "Claude Code" || !a.Alternate || rev == "" || rev == "default" {
+		t.Fatal(a, rev, reads)
+	}
+	if b, r := m.assignmentSnapshot(read); r != "" || b.Warning == "" {
+		t.Fatal(b, r)
+	}
+	if err := m.SetPlan("Codex", a.Alternate, rev); err != nil {
+		t.Fatal(err)
+	}
+	if !m.Assignment().Alternate {
+		t.Fatal("alternate lost")
+	}
+}

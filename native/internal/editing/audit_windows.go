@@ -201,32 +201,26 @@ type Plan struct {
 
 // Plan reads the planned split. It changes nothing.
 func (m *Manager) Plan() (Plan, error) {
-	before, err := m.planRevision()
+	r, revision, err := m.planSnapshot(m.store.Read)
 	if err != nil {
 		return Plan{}, err
-	}
-	r := m.readRoles()
-	after, err := m.planRevision()
-	if err != nil {
-		return Plan{}, err
-	}
-	if before != after {
-		return Plan{}, valueErr("担当予定が変更中です。")
 	}
 	pair := rolePlans[r.plan]
-	return Plan{pair[0], pair[1], after, r.warning}, nil
+	return Plan{pair[0], pair[1], revision, r.warning}, nil
 }
 
-func (m *Manager) planRevision() (string, error) {
-	raw, err := m.store.Read(rolesFile)
+// Use the same read for the revision and the turn marker. A transient
+// second read failure must not turn an existing marker into a default.
+func (m *Manager) planSnapshot(read func(string) ([]byte, error)) (roles, string, error) {
+	raw, err := read(rolesFile)
 	if errors.Is(err, fs.ErrNotExist) {
-		return "default", nil
+		return m.decodeRoles(nil, err), "default", nil
 	}
 	if err != nil {
-		return "", err
+		return roles{}, "", err
 	}
 	sum := sha256.Sum256(raw)
-	return hex.EncodeToString(sum[:]), nil
+	return m.decodeRoles(raw, nil), hex.EncodeToString(sum[:]), nil
 }
 
 // CompleteTurn swaps implementer and reviewer after a relay's review approved the work of
@@ -247,7 +241,7 @@ func (m *Manager) CompleteTurn(agent, revision string) (string, error) {
 			holder, _ := str(owner, "agent")
 			return valueErr("承認されましたが、編集権を " + plain(holder) + " が持ったままです。担当予定は入れ替えていません。")
 		}
-		now, err := m.planRevision()
+		_, now, err := m.planSnapshot(m.store.Read)
 		if err != nil {
 			return err
 		}
@@ -282,7 +276,7 @@ func (m *Manager) SetPlan(implementer string, alternate bool, revision string) e
 		return valueErr("担当予定が不正です。")
 	}
 	return m.store.WithLock(func() error {
-		now, err := m.planRevision()
+		prior, now, err := m.planSnapshot(m.store.Read)
 		if err != nil {
 			return err
 		}
@@ -290,7 +284,7 @@ func (m *Manager) SetPlan(implementer string, alternate bool, revision string) e
 			return ErrPlanChanged
 		}
 		record := m.planRecord(plan, alternate)
-		if claim := m.readRoles().turnClaim; claim != "" {
+		if claim := prior.turnClaim; claim != "" {
 			record[turnClaimKey] = claim // Otherwise the same claim could swap the plan twice.
 		}
 		raw, f := encodeRecord(record)
@@ -323,8 +317,11 @@ type roles struct {
 
 // readRoles mirrors CaseStore.roles. A missing file is the unsaved default.
 func (m *Manager) readRoles() roles {
+	return m.decodeRoles(m.store.Read(rolesFile))
+}
+
+func (m *Manager) decodeRoles(raw []byte, err error) roles {
 	def := roles{plan: "codex-implements"}
-	raw, err := m.store.Read(rolesFile)
 	if errors.Is(err, fs.ErrNotExist) {
 		return def
 	}
@@ -366,7 +363,24 @@ type Assignment struct {
 
 // Assignment reads the plan without changing it.
 func (m *Manager) Assignment() Assignment {
-	r := m.readRoles()
+	return assignment(m.readRoles())
+}
+
+// AssignmentSnapshot pairs the displayed choices with their revision.
+// An empty revision disables changes when the file cannot be read.
+func (m *Manager) AssignmentSnapshot() (Assignment, string) {
+	return m.assignmentSnapshot(m.store.Read)
+}
+
+func (m *Manager) assignmentSnapshot(read func(string) ([]byte, error)) (Assignment, string) {
+	r, revision, err := m.planSnapshot(read)
+	if err != nil {
+		return assignment(m.decodeRoles(nil, err)), ""
+	}
+	return assignment(r), revision
+}
+
+func assignment(r roles) Assignment {
 	pair := rolePlans[r.plan]
 	return Assignment{Implementer: pair[0], Reviewer: pair[1], Alternate: r.alternate, Warning: r.warning}
 }

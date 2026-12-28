@@ -57,11 +57,7 @@ func readMenu(root, key string) (caseMenu, error) {
 		return m, err
 	}
 	defer s.Close()
-	// The revision is read first. If the plan changes in between, saving is refused.
-	if p, err := editing.New(s).Plan(); err == nil {
-		m.revision = p.Revision
-	}
-	m.plan = editing.New(s).Assignment()
+	m.plan, m.revision = editing.New(s).AssignmentSnapshot()
 	names, err := s.List("reviews")
 	if err != nil {
 		return m, err
