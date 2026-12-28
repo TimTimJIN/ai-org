@@ -182,6 +182,12 @@ func TestOnlyTheNamedAutomation(t *testing.T) {
 	if x := made(t, c, o).Compared[1]; x.Unreadable != 1 {
 		t.Fatalf("an unnamed automation may be the one: %+v", x)
 	}
+	// A scheduled start inside an old conversation may be a run of the comparison.
+	put(t, filepath.Join(o.codex, "sessions", "e.jsonl"), codexLog("e", other, now.Add(-90*24*time.Hour))+codexLog("e", target, at), at)
+	if x := made(t, c, o).Compared[1]; x.Unreadable != 2 {
+		t.Fatalf("%+v", x)
+	}
+	os.Remove(filepath.Join(o.codex, "sessions", "e.jsonl"))
 	// An old conversation that was used again did not start in the comparison.
 	put(t, filepath.Join(o.codex, "sessions", "d.jsonl"), codexLog("d", "?", now.Add(-90*24*time.Hour)), at)
 	if x := made(t, c, o).Compared[1]; x.Unreadable != 1 {

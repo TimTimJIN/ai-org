@@ -294,9 +294,9 @@ func (r *result) collect(o options, from time.Time, names []string, unreadable f
 		}
 		if err = walk(root, func(path string, info fs.FileInfo) {
 			var s schedcheck.Session
-			by := ""
+			by, doubt := "", time.Time{}
 			skipped, err := session(path, progress.ReadCodex, &s, func(h io.Reader) (err error) {
-				s.Actual, by, err = schedcheck.CodexRun(h)
+				s.Actual, by, doubt, err = schedcheck.CodexRun(h)
 				return
 			})
 			if err != nil {
@@ -304,8 +304,7 @@ func (r *result) collect(o options, from time.Time, names []string, unreadable f
 				return
 			}
 			if by == "?" {
-				// A run counts from its start, and that is known here.
-				lost(info, s.At, schedcheck.CodexTask)
+				lost(info, doubt, schedcheck.CodexTask)
 			}
 			s.Task = ""
 			if by == o.codexTask && !s.At.Before(from) {

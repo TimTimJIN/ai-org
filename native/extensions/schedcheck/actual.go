@@ -143,20 +143,24 @@ func outcome(out string) (kind, item string) {
 var automation = regexp.MustCompile(`(?m)^Automation ID: ([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\r?$`)
 
 // CodexRun gives the start of any conversation of Codex, and which automation
-// started it. The name is empty for a conversation that no automation started,
-// and "?" if the record does not show what started it or names no single one.
-func CodexRun(r io.Reader) (a Actual, by string, err error) {
-	n, manual := 0, false
-	by = "?"
+// started it. The name is empty for a conversation without a scheduled start,
+// where a heartbeat may still have written. It is "?" for every form other than
+// one scheduled start, at the beginning, with one output that names one
+// automation. Doubt is then the last start that may have been a run.
+func CodexRun(r io.Reader) (a Actual, by string, doubt time.Time, err error) {
+	starts, runs, outputs, strange := 0, 0, 0, false
+	names := map[string]bool{}
 	err = eachLine(r, func(line []byte) (bool, error) {
-		n++
+		if !bytes.Contains(line, []byte("session_meta")) && !bytes.Contains(line, []byte("task_started")) && !bytes.Contains(line, []byte("automation_run")) {
+			return true, nil
+		}
 		var o struct {
 			Type      string
 			Timestamp time.Time
 			Payload   struct {
-				Id, Type, Name, Namespace string
-				Turn_attribution          struct{ Turn_trigger string }
-				Output                    json.RawMessage
+				Id, Type, Name   string
+				Turn_attribution struct{ Turn_trigger string }
+				Output           json.RawMessage
 			}
 		}
 		if err := json.Unmarshal(line, &o); err != nil {
@@ -169,31 +173,49 @@ func CodexRun(r io.Reader) (a Actual, by string, err error) {
 			a = Actual{Task: CodexTask, Session: o.Payload.Id, At: o.Timestamp}
 		}
 		if o.Payload.Type == "task_started" {
-			if by := o.Payload.Turn_attribution.Turn_trigger; by != "" && !strings.HasPrefix(by, "automation") {
-				manual = true
-				return false, nil
+			if o.Timestamp.IsZero() {
+				return false, errRecord
+			}
+			starts++
+			by := o.Payload.Turn_attribution.Turn_trigger
+			scheduled := strings.HasPrefix(by, "automation") && !strings.HasPrefix(by, "automation_heartbeat")
+			if scheduled {
+				runs++
+			}
+			strange = strange || by == "" || scheduled && starts > 1
+			if by == "" || scheduled {
+				doubt = o.Timestamp
 			}
 		}
-		if o.Type == "response_item" && o.Payload.Type == "function_call_output" && o.Payload.Name == "automation_run" && o.Payload.Namespace == "agent" {
-			for i, m := range automation.FindAllStringSubmatch(text(o.Payload.Output), -1) {
-				if i == 0 {
-					by = m[1]
-				} else if by != m[1] {
-					by = "?"
-					break
+		if o.Type == "response_item" && o.Payload.Type == "function_call_output" && o.Payload.Name == "automation_run" {
+			outputs++
+			for _, m := range automation.FindAllStringSubmatch(text(o.Payload.Output), -1) {
+				names[m[1]] = true
+				if doubt.IsZero() {
+					doubt = o.Timestamp
 				}
 			}
-			return false, nil
 		}
-		return n < 200, nil
+		return true, nil
 	})
-	if manual {
-		by = ""
-	}
 	if err == nil && a.Session == "" {
 		err = errRecord
 	}
-	return
+	if err != nil {
+		return
+	}
+	switch {
+	case starts > 0 && !strange && runs == 0 && len(names) == 0:
+		return a, "", time.Time{}, nil
+	case !strange && runs == 1 && outputs == 1 && len(names) == 1:
+		for by = range names {
+		}
+		return a, by, time.Time{}, nil
+	}
+	if doubt.Before(a.At) {
+		doubt = a.At
+	}
+	return a, "?", doubt, nil
 }
 
 // Work is one start in the ledger of Codex.

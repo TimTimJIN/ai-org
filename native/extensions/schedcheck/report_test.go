@@ -71,15 +71,15 @@ func TestCodexRun(t *testing.T) {
 		{"automation_cron_scheduled", "Automation ID: " + strings.ReplaceAll(target, "-", "0"), "?"},
 		{"automation_cron_scheduled", "Automation ID: " + target + "\nAutomation ID: 00000000-0000-0000-0000-000000000000", "?"},
 		{"", "x", "?"}, // Nobody knows what started it.
-		{"composer", "Automation ID: " + target, ""},
+		{"composer", "x", ""},
 	} {
-		a, by, err := CodexRun(strings.NewReader(codexLog(x.trigger, x.output)))
+		a, by, _, err := CodexRun(strings.NewReader(codexLog(x.trigger, x.output)))
 		if err != nil || by != x.by || a.Session != "c1" || a.Outcome != "" {
 			t.Fatal(x, a, by, err)
 		}
 	}
 	for _, bad := range []string{"", "{x\n"} {
-		if _, _, err := CodexRun(strings.NewReader(bad)); err == nil {
+		if _, _, _, err := CodexRun(strings.NewReader(bad)); err == nil {
 			t.Fatal("no record")
 		}
 	}
@@ -90,11 +90,11 @@ func TestCodexRun(t *testing.T) {
 		{`"turn_attribution":{`, `"turn_attribution":5,"x":{`},
 	} {
 		text := strings.Replace(good, x[0], x[1], 1)
-		if _, _, err := CodexRun(strings.NewReader(text)); text == good || err == nil {
+		if _, _, _, err := CodexRun(strings.NewReader(text)); text == good || err == nil {
 			t.Fatal(x)
 		}
 	}
-	if _, by, err := CodexRun(strings.NewReader(good[:strings.Index(good, "\n")+1])); by != "?" || err != nil {
+	if _, by, _, err := CodexRun(strings.NewReader(good[:strings.Index(good, "\n")+1])); by != "?" || err != nil {
 		t.Fatal("no start is shown", by, err)
 	}
 	work, err := Ledger(strings.NewReader(`{"item":"P2-1","model":"Codex","event":"start","at":"2026-12-28T10:00:00+09:00"}
@@ -106,6 +106,49 @@ func TestCodexRun(t *testing.T) {
 	}
 	if _, err := Ledger(strings.NewReader("{x\n")); err == nil {
 		t.Fatal("broken ledger")
+	}
+}
+
+func codexStart(trigger, stamp string) string {
+	return fmt.Sprintf(`{"type":"event_msg","timestamp":%q,"payload":{"type":"task_started","turn_attribution":{"turn_trigger":%q}}}`+"\n", stamp, trigger)
+}
+
+func codexOutput(text string) string {
+	return fmt.Sprintf(`{"type":"response_item","timestamp":"2026-12-28T01:00:02Z","payload":{"type":"function_call_output","name":"automation_run","namespace":"agent","output":%q}}`+"\n", text)
+}
+
+// Only the exact form of a scheduled conversation names its automation.
+func TestCodexRunNamesOneAutomation(t *testing.T) {
+	const meta, cron = `{"type":"session_meta","timestamp":"2026-12-28T01:00:00Z","payload":{"id":"c1"}}` + "\n", "automation_cron_scheduled"
+	const early, late = "2026-12-28T01:00:01Z", "2026-12-29T01:00:00Z"
+	id, foreign := codexOutput("Automation ID: "+target), codexOutput("Automation ID: 00000000-0000-0000-0000-000000000000")
+	filler := strings.Repeat(`{"type":"response_item","payload":{"type":"message"}}`+"\n", 300)
+	start := codexStart(cron, early)
+	for _, x := range []struct{ name, log, by, doubt string }{
+		{"scheduled", start + id, target, ""},
+		{"scheduled, then used by the user", start + id + codexStart("composer", late), target, ""},
+		{"user", codexStart("composer", early), "", ""},
+		{"heartbeat in a conversation of the user", codexStart("composer", early) + codexStart("automation_heartbeat_scheduled", late) + codexOutput("x"), "", ""},
+		{"no start", "", "?", "2026-12-28T01:00:00Z"},
+		{"start without its kind", codexStart("", early) + id, "?", early},
+		{"no start but a name", id, "?", "2026-12-28T01:00:02Z"},
+		{"no name", start, "?", early},
+		{"two names on two lines", start + id + foreign, "?", early},
+		{"two names, far apart", start + id + filler + foreign, "?", early},
+		{"a later start without its kind", start + id + filler + codexStart("", late), "?", late},
+		{"the same automation twice", start + id + codexStart(cron, late) + id, "?", late},
+		{"scheduled inside a conversation of the user", codexStart("composer", early) + codexStart(cron, late) + id, "?", late},
+		{"a name in a conversation of the user", codexStart("composer", early) + id, "?", "2026-12-28T01:00:02Z"},
+		{"second output without a name", start + id + codexOutput("x"), "?", early},
+	} {
+		a, by, doubt, err := CodexRun(strings.NewReader(meta + x.log))
+		want, _ := time.Parse(time.RFC3339, x.doubt)
+		if err != nil || by != x.by || !doubt.Equal(want) || a.At.Format(time.RFC3339) != "2026-12-28T01:00:00Z" {
+			t.Errorf("%s: %q %v %+v %v", x.name, by, doubt, a, err)
+		}
+	}
+	if _, _, _, err := CodexRun(strings.NewReader(meta + codexStart(cron, "0001-01-01T00:00:00Z") + id)); err == nil {
+		t.Fatal("a start without its time")
 	}
 }
 
