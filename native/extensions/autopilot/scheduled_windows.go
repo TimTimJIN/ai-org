@@ -110,6 +110,24 @@ func ScheduledJournal(root, cases *os.Root, d Decision, project string, outcome 
 	return
 }
 
+// A pre-existing hold also prevents a retry, but it is not evidence that
+// this run's hold was recorded. Never replace a different operator's record.
+func ConfirmScheduledHold(root *os.Root, id, run string) error {
+	if root == nil || !validCaseID(id) || run == "" {
+		return ErrBlocked
+	}
+	var row struct {
+		Case string
+		Run  string `json:"run_id"`
+		Kind string
+	}
+	b, err := read(root, "holds/"+id+".json", "")
+	if err != nil || json.Unmarshal(b, &row) != nil || row.Case != id || row.Run != run || row.Kind != "blocked" {
+		return ErrBlocked
+	}
+	return nil
+}
+
 func clip(s string, n int) string {
 	if r := []rune(s); len(r) > n {
 		return string(r[:n])

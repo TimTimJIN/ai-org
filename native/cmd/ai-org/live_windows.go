@@ -80,6 +80,12 @@ func runTurns(ctx context.Context, next func(...string) (autopilot.Decision, err
 		if len(done) != 0 && err == nil && d.Action == "none" {
 			return failed // The next start records why nothing is left.
 		}
+		if d.Action == "ran" && d.Why == "blocked" && !onlyRelayHeld(err) {
+			d.Why = "hold_failed"
+			if err == nil {
+				err = errors.New("保留の完了を確認できません：" + d.Case)
+			}
+		}
 		failed = errors.Join(failed, err)
 		if e := log(d, err); e != nil {
 			return errors.Join(failed, e)

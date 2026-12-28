@@ -702,6 +702,9 @@ func stageSink(ctx context.Context, root *os.Root, cases string, permit func(str
 			recorded = e == nil
 			return e
 		}, hold)
+		if onlyRelayHeld(err) && autopilot.ConfirmScheduledHold(root, id, run) != nil {
+			return errors.Join(err, errors.New("保留記録を照合できません："+id))
+		}
 		if recorded && to.outcome != nil {
 			err = errors.Join(err, autopilot.DropResult(root, run))
 		}
@@ -777,6 +780,9 @@ func relaySink(root *os.Root, cases string, relay []string) func(autopilot.Decis
 				o.Notes = append(o.Notes, "後片付けに失敗しました（"+err.Error()+"）。")
 			}
 			if !o.Continue {
+				if err != nil && o.Kind == "blocked" {
+					return errors.New("保留後の片付けに失敗しました：" + id)
+				}
 				if err == nil && o.Kind == "blocked" {
 					return errRelayHeld
 				}

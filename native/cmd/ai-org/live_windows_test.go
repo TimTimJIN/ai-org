@@ -15,6 +15,25 @@ import (
 	"testing"
 )
 
+func TestScheduledHoldReadback(t *testing.T) {
+	dir := t.TempDir()
+	root, err := os.OpenRoot(dir)
+	check(t, err)
+	defer root.Close()
+	check(t, root.Mkdir("holds", 0700))
+	id := "case-" + strings.Repeat("a", 32)
+	for _, row := range []string{"", "{", `{"case":"a","run_id":"older","kind":"blocked"}`,
+		`{"case":"b","run_id":"now","kind":"blocked"}`, `{"case":"a","run_id":"now","kind":"timeout"}`,
+		`{"case":"a","run_id":"now","kind":"blocked"}`} {
+		if row != "" {
+			putFile(t, filepath.Join(dir, "holds", id+".json"), strings.ReplaceAll(row, `"a"`, `"`+id+`"`))
+		}
+		if (autopilot.ConfirmScheduledHold(root, id, "now") == nil) != (row == `{"case":"a","run_id":"now","kind":"blocked"}`) {
+			t.Fatal(row)
+		}
+	}
+}
+
 func TestRunTurnsFailures(t *testing.T) {
 	for _, phase := range []string{"hold", "ownership", "end", "cleanup", "log", "cancel", "none", "stop", "budget", "held"} {
 		t.Run(phase, func(t *testing.T) {
@@ -47,8 +66,11 @@ func TestRunTurnsFailures(t *testing.T) {
 				}
 				return d, errors.Join(errors.Join(errRelayHeld, fault), nil)
 			}
-			err := runTurns(ctx, next, func(_ autopilot.Decision, _ error) error {
+			err := runTurns(ctx, next, func(d autopilot.Decision, e error) error {
 				logs++
+				if errors.Is(e, fault) && (d.Case != "3" || d.Why != "hold_failed") {
+					t.Fatal("failure not attributed to case 3", d)
+				}
 				if phase == "log" && logs == 3 {
 					return fault
 				}
