@@ -93,6 +93,7 @@ func TestFakeRelay(t *testing.T) {
 }
 
 func TestRelayTurn(t *testing.T) {
+	together(t)
 	for _, x := range []struct {
 		mode, kind string
 		ok, held   bool
@@ -109,6 +110,9 @@ func TestRelayTurn(t *testing.T) {
 		{"no-program", "interrupted", false, true, 0},
 	} {
 		t.Run(x.mode, func(t *testing.T) {
+			if apart(t) {
+				return
+			}
 			id, _, cases, folder := scheduledFixture(t)
 			data := os.Getenv("AI_ORG_DATA")
 			t.Setenv("AI_ORG_TEST_RELAY", x.mode)

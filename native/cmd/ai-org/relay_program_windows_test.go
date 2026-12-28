@@ -174,6 +174,9 @@ func relayFixture(t *testing.T, id, cases, folder string) (dir, roles, exe strin
 // One whole unattended turn: reserve, start the relay, let both agents claim,
 // finish and review with the real commands, swap the two and tidy up.
 func TestRelayProgram(t *testing.T) {
+	if apart(t) {
+		return
+	}
 	id, _, cases, folder := scheduledFixture(t)
 	dir, roles, exe := relayFixture(t, id, cases, folder)
 	r, err := os.OpenRoot(folder)

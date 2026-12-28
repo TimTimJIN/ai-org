@@ -12,6 +12,9 @@ import (
 )
 
 func TestRelayCommit(t *testing.T) {
+	if apart(t) {
+		return
+	}
 	id, _, cases, folder := scheduledFixture(t)
 	project := projectOf(t, folder)
 	temp := t.TempDir()

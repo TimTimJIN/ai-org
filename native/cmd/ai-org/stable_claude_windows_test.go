@@ -11,6 +11,9 @@ import (
 
 // Real launcher and guard, with a disposable session and no external model.
 func TestStableClaudeGuard(t *testing.T) {
+	if apart(t) {
+		return
+	}
 	id, _ := setup(t)
 	data := os.Getenv("AI_ORG_DATA")
 	base := filepath.Join(t.TempDir(), "試験 install")

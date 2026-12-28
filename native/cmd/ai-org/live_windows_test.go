@@ -99,6 +99,9 @@ func TestOnlyRelayHeld(t *testing.T) {
 
 // The command the scheduler runs, with stand-ins for both AIs.
 func TestTickLog(t *testing.T) {
+	if apart(t) {
+		return
+	}
 	id, _, cases, folder := scheduledFixture(t)
 	relayFixture(t, id, cases, folder)
 	last := func() (row struct {
@@ -149,8 +152,12 @@ func TestTickLog(t *testing.T) {
 // One start works through the schedule, each case once, whether or not a case
 // gets blocked, and leaves the rest to a stop.
 func TestTickLogContinues(t *testing.T) {
+	together(t)
 	for _, held := range []bool{false, true} {
 		t.Run(strconv.FormatBool(held), func(t *testing.T) {
+			if apart(t) {
+				return
+			}
 			id, other, cases, folder := scheduledFixture(t)
 			dir, _, _ := relayFixture(t, id, cases, folder)
 			first, second := projectOf(t, folder), t.TempDir()
