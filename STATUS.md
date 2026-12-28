@@ -3,7 +3,8 @@
 更新: 2026-12-28 22:49（Claude Code ai-org c1f9d12b P2-39 Phaseごとの完了数）
 
 - P2-39：Phaseごとの完了数の誤りを直した。「受入済み」の書き方の違いを完了に数え、中止と Phase 5 への移管を分母から除き、同じ番号の案件が複数あるときは親案件の下の案件を数える。案件一覧の状態の表示も同じ判定になる。
-- 確認：差分の作成とは別の会話の Claude がレビューし承認（重大0）。実データで Phase 1 は 16/82 から 74/74、Phase 2 は 2/26。catalog・progress・desktop の試験に合格。全体の単独検証の結果は子案件の STATUS に書く。
+- 確認：差分の作成とは別の会話の Claude がレビューし承認（重大0）。実データで Phase 1 は 16/82 から 74/74、Phase 2 は 2/26。catalog・progress・desktop の試験に合格。全体の単独検証（8afea8e、1回）：合格（39パッケージ845件、スキップの記録29件、325秒）。
+- Ubuntu の aio を Go の入口に直し、`aio progress` を足した（子案件 outputs/ubuntu-cli。別の会話の Claude が承認）。
 - レビュー時の画面：review-display は off（2026-12-28 22:49）。消灯例外により Gemini には依頼していない。
 - 次：使用版への切り替え。progress と catalog の変更は通常更新の対象外なので、利用者の個別確認が必要。未受入。push なし。
 
