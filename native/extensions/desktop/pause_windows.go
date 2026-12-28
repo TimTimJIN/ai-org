@@ -47,6 +47,11 @@ func (v *view) directionState(key string) (string, string) {
 	return key, "方針を確認するまで再開しません。"
 }
 func (v *view) showPause() {
+	if v.writing() || v.pause.pending != nil {
+		call("EnableWindow", v.createButton, 0)
+	} else {
+		call("EnableWindow", v.createButton, 1)
+	}
 	v.showActions()
 	v.showRecovery()
 	if v.stoppedSelection() {

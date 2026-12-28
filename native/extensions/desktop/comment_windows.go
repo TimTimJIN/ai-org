@@ -167,6 +167,10 @@ func (v *view) commentCommand(w uintptr) bool {
 	return true
 }
 func (v *view) enter(m *message) {
+	if m.Window == v.createButton {
+		v.newCase()
+		return
+	}
 	if m.Window == v.recovery.open {
 		v.startRecovery()
 		return

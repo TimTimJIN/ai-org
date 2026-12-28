@@ -48,6 +48,8 @@ type message struct {
 	Private uint32
 }
 type view struct {
+	createButton                                              uintptr
+	created                                                   string
 	catalog                                                   catalog.Catalog
 	recovery                                                  recoveryForm
 	pause                                                     pauseAction
@@ -90,9 +92,15 @@ func (v *view) layout() {
 	}
 	var r [4]int32
 	call("GetClientRect", v.window, uintptr(unsafe.Pointer(&r)))
-	w, h := uintptr(max(r[2], int32(v.px(360)))), uintptr(max(r[3], int32(v.px(200))))
+	w, h := uintptr(max(r[2], int32(v.px(500)))), uintptr(max(r[3], int32(v.px(200))))
 	m := v.px(16)
-	call("MoveWindow", v.title, m, m, w-v.px(340), v.px(32), 1)
+	if w < v.px(675) {
+		call("ShowWindow", v.title, 0)
+	} else {
+		call("ShowWindow", v.title, 5)
+		call("MoveWindow", v.title, m, m, w-v.px(474), v.px(32), 1)
+	}
+	call("MoveWindow", v.createButton, w-v.px(452), v.px(10), v.px(128), v.px(36), 1)
 	half := (w - 3*m) / 2
 	call("MoveWindow", v.comment.button, w-v.px(314), v.px(10), v.px(158), v.px(36), 1)
 	call("MoveWindow", v.comment.field, half+2*m, v.px(82), w-half-3*m, h-v.px(186), 1)
@@ -138,6 +146,8 @@ func (v *view) command(hwnd, w, l uintptr) uintptr {
 		return 0
 	}
 	switch w {
+	case newCaseButton:
+		v.newCase()
 	case actionButton:
 		v.openActions()
 	case 100:
@@ -148,6 +158,7 @@ func (v *view) command(hwnd, w, l uintptr) uintptr {
 			v.refreshBoard(true)
 		}
 	case 102 | (1 << 16):
+		v.created = ""
 		v.result = ""
 		v.selectDetail()
 	case 2:
@@ -163,7 +174,7 @@ func (v *view) makeFont() {
 	runtime.KeepAlive(face)
 }
 func (v *view) ready() bool {
-	for _, h := range []uintptr{v.title, v.refresh, v.list, v.notice, v.detail, v.comment.button, v.comment.field, v.pause.button, v.pause.hint, v.recovery.open, v.recovery.identity, v.recovery.confirm, v.actions.button, v.detailLabel, v.writeLabel, v.ownerLabel} {
+	for _, h := range []uintptr{v.createButton, v.title, v.refresh, v.list, v.notice, v.detail, v.comment.button, v.comment.field, v.pause.button, v.pause.hint, v.recovery.open, v.recovery.identity, v.recovery.confirm, v.actions.button, v.detailLabel, v.writeLabel, v.ownerLabel} {
 		if h == 0 {
 			return false
 		}
@@ -199,6 +210,7 @@ func (v *view) open() error {
 	v.pause.button = v.create("BUTTON", "停止を要求 (&P)", 0x50010000, v.window, 107)
 	v.pause.hint = v.create("STATIC", "", 0x50000080, v.window, 108)
 	v.recoveryControls()
+	v.createButton = v.create("BUTTON", "新規作成 (&N)", 0x50010000, v.window, newCaseButton)
 	v.notice = v.create("STATIC", "", 0x50000080, v.window, 103)
 	if !v.ready() {
 		return errors.New("一覧を準備できません。アプリを再起動してください。")
@@ -241,7 +253,7 @@ func (v *view) display(rows []catalog.BoardRow, warnings []string, err error) {
 		setText(v.notice, "更新できません。保存先を確認して再度更新してください。")
 		return
 	}
-	if !slices.Equal(rows, v.data) {
+	if v.created != "" || !slices.Equal(rows, v.data) {
 		v.replaceRows(rows)
 	}
 	v.selectDetail()
@@ -272,6 +284,11 @@ func (v *view) matches(i uintptr, key string) bool {
 func (v *view) replaceRows(rows []catalog.BoardRow) {
 	selected, top := send(v.list, 0x188, 0, 0), send(v.list, 0x18e, 0, 0)
 	anchor := top
+	target := -1
+	if v.created != "" {
+		target = slices.IndexFunc(rows, func(row catalog.BoardRow) bool { return row.Key == v.created })
+		v.created = ""
+	}
 	send(v.list, 0xb, 0, 0)
 	send(v.list, 0x184, 0, 0)
 	dc := call("GetDC", v.list)
@@ -286,12 +303,15 @@ func (v *view) replaceRows(rows []catalog.BoardRow) {
 		send(v.list, 0x180, 0, uintptr(unsafe.Pointer(p)))
 		width = max(width, v.textWidth(dc, p, text))
 		runtime.KeepAlive(p)
-		if v.matches(selected, r.Key) {
+		if i == target || target < 0 && v.matches(selected, r.Key) {
 			send(v.list, 0x186, uintptr(i), 0)
 		}
 	}
 	gdi.NewProc("SelectObject").Call(dc, old)
 	call("ReleaseDC", v.list, dc)
+	if target >= 0 {
+		anchor = uintptr(target)
+	}
 	v.data = rows
 	send(v.list, 0x194, width, 0)
 	if len(rows) > 0 {

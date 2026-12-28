@@ -219,3 +219,25 @@ func (c Catalog) CreateReviewed(id string, fields map[string]string) (Record, er
 	}
 	return c.create(raw, id, "local-operator", "codex-implements", true, "confirm-draft")
 }
+
+// PendingDrafts returns only inbox notices, without scanning every case.
+func (c Catalog) PendingDrafts() []Attention { return c.draftAttention() }
+
+// CreateFromInbox binds the edited form to the exact immutable draft opened
+// by the user. PublishCase rejects a concurrent confirmation of the same ID.
+func (c Catalog) CreateFromInbox(id string, original, edited []byte, plan string, alternate bool) (Record, error) {
+	if !recordID.MatchString(id) {
+		return nil, errors.New("下書きIDが不正です。")
+	}
+	raw, err := casestore.ReadDraft(c.Cases, id)
+	if err != nil {
+		return nil, err
+	}
+	if !bytes.Equal(raw, original) {
+		return nil, errors.New("下書きが変更されています。もう一度開いてください。")
+	}
+	if _, err = ParseDraft(raw); err != nil {
+		return nil, err
+	}
+	return c.create(edited, id, "", plan, alternate, "")
+}
