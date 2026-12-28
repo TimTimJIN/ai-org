@@ -1,6 +1,7 @@
 package schedcheck
 
 import (
+	"encoding/json"
 	"fmt"
 	"strings"
 	"testing"
@@ -67,7 +68,7 @@ func TestClaudeRunHidesNothing(t *testing.T) {
 	}
 	const command = `{"command":"turn.exe begin x ai-org-next-case"}`
 	begin, found := use(`"a"`, `"Bash"`, command), answer(`"a"`, `GO {"item":"P1"}`)
-	second := use(`"b"`, `"Bash"`, command) + answer(`"b"`, "REST x")
+	second := use(`"b"`, `"Bash"`, command) + answer(`"b"`, "REST 2026-12-28T18:53:03+09:00 x")
 	for _, x := range []struct{ name, log string }{
 		{"empty file", ""},
 		{"no message", `{"type":"mode"}` + "\n"},
@@ -97,6 +98,23 @@ func TestClaudeRunHidesNothing(t *testing.T) {
 		{"null content before a begin", head + line(assistant, "", "null") + second},
 		{"null block before a begin", head + line(assistant, "", "[null]") + second},
 		{"line without its kind before a begin", head + line("null", "", "[]") + second},
+		{"start is lost before a result", line(user, "", `[{"type":"tool_result","tool_use_id":"a","content":"GO {\"item\":\"P1\"}"}]`)},
+		{"unknown block as start", line(user, "", `[{"type":"x"}]`) + begin + found},
+		{"side conversation without its agent", line(user, `,"isSidechain":true`, `"x"`)},
+		{"text of the assistant as start", line(assistant, "", `"<scheduled-task name=\"ai-org-next-case\">"`) + begin + found},
+		{"begin of another conversation", head + strings.Replace(begin, "s1", "s2", 1) + found},
+		{"result of another conversation", head + begin + strings.Replace(second, "s1", "s2", -1)},
+		{"result for another conversation with the same ID", head + begin + strings.Replace(answer(`"a"`, "WAIT x"), "s1", "s2", 1)},
+		{"line without its conversation", head + strings.Replace(begin, `"sessionId":"s1",`, "", 1) + found},
+		{"begin said by the user", head + strings.Replace(begin, "assistant", "user", 1) + found},
+		{"result said by the assistant", head + begin + strings.Replace(found, `"user"`, `"assistant"`, 1)},
+		{"result without its time", head + begin + strings.Replace(found, `"timestamp":"2026-12-28T01:00:00Z",`, "", 1)},
+		{"result before its begin", head + begin + strings.Replace(found, "T01:00:00Z", "T00:59:00Z", 1)},
+		{"a turn after other lines", head + use(`"a"`, `"Bash"`, `{"command":"./next.sh"}`) + answer(`"a"`, "warning\nGO {}") + second},
+		{"a second scheduled start before the begin", head + head + begin + found},
+		{"a second scheduled start", head + begin + found + head + second},
+		{"a second scheduled start that is broken", head + begin + found + `{"type":"user","message":{"content":"<scheduled-task name=`},
+		{"a scheduled start after the user", line(user, "", `"x"`) + head + begin + found},
 		{"result without its ID", head + begin + answer("null", `GO {}`) + second},
 	} {
 		if a, ok, err := ClaudeRun(strings.NewReader(x.log)); err == nil {
@@ -115,12 +133,42 @@ func TestClaudeRunHidesNothing(t *testing.T) {
 		{"another tool with another command", head + use(`"c"`, `"x"`, `{"command":["y"]}`) + begin + found, Go, true},
 		{"text of the user", line(user, "", `"x"`) + begin + found, "", false},
 		{"picture of the user", line(user, "", `[{"type":"image"}]`) + begin + found, "", false},
-		{"side conversation", line(user, `,"isSidechain":true`, "null"), "", false},
+		{"late result", head + begin + strings.Replace(found, "T01:00:00Z", "T01:02:01Z", 1), "", true},
+		{"broken line after the outcome", head + begin + found + "{x\n", Go, true},
+		{"the schedule is only quoted later", head + begin + found + answer(`"z"`, "<scheduled-task name="), Go, true},
+		{"side conversation", line(user, `,"isSidechain":true,"agentId":"a"`, "null"), "", false},
 	} {
 		a, ok, err := ClaudeRun(strings.NewReader(x.log))
 		if err != nil || ok != x.ok || a.Outcome != x.outcome {
 			t.Errorf("%s: %+v %v %v", x.name, a, ok, err)
 		}
+	}
+}
+
+// Only a whole answer of the turn command shows an outcome.
+func TestOutcome(t *testing.T) {
+	for out, kind := range map[string]string{
+		"CRON a * * * * *\nCRON b * * * * *\nGO {\"item\":\"P1\"}\n\n": Go,
+		"REST 2026-12-28T18:53:03+09:00 x":                             Wait,
+		"WAIT x":                                                       Wait,
+		"PAUSE x":                                                      Hold,
+		"":                                                             "", "x": "", "CRON a": "", "GO": "", "GO {": "", "GO {}": "", "GO null": "", "GO []": "", `GO {"item":5}`: "", `GO {"item":" "}`: "",
+		`GO {"item":"P1"} x`: "", `GO {"item":"P1"}` + "\nWAIT x": "", "WAIT x\n" + `GO {"item":"P1"}`: "", "WAIT x\nCRON a": "", "WAIT x\ny": "",
+		"warning\nWAIT x": "", "WAIT": "", "PAUSE": "", "REST": "", "REST x": "", "REST 2026-12-28T18:53:03+09:00": "", "WAITING x": "", "wait x": "",
+	} {
+		if got, item := outcome(out); got != kind || (item != "") != (kind == Go) {
+			t.Errorf("%q: %q %q", out, got, item)
+		}
+	}
+}
+
+// The turn command began later than the conversation. What counts is the start,
+// because that is what a check would have held back.
+func TestRunBeginsAtItsLaunch(t *testing.T) {
+	log := conversation(`<scheduled-task name="ai-org-next-case">`, "turn.exe begin x", `"WAIT x"`)
+	a, ok, err := ClaudeRun(strings.NewReader(strings.Replace(log, "01:00:05Z", "01:00:06Z", 1)))
+	if err != nil || !ok || a.Outcome != Wait || !a.At.Equal(time.Date(2026, 12, 28, 1, 0, 0, 0, time.UTC)) {
+		t.Fatalf("%+v %v %v", a, ok, err)
 	}
 }
 
@@ -247,6 +295,16 @@ func TestSettle(t *testing.T) {
 	}
 }
 
+func TestSettleNeedsAnItem(t *testing.T) {
+	at := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	for item, kind := range map[string]string{"P1": Go, "": "", " ": ""} {
+		all := []Session{{Actual: Actual{Task: CodexTask, At: at}, End: at.Add(time.Hour)}}
+		if Settle(all, []Work{{item, at.Add(time.Minute)}}); all[0].Outcome != kind {
+			t.Errorf("%q: %+v", item, all[0])
+		}
+	}
+}
+
 func said(kind string, at time.Time) Verdict {
 	v := Verdict{Task: one, Verdict: kind, Launch: kind == Go || kind == Unknown}
 	if kind == Wait {
@@ -362,6 +420,67 @@ func TestCompare(t *testing.T) {
 	}
 	if c := judge(nil, nil, time.Now(), 0); c.Passed {
 		t.Fatal("no evidence")
+	}
+}
+
+// Only a prediction that was complete at the launch could have held it back.
+func TestPredictionAfterTheLaunch(t *testing.T) {
+	for _, x := range []struct {
+		name            string
+		at              time.Duration // Of the later prediction, from the launch on.
+		millis          int64
+		missed, missing int
+	}{
+		{"complete before the launch", -2 * time.Second, 1000, 0, 0},
+		{"complete at the launch", -time.Second, 1000, 1, 0},
+		{"complete after the launch", -time.Second, 5000, 1, 0},
+		{"begun after the launch", time.Second, 1, 1, 0},
+	} {
+		p, a, now := shadow(needGo, 60, 2*time.Hour)
+		p[3].Verdicts[0] = said(Wait, p[3].At)
+		at := a[3].At.Add(x.at)
+		p = append(p, Record{At: at, Millis: x.millis, Verdicts: []Verdict{said(Go, at)}})
+		if c := judge(p, a, now, 0); c.Missed != x.missed || c.Missing != x.missing || c.Passed != (x.missed == 0) {
+			t.Errorf("%s: %+v", x.name, c)
+		}
+	}
+	p, a, now := shadow(needGo, 60, 2*time.Hour)
+	p[3].Millis = 60000 // The only one of this run.
+	if c := judge(p, a, now, 0); c.Passed || c.Missing != 1 {
+		t.Errorf("%+v", c)
+	}
+	for _, millis := range []int64{-1, 1 << 62} {
+		p[3].Millis = millis
+		if c := judge(p, a, now, 0); c.Passed {
+			t.Errorf("%d: %+v", millis, c)
+		}
+	}
+}
+
+func TestReadRecord(t *testing.T) {
+	at := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	for _, kind := range []string{Go, Wait, Hold, Unknown} {
+		raw, _ := json.Marshal(Record{At: at, Verdicts: []Verdict{said(kind, at)}})
+		if r, err := ReadRecord(raw); err != nil || !r.sound([]string{one}, at) {
+			t.Fatalf("%s: %+v %v", raw, r, err)
+		}
+		for _, field := range []string{"at", "ms", "verdicts", "task", "verdict", "reason", "launch", "key"} {
+			for _, null := range []bool{false, true} {
+				var all map[string]any
+				json.Unmarshal(raw, &all)
+				in := all
+				if _, ok := all[field]; !ok {
+					in = all["verdicts"].([]any)[0].(map[string]any)
+				}
+				if in[field] = nil; !null {
+					delete(in, field)
+				}
+				bad, _ := json.Marshal(all)
+				if r, err := ReadRecord(bad); err == nil && r.sound([]string{one}, at) {
+					t.Errorf("%s", bad)
+				}
+			}
+		}
 	}
 }
 

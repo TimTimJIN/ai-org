@@ -153,8 +153,7 @@ func predictions(c schedcheck.Config, o options) ([]schedcheck.Record, schedchec
 			return nil, schedcheck.Health{}, err
 		}
 		for line := range bytes.Lines(raw) {
-			var p schedcheck.Record
-			if json.Unmarshal(line, &p) != nil {
+			if p, err := schedcheck.ReadRecord(line); err != nil {
 				bad++
 			} else if p.At.IsZero() || !p.At.Before(o.since) { // Without a time it is invalid, not old.
 				records = append(records, p)

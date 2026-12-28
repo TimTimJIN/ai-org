@@ -15,6 +15,7 @@ const (
 	mostUnknown  = 0.05
 	leastFound   = 0.80
 	matchTime    = 2 * time.Minute
+	longestCheck = time.Minute
 	staleRecord  = time.Hour      // The runs start every 5 minutes.
 	staleRun     = 24 * time.Hour // Of one schedule.
 	brokenChecks = 3              // Failed checks in a row.
@@ -48,7 +49,7 @@ func (v Verdict) sound(at time.Time) bool {
 }
 
 func (r Record) sound(tasks []string, now time.Time) bool {
-	if r.At.IsZero() || r.At.After(now) || len(r.Verdicts) != len(tasks) {
+	if r.Millis < 0 || r.Millis > longestCheck.Milliseconds() || r.At.IsZero() || r.done().After(now) || len(r.Verdicts) != len(tasks) {
 		return false
 	}
 	for _, task := range tasks {
@@ -143,7 +144,8 @@ type Evidence struct {
 	Since, Now time.Time
 }
 
-// Compare pairs each run with the last prediction before it, from the start of
+// Compare pairs each run with the last prediction that was complete before its
+// launch, from the start of
 // the comparison on. Missing evidence never passes. Work that a withheld run found
 // counts against it even if another run might have done it, because no record
 // proves that.
@@ -193,7 +195,7 @@ func (e Evidence) compare(task string) Compared {
 		shown++
 		i := -1
 		for j, p := range e.Records {
-			if !p.At.After(r.At) {
+			if p.done().Before(r.At) { // Both times are cut to milliseconds.
 				i = j
 			}
 		}

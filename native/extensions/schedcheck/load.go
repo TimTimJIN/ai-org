@@ -288,6 +288,35 @@ type Record struct {
 	Verdicts []Verdict `json:"verdicts"`
 }
 
+// ReadRecord reads one line of the log. A field that is missing or null would
+// look like a value, for example like a launch that was not proposed, so such a
+// record keeps only its time and is not sound.
+func ReadRecord(line []byte) (r Record, err error) {
+	if err = json.Unmarshal(line, &r); err != nil {
+		return
+	}
+	type fields = map[string]json.RawMessage
+	var top fields
+	var verdicts []fields
+	if err = json.Unmarshal(line, &top); err != nil {
+		return
+	}
+	has := func(in fields, names ...string) bool {
+		return !slices.ContainsFunc(names, func(n string) bool { return len(in[n]) == 0 || string(in[n]) == "null" })
+	}
+	whole := has(top, "at", "ms", "verdicts") && json.Unmarshal(top["verdicts"], &verdicts) == nil
+	for _, v := range verdicts {
+		whole = whole && has(v, "task", "verdict", "reason", "launch", "key")
+	}
+	if !whole {
+		r.Verdicts = nil
+	}
+	return
+}
+
+// done is when the prediction was complete. Before that, nothing could use it.
+func (r Record) done() time.Time { return r.At.Add(time.Duration(r.Millis) * time.Millisecond) }
+
 const CodexTask = "codex"
 
 // Check always gives a verdict for every schedule. A failure of the check

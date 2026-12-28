@@ -22,18 +22,25 @@ var (
 	scheduled = regexp.MustCompile(`^<scheduled-task name="([a-z0-9-]+)"`)
 	beginCall = regexp.MustCompile(`(?s)turn\.(?:exe|py)["']?\s.*\bbegin\s`)
 	beginWord = regexp.MustCompile(`(?i)\bbegin\b`)
+	answer    = regexp.MustCompile(`(?m)^[ \t]*(?:GO|REST|WAIT|PAUSE)(?:\s|$)`)
 )
 
 // eachLine fails on a line that is not JSON, because the record then proves
 // nothing. A last line without its end may still be being written.
 func eachLine(r io.Reader, use func([]byte) (more bool, err error)) error {
+	return lines(r, func(line []byte) (bool, error) {
+		if !json.Valid(line) {
+			return false, errRecord
+		}
+		return use(line)
+	})
+}
+
+func lines(r io.Reader, use func([]byte) (more bool, err error)) error {
 	br := bufio.NewReaderSize(r, 1<<16)
 	for {
 		line, err := br.ReadBytes('\n')
 		if len(bytes.TrimSpace(line)) > 0 {
-			if !json.Valid(line) {
-				return errRecord
-			}
 			if more, err := use(line); err != nil || !more {
 				return err
 			}
@@ -83,10 +90,11 @@ func text(raw json.RawMessage) string {
 	return s
 }
 
-// ofUser tells whether a first message is surely one of the user.
+// ofUser tells whether a first message is surely one of the user. The result of
+// a tool is not, because the start of its conversation is then lost.
 func ofUser(all string, blocks []*block) bool {
 	for _, b := range blocks {
-		if b.Text != nil && strings.TrimSpace(*b.Text) == "" {
+		if b.Type != "text" && b.Type != "image" && b.Type != "document" || b.Text != nil && strings.TrimSpace(*b.Text) == "" {
 			return false
 		}
 	}
@@ -121,21 +129,28 @@ func (b block) begins() (bool, error) {
 	return false, nil
 }
 
-// ClaudeRun reads the first turn command of a scheduled conversation. It
-// returns false only for what is surely another conversation, and keeps no text
-// of it. Everything that may hide a run is an error, because the run would
-// fall out of the comparison without a trace.
+// ClaudeRun reads the first turn command of a scheduled conversation. Its time
+// is the launch, because a check would have held that back. It returns false only
+// for what is surely another conversation, and keeps no text of it. Everything
+// that may hide a run is an error, because the run would fall out of the
+// comparison without a trace.
 func ClaudeRun(r io.Reader) (a Actual, ok bool, err error) {
-	call, side, other := "", false, false
-	err = eachLine(r, func(line []byte) (bool, error) {
+	call, began, side, done := "", time.Time{}, false, false
+	err = lines(r, func(line []byte) (bool, error) {
+		if done {
+			return true, startsAgain(line)
+		}
+		if !json.Valid(line) {
+			return false, errRecord
+		}
 		var kind struct {
-			Type        string
-			IsSidechain bool
+			Type, AgentId string
+			IsSidechain   bool
 		}
 		if err := json.Unmarshal(line, &kind); err != nil {
 			return false, err
 		}
-		if kind.Type == "" {
+		if kind.Type == "" || kind.IsSidechain && kind.AgentId == "" {
 			return false, errRecord
 		}
 		if kind.Type != "user" && kind.Type != "assistant" {
@@ -158,13 +173,16 @@ func ClaudeRun(r io.Reader) (a Actual, ok bool, err error) {
 			return false, err
 		}
 		if !ok {
+			if kind.Type != "user" {
+				return false, errRecord
+			}
 			m := scheduled.FindStringSubmatch(all)
 			if m == nil {
-				if kind.Type != "user" || !ofUser(all, blocks) {
+				if !ofUser(all, blocks) {
 					return false, errRecord
 				}
-				other = true
-				return false, nil
+				done = true
+				return true, nil
 			}
 			if o.SessionId == "" || o.Timestamp.IsZero() {
 				return false, errRecord
@@ -172,9 +190,15 @@ func ClaudeRun(r io.Reader) (a Actual, ok bool, err error) {
 			a, ok = Actual{Task: m[1], Session: o.SessionId, At: o.Timestamp}, true
 			return true, nil
 		}
+		if o.SessionId != a.Session || scheduled.MatchString(all) {
+			return false, errRecord
+		}
 		for _, b := range blocks {
 			switch b.Type {
 			case "tool_use":
+				if kind.Type != "assistant" {
+					return false, errRecord
+				}
 				if call != "" {
 					continue // The first begin counts.
 				}
@@ -185,49 +209,98 @@ func ClaudeRun(r io.Reader) (a Actual, ok bool, err error) {
 				if !begin {
 					continue
 				}
-				if o.Timestamp.Before(a.At.Add(-time.Minute)) { // Also if it is missing.
+				if o.Timestamp.Before(a.At) { // Also if it is missing.
 					return false, errRecord
 				}
-				call, a.At = b.Id, o.Timestamp
+				call, began = b.Id, o.Timestamp
 			case "tool_result":
-				if b.Tool_use_id == "" {
+				if b.Tool_use_id == "" || kind.Type != "user" {
 					return false, errRecord
 				}
 				if call != "" && b.Tool_use_id == call {
-					a.Outcome, a.Item = outcome(text(b.Content))
-					return false, nil
+					if o.Timestamp.Before(began) {
+						return false, errRecord
+					}
+					// A late answer does not show what was true at the launch.
+					if o.Timestamp.Sub(a.At) <= matchTime {
+						a.Outcome, a.Item = outcome(text(b.Content))
+					}
+					done = true
+					return true, nil
 				}
-				if kind, _ := outcome(text(b.Content)); kind != "" && call == "" {
+				if call == "" && answer.MatchString(text(b.Content)) {
 					return false, errRecord // A turn began in a way that was not seen.
 				}
 			}
 		}
 		return true, nil
 	})
-	if err == nil && !ok && !side && !other {
+	if err == nil && !ok && !side && !done {
 		err = errRecord
 	}
 	return
 }
 
+// startsAgain fails on a scheduled start after the part that was read, because
+// that run would have no trace. Other lines are of no interest any more.
+func startsAgain(line []byte) error {
+	if !bytes.Contains(line, []byte("<scheduled-task name=")) {
+		return nil
+	}
+	var o struct {
+		Type        string
+		IsSidechain bool
+		Message     struct{ Content json.RawMessage }
+	}
+	if err := json.Unmarshal(line, &o); err != nil {
+		return err
+	}
+	if o.Type == "user" && !o.IsSidechain && scheduled.MatchString(strings.TrimSpace(text(o.Message.Content))) {
+		return errRecord
+	}
+	return nil
+}
+
+// outcome reads the whole answer of the turn command: lines of CRON, then one
+// line. Any other form shows no outcome.
 func outcome(out string) (kind, item string) {
 	for line := range strings.Lines(out) {
-		word, rest, _ := strings.Cut(strings.TrimSpace(line), " ")
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+		if kind != "" {
+			return "", ""
+		}
+		word, rest, _ := strings.Cut(line, " ")
+		rest = strings.TrimSpace(rest)
 		switch word {
-		case "CRON", "":
+		case "CRON":
 			continue
 		case "GO":
 			var row struct{ Item string }
-			json.Unmarshal([]byte(rest), &row)
-			return Go, row.Item
-		case "REST", "WAIT":
-			return Wait, ""
+			if json.Unmarshal([]byte(rest), &row) != nil || strings.TrimSpace(row.Item) == "" {
+				return "", ""
+			}
+			kind, item = Go, row.Item
+		case "REST":
+			until, why, _ := strings.Cut(rest, " ")
+			if _, err := time.Parse(time.RFC3339, until); err != nil || why == "" {
+				return "", ""
+			}
+			kind = Wait
+		case "WAIT":
+			kind = Wait
 		case "PAUSE":
-			return Hold, ""
+			kind = Hold
+		default:
+			return "", ""
 		}
-		return "", ""
+		if rest == "" {
+			return "", ""
+		}
 	}
-	return "", ""
+	return
 }
 
 var automation = regexp.MustCompile(`(?m)^Automation ID: ([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\r?$`)
@@ -352,7 +425,7 @@ func Settle(all []Session, work []Work) {
 				only = i
 			}
 		}
-		if only >= 0 && all[only].Task == CodexTask {
+		if only >= 0 && all[only].Task == CodexTask && strings.TrimSpace(w.Item) != "" {
 			all[only].Outcome, all[only].Item = Go, w.Item
 		}
 	}

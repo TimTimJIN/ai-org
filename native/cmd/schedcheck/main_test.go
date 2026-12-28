@@ -59,7 +59,7 @@ func world(t *testing.T, now time.Time) (schedcheck.Config, options) {
 		if i%2 == 0 {
 			until := at.Add(20 * time.Minute)
 			v = schedcheck.Verdict{Task: "first", Verdict: schedcheck.Wait, Until: &until, Recheck: &until}
-			result = "REST x"
+			result = "REST 2026-12-28T18:53:03+09:00 x"
 		}
 		line, _ := json.Marshal(schedcheck.Record{At: at, Verdicts: []schedcheck.Verdict{v, {Task: schedcheck.CodexTask, Verdict: schedcheck.Unknown, Launch: true}}})
 		log.Write(append(line, '\n'))
@@ -207,6 +207,53 @@ func TestPredictionWithoutTime(t *testing.T) {
 	o.since = now.Add(-200 * time.Hour)
 	if r := made(t, c, o); r.Compared[0].Passed || r.Health.Invalid != 1 {
 		t.Fatalf("%+v", r.Health)
+	}
+}
+
+// Each of these made a wrong pass possible: 40 runs with work are needed.
+func TestDoubtfulEvidenceNeverPasses(t *testing.T) {
+	now := time.Now()
+	at := now.Add(-102*time.Hour - time.Minute) // A run with work and its prediction.
+	for _, x := range []struct {
+		name   string
+		change func(log string, c options) string
+	}{
+		{"launch is missing in a wait", func(log string, o options) string {
+			return strings.Replace(log, `"verdict":"WAIT","reason":"",`, `"verdict":"WAIT","reason":"","x":`, 1)
+		}},
+		{"launch is null in a wait", func(log string, o options) string {
+			i := strings.Index(log, `"verdict":"WAIT"`)
+			return log[:i] + strings.Replace(log[i:], `"launch":false`, `"launch":null`, 1)
+		}},
+		{"broken work", func(log string, o options) string {
+			put(t, filepath.Join(o.claude, "s51.jsonl"), claudeLog("s51", at.Add(time.Second), "GO {broken"), at)
+			return log
+		}},
+		{"start of a run is lost", func(log string, o options) string {
+			text := claudeLog("lost", at, `GO {"item":"P1"}`)
+			put(t, filepath.Join(o.claude, "lost.jsonl"), strings.SplitAfter(text, "\n")[2], at)
+			return log
+		}},
+		{"right prediction only after the launch", func(log string, o options) string {
+			until := at.Add(20 * time.Minute)
+			lines := strings.SplitAfter(log, "\n")
+			first := schedcheck.Verdict{Task: "first", Verdict: schedcheck.Wait, Until: &until, Recheck: &until}
+			rest := schedcheck.Verdict{Task: schedcheck.CodexTask, Verdict: schedcheck.Unknown, Launch: true}
+			early, _ := json.Marshal(schedcheck.Record{At: at.Add(-time.Minute), Verdicts: []schedcheck.Verdict{first, rest}})
+			text := claudeLog("s51", at.Add(-30*time.Second), `GO {"item":"P1"}`)
+			i := strings.Index(text, "\n")
+			text = text[:i] + strings.ReplaceAll(text[i:], at.Add(-30*time.Second).UTC().Format(time.RFC3339Nano), at.Add(10*time.Second).UTC().Format(time.RFC3339Nano))
+			put(t, filepath.Join(o.claude, "s51.jsonl"), text, at)
+			return strings.Join(lines, "") + string(early) + "\n"
+		}},
+	} {
+		c, o := world(t, now)
+		raw, _ := os.ReadFile(o.log)
+		text := x.change(string(raw), o)
+		put(t, o.log, text, now)
+		if r := made(t, c, o); r.Compared[0].Passed {
+			t.Errorf("%s: %+v", x.name, r.Compared[0])
+		}
 	}
 }
 
