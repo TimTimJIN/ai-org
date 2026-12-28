@@ -272,7 +272,7 @@ func (r *result) collect(o options, from time.Time, names []string, unreadable f
 			var s schedcheck.Session
 			var ok bool
 			skipped, err := session(path, progress.ReadClaude, &s, func(h io.Reader) (err error) {
-				s.Actual, ok, err = schedcheck.ClaudeRun(h)
+				s.Actual, ok, err = schedcheck.ClaudeRun(h, names[0])
 				return
 			})
 			if err != nil {

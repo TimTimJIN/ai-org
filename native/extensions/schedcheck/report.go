@@ -157,6 +157,34 @@ func Compare(e Evidence) []Compared {
 	return out
 }
 
+func (r Record) of(task string) Verdict {
+	return r.Verdicts[slices.IndexFunc(r.Verdicts, func(v Verdict) bool { return v.Task == task })]
+}
+
+// prediction finds the last one that was complete before a launch. It is -1 if
+// there is none, or if another one ran at the same time and said something else,
+// because then nobody knows which of them a run would have used.
+func (e Evidence) prediction(task string, launch time.Time) int {
+	last := -1
+	before := func(p Record) bool { return p.done().Before(launch) }
+	for i, p := range e.Records {
+		if before(p) { // If one that began earlier ended later, both ran at the same time.
+			last = i
+		}
+	}
+	if last < 0 {
+		return -1
+	}
+	p := e.Records[last]
+	for _, q := range e.Records {
+		a, b := p.of(task), q.of(task)
+		if before(q) && !q.done().Before(p.At) && (a.Verdict != b.Verdict || a.Launch != b.Launch) {
+			return -1
+		}
+	}
+	return last
+}
+
 func (e Evidence) compare(task string) Compared {
 	c := Compared{Task: task, Pairs: map[string]int{}, Open: []string{}, Unreadable: e.Unreadable[task]}
 	if e.Since.IsZero() && len(e.Records) > 0 {
@@ -180,7 +208,7 @@ func (e Evidence) compare(task string) Compared {
 		runs = append(runs, r)
 	}
 	slices.SortFunc(runs, func(a, b Actual) int { return a.At.Compare(b.At) })
-	shown, unknown, waits, found, used := 0, 0, 0, 0, -1
+	shown, unknown, waits, found, used := 0, 0, 0, 0, map[int]bool{}
 	var first, last time.Time
 	for _, r := range runs {
 		c.Runs++
@@ -193,21 +221,15 @@ func (e Evidence) compare(task string) Compared {
 			continue
 		}
 		shown++
-		i := -1
-		for j, p := range e.Records {
-			if p.done().Before(r.At) { // Both times are cut to milliseconds.
-				i = j
-			}
-		}
+		i := e.prediction(task, r.At)
 		// Each run needs its own prediction, which still holds at that time.
 		var v Verdict
-		if i >= 0 && i != used && r.At.Sub(e.Records[i].At) <= matchTime {
-			p := e.Records[i].Verdicts
-			v = p[slices.IndexFunc(p, func(v Verdict) bool { return v.Task == task })]
+		if i >= 0 && !used[i] && r.At.Sub(e.Records[i].At) <= matchTime {
+			v = e.Records[i].of(task)
 			if v.Recheck != nil && !v.Recheck.After(r.At) {
 				v = Verdict{}
 			}
-			used = i
+			used[i] = true
 		}
 		if v.Verdict == "" {
 			c.Missing++

@@ -30,6 +30,10 @@ var (
 	beginCall = regexp.MustCompile(`^\s*(?:PYTHONUTF8=1` + gap + `)?(?:&` + gap + `)?(?:python(?:\.exe)?` + gap + `)?` +
 		`(?:"(?:[^"$` + "`" + `\n]*[\\/])?turn\.(?:exe|py)"|'(?:[^'\n]*[\\/])?turn\.(?:exe|py)'|(?:[\w:.~\\/-]*[\\/])?turn\.(?:exe|py))` +
 		`(?:` + gap + `--config` + gap + word + `)?` + gap + `begin` + gap + word + `(?:` + gap + `["']?([a-z0-9-]+)["']?)?\s*$`)
+	startLine = regexp.MustCompile(`(?m)^\s*<scheduled-task`)
+	// The other answers with WAIT tell that the session or the board was not
+	// usable. They do not tell whether there was work.
+	waited    = regexp.MustCompile(`^(?:利用枠|並行できる案件なし|他の会話が作業中)`)
 	beginWord = regexp.MustCompile(`(?i)\bbegin\b`)
 	turnWord  = regexp.MustCompile(`(?m)^[ \t]*(?:GO|REST|WAIT|PAUSE)(?:\s|$)`)
 )
@@ -106,12 +110,13 @@ func ofUser(all string, blocks []*block) bool {
 		}
 	}
 	all = strings.TrimSpace(all)
-	return (all != "" || len(blocks) > 0) && !strings.HasPrefix(all, "<scheduled-task")
+	return (all != "" || len(blocks) > 0) && !startLine.MatchString(all)
 }
 
 // begins tells whether a block calls the turn command to begin for a task. A
-// command that may do so in a form unknown here is an error.
-func (b block) begins(task string) (bool, error) {
+// call without a name is one for the first task. A command that may begin in a
+// form unknown here is an error.
+func (b block) begins(task, first string) (bool, error) {
 	if b.Id == "" || b.Name == "" {
 		return false, errRecord
 	}
@@ -128,7 +133,7 @@ func (b block) begins(task string) (bool, error) {
 		return false, nil // Another tool may use the word for something else.
 	}
 	if m := beginCall.FindStringSubmatch(*command); m != nil && (b.Name == "Bash" || b.Name == "PowerShell") {
-		if m[1] != "" && m[1] != task {
+		if m[1] != task && (m[1] != "" || task != first) {
 			return false, errRecord
 		}
 		return true, nil
@@ -161,8 +166,10 @@ func (b block) answer() (kind, item string, turn bool, err error) {
 // for what is surely another conversation, and keeps no text of it. Everything
 // that may hide a run is an error, because the run would fall out of the
 // comparison without a trace. So it reads to the end, where a second run may be.
-func ClaudeRun(r io.Reader) (a Actual, ok bool, err error) {
+// First is the first schedule in the settings of the turn command.
+func ClaudeRun(r io.Reader, first string) (a Actual, ok bool, err error) {
 	call, began, side, other, answered := "", time.Time{}, false, false, false
+	used := map[string]bool{}
 	err = eachLine(r, func(line []byte) (bool, error) {
 		var kind struct {
 			Type, AgentId string
@@ -193,7 +200,7 @@ func ClaudeRun(r io.Reader) (a Actual, ok bool, err error) {
 		if err != nil {
 			return false, err
 		}
-		start := kind.Type == "user" && strings.HasPrefix(strings.TrimSpace(all), "<scheduled-task")
+		start := kind.Type == "user" && startLine.MatchString(all)
 		if other {
 			if start {
 				return false, errRecord
@@ -211,7 +218,7 @@ func ClaudeRun(r io.Reader) (a Actual, ok bool, err error) {
 				}
 				return true, nil
 			}
-			if o.SessionId == "" || o.Timestamp.IsZero() {
+			if o.SessionId == "" || o.Timestamp.IsZero() || len(startLine.FindAllString(all, 2)) > 1 {
 				return false, errRecord
 			}
 			a, ok = Actual{Task: m[1], Session: o.SessionId, At: o.Timestamp}, true
@@ -223,13 +230,14 @@ func ClaudeRun(r io.Reader) (a Actual, ok bool, err error) {
 		for _, b := range blocks {
 			switch b.Type {
 			case "tool_use":
-				if kind.Type != "assistant" {
+				if kind.Type != "assistant" || used[b.Id] { // Else a result fits two commands.
 					return false, errRecord
 				}
+				used[b.Id] = true
 				if call != "" {
 					continue // The first begin counts.
 				}
-				begin, err := b.begins(a.Task)
+				begin, err := b.begins(a.Task, first)
 				if err != nil {
 					return false, err
 				}
@@ -304,6 +312,9 @@ func outcome(out string) (kind, item string) {
 			}
 			kind = Wait
 		case "WAIT":
+			if !waited.MatchString(rest) {
+				return "", ""
+			}
 			kind = Wait
 		case "PAUSE":
 			kind = Hold

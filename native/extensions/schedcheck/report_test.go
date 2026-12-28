@@ -3,6 +3,7 @@ package schedcheck
 import (
 	"encoding/json"
 	"fmt"
+	"io"
 	"strings"
 	"testing"
 	"time"
@@ -16,21 +17,23 @@ func conversation(first, command, result string) string {
 `, first, command, result)
 }
 
+func claudeRun(r io.Reader) (Actual, bool, error) { return ClaudeRun(r, one) }
+
 func TestClaudeRun(t *testing.T) {
 	start, begin := `<scheduled-task name="ai-org-next-case" file="x">`, `"C:/t/turn.exe" --config "c" begin "x" ai-org-next-case`
 	for _, x := range []struct{ first, command, result, outcome, item string }{
 		{start, begin, `"CRON ai-org-next-case */5 * * * *\nGO {\"item\":\"P2-1\"}\n"`, Go, "P2-1"},
 		{start, begin, `[{"type":"text","text":"REST 2026-12-28T18:53:03+09:00 x"}]`, Wait, ""},
-		{start, begin, `"WAIT x"`, Wait, ""},
+		{start, begin, `"WAIT 利用枠 80%"`, Wait, ""},
 		{start, begin, `"PAUSE x"`, Hold, ""},
 		{start, begin, `"ERROR x"`, "", ""},
 	} {
-		a, ok, err := ClaudeRun(strings.NewReader(conversation(x.first, x.command, x.result)))
+		a, ok, err := claudeRun(strings.NewReader(conversation(x.first, x.command, x.result)))
 		if err != nil || !ok || a.Task != one || a.Session != "s1" || a.Outcome != x.outcome || a.Item != x.item {
 			t.Fatalf("%+v: %+v %v %v", x, a, ok, err)
 		}
 	}
-	if _, _, err := ClaudeRun(strings.NewReader("{broken\n" + conversation(start, begin, `"GO {}"`))); err == nil {
+	if _, _, err := claudeRun(strings.NewReader("{broken\n" + conversation(start, begin, `"GO {}"`))); err == nil {
 		t.Fatal("a broken line proves nothing")
 	}
 	good := conversation(start, begin, `"GO {}"`)
@@ -44,11 +47,11 @@ func TestClaudeRun(t *testing.T) {
 		{`"user","sessionId":"s1","timestamp":"2026-12-28T01:00:00Z"`, `"user","timestamp":"2026-12-28T01:00:00Z"`},
 	} {
 		text := strings.Replace(good, x[0], x[1], 1)
-		if _, _, err := ClaudeRun(strings.NewReader(text)); text == good || err == nil {
+		if _, _, err := claudeRun(strings.NewReader(text)); text == good || err == nil {
 			t.Fatal("a run without its time or name must not vanish", x)
 		}
 	}
-	if _, ok, _ := ClaudeRun(strings.NewReader(conversation("see "+start, begin, `"GO {}"`))); ok {
+	if _, ok, _ := claudeRun(strings.NewReader(conversation("see "+start, begin, `"GO {}"`))); ok {
 		t.Fatal("a conversation of the user is no scheduled run")
 	}
 }
@@ -67,6 +70,7 @@ func TestClaudeRunHidesNothing(t *testing.T) {
 		return line(user, "", fmt.Sprintf(`[{"type":"tool_result","tool_use_id":%s,"content":%q}]`, id, text))
 	}
 	const command = `{"command":"turn.exe begin x ai-org-next-case"}`
+	begin2 := use(`"a"`, `"Bash"`, `{"command":"turn.exe begin x"}`)
 	begin, found := use(`"a"`, `"Bash"`, command), answer(`"a"`, `GO {"item":"P1"}`)
 	second := use(`"b"`, `"Bash"`, command) + answer(`"b"`, "REST 2026-12-28T18:53:03+09:00 x")
 	for _, x := range []struct{ name, log string }{
@@ -104,7 +108,7 @@ func TestClaudeRunHidesNothing(t *testing.T) {
 		{"text of the assistant as start", line(assistant, "", `"<scheduled-task name=\"ai-org-next-case\">"`) + begin + found},
 		{"begin of another conversation", head + strings.Replace(begin, "s1", "s2", 1) + found},
 		{"result of another conversation", head + begin + strings.Replace(second, "s1", "s2", -1)},
-		{"result for another conversation with the same ID", head + begin + strings.Replace(answer(`"a"`, "WAIT x"), "s1", "s2", 1)},
+		{"result for another conversation with the same ID", head + begin + strings.Replace(answer(`"a"`, "WAIT 利用枠 80%"), "s1", "s2", 1)},
 		{"line without its conversation", head + strings.Replace(begin, `"sessionId":"s1",`, "", 1) + found},
 		{"begin said by the user", head + strings.Replace(begin, "assistant", "user", 1) + found},
 		{"result said by the assistant", head + begin + strings.Replace(found, `"user"`, `"assistant"`, 1)},
@@ -112,13 +116,13 @@ func TestClaudeRunHidesNothing(t *testing.T) {
 		{"result before its begin", head + begin + strings.Replace(found, "T01:00:00Z", "T00:59:00Z", 1)},
 		{"a turn after other lines", head + use(`"a"`, `"Bash"`, `{"command":"./next.sh"}`) + answer(`"a"`, "warning\nGO {}") + second},
 		{"the same result twice", head + begin + found + found},
-		{"the same result twice in one message", head + begin + line(user, "", `[{"type":"tool_result","tool_use_id":"a","content":"WAIT x"},{"type":"tool_result","tool_use_id":"a","content":"GO {\"item\":\"P1\"}"}]`)},
+		{"the same result twice in one message", head + begin + line(user, "", `[{"type":"tool_result","tool_use_id":"a","content":"WAIT 利用枠 80%"},{"type":"tool_result","tool_use_id":"a","content":"GO {\"item\":\"P1\"}"}]`)},
 		{"a second scheduled start with escapes", head + begin + found + strings.ReplaceAll(head, "<", `\u003c`) + second},
 		{"a scheduled start with escapes after the user", line(user, "", `"x"`) + strings.ReplaceAll(head, "<", `\u003c`) + begin + found},
 		{"a second scheduled start without a name", head + begin + found + line(user, "", `"<scheduled-task>"`)},
 		{"broken line after the outcome", head + begin + found + "{x\n"},
 		{"broken line after the user", line(user, "", `"x"`) + "{x\n"},
-		{"echo of a begin", head + use(`"a"`, `"Bash"`, `{"command":"echo 'turn.exe begin x'"}`) + answer(`"a"`, "WAIT x") + second},
+		{"echo of a begin", head + use(`"a"`, `"Bash"`, `{"command":"echo 'turn.exe begin x'"}`) + answer(`"a"`, "WAIT 利用枠 80%") + second},
 		{"begin inside a longer command", head + use(`"a"`, `"Bash"`, `{"command":"turn.exe begin x || true"}`) + found},
 		{"begin after another command", head + use(`"a"`, `"Bash"`, `{"command":"ls; turn.exe begin x"}`) + found},
 		{"begin with a changed output", head + use(`"a"`, `"Bash"`, `{"command":"turn.exe begin x | head"}`) + found},
@@ -127,13 +131,21 @@ func TestClaudeRunHidesNothing(t *testing.T) {
 		{"begin of another schedule", head + use(`"a"`, `"Bash"`, `{"command":"turn.exe begin x ai-org-next-case-2"}`) + found},
 		{"begin as a comment", head + use(`"a"`, `"Bash"`, `{"command":"# turn.exe begin x"}`) + found},
 		{"unreadable result before a begin", head + use(`"a"`, `"Bash"`, `{"command":"ls"}`) + line(user, "", `[{"type":"tool_result","tool_use_id":"a","content":[null]}]`) + second},
+		{"another command with the ID of the begin", head + begin + use(`"a"`, `"Bash"`, `{"command":"cat x"}`) + answer(`"a"`, "WAIT 利用枠 80%")},
+		{"two commands with one ID", head + use(`"c"`, `"Bash"`, `{"command":"ls"}`) + use(`"c"`, `"Bash"`, `{"command":"ls"}`) + begin + found},
+		{"one ID twice in one message", head + line(assistant, "", `[{"type":"tool_use","id":"a","name":"Bash","input":`+command+`},{"type":"tool_use","id":"a","name":"Bash","input":{"command":"ls"}}]`) + found},
+		{"scheduled start after a text", line(user, "", `[{"type":"text","text":"x"},{"type":"text","text":"<scheduled-task name=\"ai-org-next-case\">"}]`) + begin + found},
+		{"two scheduled starts in one message", line(user, "", `[{"type":"text","text":"<scheduled-task name=\"ai-org-next-case\">"},{"type":"text","text":"<scheduled-task name=\"ai-org-next-case-2\">"}]`) + begin + found},
+		{"a second scheduled start after a text", head + begin + found + line(user, "", `[{"type":"text","text":"x"},{"type":"text","text":" <scheduled-task name=\"ai-org-next-case\">"}]`)},
+		{"a scheduled start after a text in a conversation of the user", line(user, "", `"x"`) + line(user, "", `[{"type":"text","text":"x"},{"type":"text","text":"<scheduled-task name=\"ai-org-next-case\">"}]`)},
+		{"no name of the second schedule", strings.Replace(head, "next-case", "next-case-2", 1) + begin2 + found},
 		{"a second scheduled start before the begin", head + head + begin + found},
 		{"a second scheduled start", head + begin + found + head + second},
 		{"a second scheduled start that is broken", head + begin + found + `{"type":"user","message":{"content":"<scheduled-task name=`},
 		{"a scheduled start after the user", line(user, "", `"x"`) + head + begin + found},
 		{"result without its ID", head + begin + answer("null", `GO {}`) + second},
 	} {
-		if a, ok, err := ClaudeRun(strings.NewReader(x.log)); err == nil {
+		if a, ok, err := claudeRun(strings.NewReader(x.log)); err == nil {
 			t.Errorf("%s: %+v %v", x.name, a, ok)
 		}
 	}
@@ -142,6 +154,7 @@ func TestClaudeRunHidesNothing(t *testing.T) {
 		ok                 bool
 	}{
 		{"the first begin counts", head + begin + found + second, Go, true},
+		{"no name of the first schedule", head + begin2 + found, Go, true},
 		{"no begin", head + use(`"a"`, `"Bash"`, `{"command":"ls"}`) + answer(`"a"`, "x"), "", true},
 		{"single quotes", head + use(`"a"`, `"PowerShell"`, `{"command":"& 'C:/t/turn.exe' --config c begin x ai-org-next-case"}`) + found + second, Go, true},
 		{"several lines", head + use(`"a"`, `"Bash"`, `{"command":"C:/t/turn.exe --config c \\\n begin x ai-org-next-case"}`) + found + second, Go, true},
@@ -153,13 +166,13 @@ func TestClaudeRunHidesNothing(t *testing.T) {
 		{"the schedule is only quoted later", head + begin + found + answer(`"z"`, "<scheduled-task name="), Go, true},
 		{"python", head + use(`"a"`, `"Bash"`, `{"command":"PYTHONUTF8=1 python \"C:/a b/turn.py\" begin k7m2q9xd"}`) + found, Go, true},
 		{"session from a variable", head + use(`"a"`, `"Bash"`, `{"command":"\"C:/t/turn.exe\" --config \"C:/t/config.json\" begin \"${CLAUDE_CODE_SESSION_ID:0:8}\" ai-org-next-case"}`) + found, Go, true},
-		{"two blocks as result", head + begin + line(user, "", `[{"type":"tool_result","tool_use_id":"a","content":[{"type":"text","text":"WAIT x"},{"type":"text","text":"GO {\"item\":\"P1\"}"}]}]`), "", true},
-		{"result with a picture", head + begin + line(user, "", `[{"type":"tool_result","tool_use_id":"a","content":[{"type":"text","text":"WAIT x"},{"type":"image"}]}]`), "", true},
-		{"block of an unknown kind as result", head + begin + line(user, "", `[{"type":"tool_result","tool_use_id":"a","content":[{"type":"x","text":"WAIT x"}]}]`), "", true},
+		{"two blocks as result", head + begin + line(user, "", `[{"type":"tool_result","tool_use_id":"a","content":[{"type":"text","text":"WAIT 利用枠 80%"},{"type":"text","text":"GO {\"item\":\"P1\"}"}]}]`), "", true},
+		{"result with a picture", head + begin + line(user, "", `[{"type":"tool_result","tool_use_id":"a","content":[{"type":"text","text":"WAIT 利用枠 80%"},{"type":"image"}]}]`), "", true},
+		{"block of an unknown kind as result", head + begin + line(user, "", `[{"type":"tool_result","tool_use_id":"a","content":[{"type":"x","text":"WAIT 利用枠 80%"}]}]`), "", true},
 		{"failed command", head + begin + strings.Replace(found, `"tool_use_id"`, `"is_error":true,"tool_use_id"`, 1), "", true},
 		{"side conversation", line(user, `,"isSidechain":true,"agentId":"a"`, "null"), "", false},
 	} {
-		a, ok, err := ClaudeRun(strings.NewReader(x.log))
+		a, ok, err := claudeRun(strings.NewReader(x.log))
 		if err != nil || ok != x.ok || a.Outcome != x.outcome {
 			t.Errorf("%s: %+v %v %v", x.name, a, ok, err)
 		}
@@ -168,14 +181,20 @@ func TestClaudeRunHidesNothing(t *testing.T) {
 
 // Only a whole answer of the turn command shows an outcome.
 func TestOutcome(t *testing.T) {
+	// These answers do not tell whether there was work.
+	for _, out := range []string{"WAIT すでに担当中", "WAIT 順番表が使用中", `WAIT 知らない定期実行 ["x"]`, "WAIT この会話の番ではない", "WAIT x"} {
+		if got, _ := outcome(out); got != "" {
+			t.Errorf("%q: %q", out, got)
+		}
+	}
 	for out, kind := range map[string]string{
 		"CRON a * * * * *\nCRON b * * * * *\nGO {\"item\":\"P1\"}\n\n": Go,
 		"REST 2026-12-28T18:53:03+09:00 x":                             Wait,
-		"WAIT x":                                                       Wait,
+		"WAIT 利用枠 80%":                                                 Wait,
 		"PAUSE x":                                                      Hold,
 		"":                                                             "", "x": "", "CRON a": "", "GO": "", "GO {": "", "GO {}": "", "GO null": "", "GO []": "", `GO {"item":5}`: "", `GO {"item":" "}`: "",
-		`GO {"item":"P1"} x`: "", `GO {"item":"P1"}` + "\nWAIT x": "", "WAIT x\n" + `GO {"item":"P1"}`: "", "WAIT x\nCRON a": "", "WAIT x\ny": "",
-		"warning\nWAIT x": "", "WAIT": "", "PAUSE": "", "REST": "", "REST x": "", "REST 2026-12-28T18:53:03+09:00": "", "WAITING x": "", "wait x": "",
+		`GO {"item":"P1"} x`: "", `GO {"item":"P1"}` + "\nWAIT 利用枠 80%": "", "WAIT 利用枠 80%\n" + `GO {"item":"P1"}`: "", "WAIT 利用枠 80%\nCRON a": "", "WAIT 利用枠 80%\ny": "",
+		"warning\nWAIT 利用枠 80%": "", "WAIT": "", "PAUSE": "", "REST": "", "REST x": "", "REST 2026-12-28T18:53:03+09:00": "", "WAITING x": "", "wait x": "",
 	} {
 		if got, item := outcome(out); got != kind || (item != "") != (kind == Go) {
 			t.Errorf("%q: %q %q", out, got, item)
@@ -186,8 +205,8 @@ func TestOutcome(t *testing.T) {
 // The turn command began later than the conversation. What counts is the start,
 // because that is what a check would have held back.
 func TestRunBeginsAtItsLaunch(t *testing.T) {
-	log := conversation(`<scheduled-task name="ai-org-next-case">`, "turn.exe begin x", `"WAIT x"`)
-	a, ok, err := ClaudeRun(strings.NewReader(strings.Replace(log, "01:00:05Z", "01:00:06Z", 1)))
+	log := conversation(`<scheduled-task name="ai-org-next-case">`, "turn.exe begin x", `"WAIT 利用枠 80%"`)
+	a, ok, err := claudeRun(strings.NewReader(strings.Replace(log, "01:00:05Z", "01:00:06Z", 1)))
 	if err != nil || !ok || a.Outcome != Wait || !a.At.Equal(time.Date(2026, 12, 28, 1, 0, 0, 0, time.UTC)) {
 		t.Fatalf("%+v %v %v", a, ok, err)
 	}
@@ -502,6 +521,34 @@ func TestCheckEndsInTime(t *testing.T) {
 		}
 		if !(Record{At: at, Millis: r.Millis}).sound(nil, at.Add(part)) {
 			t.Errorf("%v: a check that just ended is sound", part)
+		}
+	}
+}
+
+// If two predictions ran at the same time, nobody knows which one a run would
+// have used.
+func TestPredictionsAtTheSameTime(t *testing.T) {
+	for _, x := range []struct {
+		name            string
+		one, two        string
+		from, ms        int64 // Of the second one, from the launch on.
+		missed, missing int
+	}{
+		{"the review: the longer one ends last", Wait, Go, -6000, 1000, 0, 1},
+		{"the later one ends last", Wait, Go, -6000, 5500, 0, 1},
+		{"they touch", Go, Wait, -1000, 500, 0, 1},
+		{"both say the same", Go, Go, -6000, 1000, 0, 0},
+		{"apart", Wait, Go, -900, 100, 0, 0},
+		{"apart, the last one counts", Go, Wait, -900, 100, 1, 0},
+		{"the second one ends after the launch", Wait, Go, -6000, 7000, 1, 0},
+	} {
+		p, a, now := shadow(needGo, 60, 2*time.Hour)
+		a[3].At = p[3].At.Add(11 * time.Second)
+		p[3].Millis, p[3].Verdicts[0] = 10000, said(x.one, p[3].At)
+		at := a[3].At.Add(time.Duration(x.from) * time.Millisecond)
+		p = append(p, Record{At: at, Millis: x.ms, Verdicts: []Verdict{said(x.two, at)}})
+		if c := judge(p, a, now, 0); c.Missed != x.missed || c.Missing != x.missing || c.Passed != (x.missed+x.missing == 0) {
+			t.Errorf("%s: %+v", x.name, c)
 		}
 	}
 }
