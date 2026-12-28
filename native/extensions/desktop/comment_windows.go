@@ -182,6 +182,10 @@ func (v *view) enter(m *message) {
 		v.startPause()
 		return
 	}
+	if m.Window == v.actions.button {
+		v.openActions()
+		return
+	}
 	if m.Window == v.comment.field {
 		call("TranslateMessage", uintptr(unsafe.Pointer(m)))
 		call("DispatchMessageW", uintptr(unsafe.Pointer(m)))

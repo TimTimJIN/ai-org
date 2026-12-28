@@ -47,6 +47,7 @@ func (v *view) directionState(key string) (string, string) {
 	return key, "方針を確認するまで再開しません。"
 }
 func (v *view) showPause() {
+	v.showActions()
 	v.showRecovery()
 	if v.stoppedSelection() {
 		setText(v.pause.button, "再開方針 (&P)")

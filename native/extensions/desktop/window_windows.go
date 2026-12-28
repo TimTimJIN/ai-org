@@ -51,6 +51,7 @@ type view struct {
 	catalog                                                   catalog.Catalog
 	recovery                                                  recoveryForm
 	pause                                                     pauseAction
+	actions                                                   caseActions
 	comment                                                   composer
 	result                                                    string
 	access                                                    accessibility
@@ -99,9 +100,9 @@ func (v *view) layout() {
 
 	call("MoveWindow", v.list, m, v.px(56), half, h-v.px(160), 1)
 	call("MoveWindow", v.detail, half+2*m, v.px(82), w-half-3*m, h-v.px(186), 1)
-	for _, label := range []uintptr{v.writeLabel, v.detailLabel} {
-		call("MoveWindow", label, half+2*m, v.px(54), w-half-3*m, v.px(26), 1)
-	}
+	call("MoveWindow", v.writeLabel, half+2*m, v.px(54), w-half-3*m, v.px(26), 1)
+	call("MoveWindow", v.detailLabel, half+2*m, v.px(54), w-half-3*m-v.px(150), v.px(26), 1)
+	call("MoveWindow", v.actions.button, w-m-v.px(142), v.px(49), v.px(142), v.px(30), 1)
 	v.recoveryLayout(w, h, m, half)
 	call("MoveWindow", v.pause.button, m, h-v.px(98), v.px(142), v.px(36), 1)
 	call("MoveWindow", v.pause.hint, m+v.px(154), h-v.px(92), w-2*m-v.px(278), v.px(40), 1)
@@ -137,6 +138,8 @@ func (v *view) command(hwnd, w, l uintptr) uintptr {
 		return 0
 	}
 	switch w {
+	case actionButton:
+		v.openActions()
 	case 100:
 		if v.writing() {
 			v.back(true)
@@ -160,7 +163,7 @@ func (v *view) makeFont() {
 	runtime.KeepAlive(face)
 }
 func (v *view) ready() bool {
-	for _, h := range []uintptr{v.title, v.refresh, v.list, v.notice, v.detail, v.comment.button, v.comment.field, v.pause.button, v.pause.hint, v.recovery.open, v.recovery.identity, v.recovery.confirm, v.detailLabel, v.writeLabel, v.ownerLabel} {
+	for _, h := range []uintptr{v.title, v.refresh, v.list, v.notice, v.detail, v.comment.button, v.comment.field, v.pause.button, v.pause.hint, v.recovery.open, v.recovery.identity, v.recovery.confirm, v.actions.button, v.detailLabel, v.writeLabel, v.ownerLabel} {
 		if h == 0 {
 			return false
 		}
@@ -189,6 +192,7 @@ func (v *view) open() error {
 	v.list = v.create("LISTBOX", "案件とタスク", 0x50b10001, v.window, 102)
 	v.detailLabel = v.create("STATIC", "案件の詳細", 0x50000000, v.window, 112)
 	v.detail = v.create("EDIT", v.unselected(), 0x50a10844, v.window, 104)
+	v.actions.button = v.create("BUTTON", "案件の操作 (&O)", 0x50010000, v.window, actionButton)
 	v.comment.button = v.create("BUTTON", "コメントを書く (&C)", 0x50010000, v.window, 105)
 	v.writeLabel = v.create("STATIC", "コメント", 0x40000000, v.window, 113)
 	v.comment.field = v.create("EDIT", "", 0x40a11044, v.window, 106)
@@ -304,6 +308,7 @@ func Run(c catalog.Catalog, overview func() string) error {
 	defer runtime.UnlockOSThread()
 	call("SetProcessDPIAware")
 	v := &view{catalog: c, overview: overviewState{read: overview}}
+	v.actions.copy, v.actions.show = v.setClipboard, v.exploreFolder
 	defer v.close()
 	if err := v.open(); err != nil {
 		return err

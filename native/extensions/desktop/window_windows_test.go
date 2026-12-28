@@ -154,7 +154,7 @@ func TestDesktop(t *testing.T) {
 		old := v.font
 		v.dpi = dpi
 		v.makeFont()
-		for _, hw := range []uintptr{v.title, v.refresh, v.list, v.notice, v.detail, v.comment.field, v.comment.button, v.pause.button, v.pause.hint, v.recovery.open, v.recovery.identity, v.recovery.confirm, v.detailLabel, v.writeLabel, v.ownerLabel} {
+		for _, hw := range []uintptr{v.title, v.refresh, v.list, v.notice, v.detail, v.comment.field, v.comment.button, v.pause.button, v.pause.hint, v.recovery.open, v.recovery.identity, v.recovery.confirm, v.actions.button, v.detailLabel, v.writeLabel, v.ownerLabel} {
 			send(hw, 0x30, v.font, 1)
 		}
 		gdi.NewProc("DeleteObject").Call(old)
@@ -245,6 +245,10 @@ func TestDesktop(t *testing.T) {
 		key(9)
 		if call("GetFocus") != v.detail {
 			t.Fatal("details tab")
+		}
+		key(9)
+		if call("GetFocus") != v.actions.button {
+			t.Fatal("actions tab")
 		}
 		key(9)
 		if call("GetFocus") != v.comment.button {

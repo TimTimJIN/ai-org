@@ -310,6 +310,20 @@ func (m *Manager) readRoles() roles {
 	return roles{plan: plan, alternate: alternate, saved: true, turnClaim: turn}
 }
 
+// Assignment is the planned split of the work. A case without a saved plan has the default.
+type Assignment struct {
+	Implementer, Reviewer string
+	Alternate             bool
+	Warning               string // Not empty: the plan could not be read, and the names are the default.
+}
+
+// Assignment reads the plan without changing it.
+func (m *Manager) Assignment() Assignment {
+	r := m.readRoles()
+	pair := rolePlans[r.plan]
+	return Assignment{Implementer: pair[0], Reviewer: pair[1], Alternate: r.alternate, Warning: r.warning}
+}
+
 // isOne mirrors Python's value == 1 for JSON values: 1, 1.0 and true.
 func isOne(v any) bool {
 	switch x := v.(type) {

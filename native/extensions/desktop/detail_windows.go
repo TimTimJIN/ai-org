@@ -72,7 +72,7 @@ func (v *view) selectDetail() {
 		result := detailResult{key: key, text: detailText(c, key)}
 		summary, owner := ownerDetails(c.Cases, key)
 		result.owner = owner
-		result.text += "\r\n\r\n担当の詳細\r\n" + summary
+		result.text += "\r\n\r\n担当の詳細\r\n" + planText(c.Cases, key) + "\r\n" + summary
 		if stopped {
 			result.request = resumable(c.Cases, key)
 		}
