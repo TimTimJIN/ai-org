@@ -52,6 +52,9 @@ func fakeAI(dir string, args []string) error {
 	if strings.Contains(prompt, "この案件の実装担当です") {
 		marker = "READY_FOR_REVIEW"
 	}
+	if held, _ := os.ReadFile(filepath.Join(dir, "blocked")); len(held) != 0 && strings.Contains(prompt, string(held)) {
+		marker = "BLOCKED"
+	}
 	shell := func(line string) error {
 		cmd := exec.Command("powershell.exe", "-NoProfile", "-NonInteractive", "-Command", line+"; exit $LASTEXITCODE")
 		if claude {

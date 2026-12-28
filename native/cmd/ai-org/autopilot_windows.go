@@ -580,9 +580,9 @@ func idleStore(store *casestore.Store) bool {
 	return e == nil && status.State == "active" && !status.Needs && status.Owner == nil
 }
 
-// The caller keeps root open through Confirm. Observe never acquires editing rights.
-func selectCandidate(root *os.Root, cases string) (autopilot.Decision, func() error, error) {
-	d, project, verify, err := selectBoundInputs(root, cases)
+// The cases in done are passed over. The caller keeps root open through Confirm. Observe never acquires editing rights.
+func selectCandidate(root *os.Root, cases string, done ...string) (autopilot.Decision, func() error, error) {
+	d, project, verify, err := selectBoundInputs(root, cases, done...)
 	return d, func() error {
 		if e := verify(); e != nil {
 			return e
@@ -593,11 +593,11 @@ func selectCandidate(root *os.Root, cases string) (autopilot.Decision, func() er
 }
 
 // Callers must also check controls. An owner must verify lock identity.
-func selectBoundInputs(root *os.Root, cases string) (autopilot.Decision, string, func() error, error) {
+func selectBoundInputs(root *os.Root, cases string, done ...string) (autopilot.Decision, string, func() error, error) {
 	var state dev.LaunchState
 	var project string // Of the last accepted probe, which is the candidate.
 	decision, verify, err := autopilot.PreviewBound(root, time.Now(), func(id, dir string) bool {
-		if !caseAvailable(cases, id) || !dev.MatchesCase(dir, id, filepath.Dir(cases)) {
+		if slices.Contains(done, id) || !caseAvailable(cases, id) || !dev.MatchesCase(dir, id, filepath.Dir(cases)) {
 			return false
 		}
 		var e error
@@ -649,7 +649,7 @@ func stageReserved(ctx context.Context, root *os.Root, cases string, permit func
 	return stageSink(ctx, root, cases, permit, func(autopilot.Decision, string) (sink, error) { return sink{run: simulate}, nil })
 }
 
-func stageSink(ctx context.Context, root *os.Root, cases string, permit func(string, string, int) bool, prepare func(autopilot.Decision, string) (sink, error)) error {
+func stageSink(ctx context.Context, root *os.Root, cases string, permit func(string, string, int) bool, prepare func(autopilot.Decision, string) (sink, error), done ...string) error {
 	if ctx == nil || ctx.Err() != nil || root == nil || cases == "" {
 		return autopilot.ErrBlocked
 	}
@@ -658,7 +658,7 @@ func stageSink(ctx context.Context, root *os.Root, cases string, permit func(str
 		return autopilot.ErrBlocked
 	}
 	defer folders.Close()
-	d, project, verify, err := selectBoundInputs(root, cases)
+	d, project, verify, err := selectBoundInputs(root, cases, done...)
 	if err != nil {
 		return err
 	}
@@ -866,11 +866,11 @@ func simulateTick(ctx context.Context, root *os.Root, cases string, permit func(
 	return turn(ctx, root, cases, permit, func(autopilot.Decision, string) (sink, error) { return sink{run: simulate}, nil })
 }
 
-func turn(ctx context.Context, root *os.Root, cases string, permit func(string, string, int) bool, prepare func(autopilot.Decision, string) (sink, error)) (autopilot.Decision, error) {
+func turn(ctx context.Context, root *os.Root, cases string, permit func(string, string, int) bool, prepare func(autopilot.Decision, string) (sink, error), done ...string) (autopilot.Decision, error) {
 	if ctx == nil || ctx.Err() != nil || root == nil || cases == "" || permit == nil || prepare == nil {
 		return autopilot.Decision{}, autopilot.ErrBlocked
 	}
-	d, _, err := selectCandidate(root, cases)
+	d, _, err := selectCandidate(root, cases, done...)
 	if err != nil {
 		return autopilot.Decision{}, err
 	}
@@ -903,7 +903,7 @@ func turn(ctx context.Context, root *os.Root, cases string, permit func(string, 
 			return run(ctx, id, mode, minutes)
 		}
 		return to, err
-	})
+	}, done...)
 	if outcome != nil && ran.Action == "ran" {
 		ran.Why = outcome.Kind
 	}

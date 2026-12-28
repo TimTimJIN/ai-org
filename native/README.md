@@ -103,6 +103,8 @@ unstats の NonWorkExcessSeconds85 は、実働を固定して作業率85%に届
 
 `watch-report` の Current12h・Current24h は現在も新しい正常記録が続く区間だけで判定する。Observed12h・Observed24h は過去最長を含む。単一の監視元のログを記録順に渡し、複数のログを混ぜない。LastAlert は最新の警告に対してログの次の1行だけを対応付ける。経過時間で判定しない。Outcome は dialog_ok、dialog_unconfirmed、delivery_failed、no_dialog_record を区別する。最後の値から抑制の有無は推定しない。ResultSeconds は記録時刻の差で、画面の表示や異常の発生からの時間ではない。AlertsWithoutDialog は結果記録のない警告数で、通知間隔の制御中、処理中、失敗も含み得る。通知判定は到達の証明には使えない。通知画面の戻り値が OK の場合だけ `dialog_ok`、タイムアウトを含む他の非ゼロの戻り値は `dialog_unconfirmed` として記録する。前者でも閲覧者や内容の理解は確認できない。通知結果を監視の観測数、正常継続時間、鮮度に加えない。配送処理や通知状態の保存の失敗は正常区間を終了する。旧版の通知判定に結果が付いていない場合、通知の成否は不明。最初の通知異常から正常までを計測し、停止・保留を挟んだ区間は復旧扱いにしない。
 
+`autopilot tick --log` は、1回の起動で実行できる案件を続けて実行する。同じ案件は1回の起動で1度だけ。毎回、停止・保留・上限・利用枠を読み直す。保留になった案件は飛ばして続け、ほかの失敗では終わる。`tick.log` には1案件ごとに1行を残し、続きがなくなったことは次の起動が記録する。
+
 ### 自動推進の起動経路（P1-92）
 
 Windows の native で `go run ./cmd/check -routes` を実行すると、まず `go list` の依存一覧を使い、対象9本が参照するローカルパッケージのGoソースを型検査する。`os/exec` の Command・CommandContext・Cmd、os と syscall の StartProcess、syscall の CreateProcess・CreateProcessAsUser への参照をファイル別に数える。固定の Git 呼び出し4か所と、検査や診断のコマンドを実行時に決める1か所、旧入口から版別の実行ファイルへ転送する1か所が現時点の基準。種類・件数・対象の分類が変わると隔離起動前に停止する。動的な実行対象は未解決で、他の API、実際の到達性、外部プログラムからの再起動は判定できない。

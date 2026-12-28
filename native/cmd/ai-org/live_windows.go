@@ -28,8 +28,11 @@ func sibling(self, name string) (string, error) {
 	return path, nil
 }
 
-// tickLog runs one turn of the scheduler and records it. What may run is up to
-// the schedule, the limits, the stops and the holds, which people manage.
+// tickLog runs turns of the scheduler and records each. The next case follows at
+// once instead of waiting for the next start by the scheduler. A case runs only
+// once per start, so that people can look at its result before it runs again.
+// What may run is up to the schedule, the limits, the stops and the holds, which
+// people manage and which every turn reads again.
 func tickLog() error {
 	if os.Getenv("AI_ORG_AUTOPILOT_RUN") != "" {
 		return errors.New("自動運転の中から次の自動運転は始められません。")
@@ -45,7 +48,27 @@ func tickLog() error {
 	defer root.Close()
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
-	d, err := liveTurn(ctx, root, cases)
+	var failed error
+	var done []string
+	for {
+		d, err := liveTurn(ctx, root, cases, done...)
+		if len(done) != 0 && err == nil && d.Action == "none" {
+			return failed // The next start records why nothing is left.
+		}
+		failed = errors.Join(failed, err)
+		if e := logTurn(root, d, err); e != nil {
+			return errors.Join(failed, e)
+		}
+		// A blocked case is on hold now, which does not concern the others. After
+		// any other failure the scheduler waits as before.
+		if ctx.Err() != nil || d.Action != "ran" || err != nil && d.Why != "blocked" {
+			return failed
+		}
+		done = append(done, d.Case)
+	}
+}
+
+func logTurn(root *os.Root, d autopilot.Decision, err error) error {
 	row := map[string]any{"at": time.Now().Format("2006-01-02T15:04:05"), "action": d.Action}
 	if d.Why != "" {
 		row["why"] = d.Why
@@ -65,10 +88,10 @@ func tickLog() error {
 			row["action"] = "error"
 		}
 	}
-	return errors.Join(err, appendLog(root, row))
+	return appendLog(root, row)
 }
 
-func liveTurn(ctx context.Context, root *os.Root, cases string) (autopilot.Decision, error) {
+func liveTurn(ctx context.Context, root *os.Root, cases string, done ...string) (autopilot.Decision, error) {
 	self, err := os.Executable()
 	if err != nil {
 		return autopilot.Decision{}, err
@@ -79,7 +102,7 @@ func liveTurn(ctx context.Context, root *os.Root, cases string) (autopilot.Decis
 		}
 	}
 	permit := func(string, string, int) bool { return ctx.Err() == nil }
-	return turn(ctx, root, cases, permit, relaySink(root, cases, []string{self, "relay"}))
+	return turn(ctx, root, cases, permit, relaySink(root, cases, []string{self, "relay"}), done...)
 }
 
 func appendLog(root *os.Root, row map[string]any) error {

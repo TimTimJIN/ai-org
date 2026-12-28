@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -57,6 +58,55 @@ func TestTickLog(t *testing.T) {
 	putFile(t, filepath.Join(folder, "schedule.json"), "broken")
 	if err := tick(); err == nil || last().Action != "error" || last().Error == "" || relays() != 1 {
 		t.Fatal(err, last())
+	}
+}
+
+// One start works through the schedule, each case once, whether or not a case
+// gets blocked, and leaves the rest to a stop.
+func TestTickLogContinues(t *testing.T) {
+	for _, held := range []bool{false, true} {
+		t.Run(strconv.FormatBool(held), func(t *testing.T) {
+			id, other, cases, folder := scheduledFixture(t)
+			dir, _, _ := relayFixture(t, id, cases, folder)
+			first, second := projectOf(t, folder), t.TempDir()
+			putFile(t, filepath.Join(second, ".ai-org.json"), `{"case":"`+other+`","status_files":[],"check":["git","rev-parse","--verify","HEAD"]}`)
+			for _, args := range [][]string{{"init", "-q"}, {"add", "."}, {"commit", "-q", "-m", "x"}} {
+				if out, err := exec.Command("git", append([]string{"-C", second, "-c", "commit.gpgsign=false", "-c", "core.hooksPath=" + filepath.Join(second, "no-hooks")}, args...)...).CombinedOutput(); err != nil {
+					t.Fatal(err, string(out))
+				}
+			}
+			putFile(t, filepath.Join(cases, other, "ROLES.json"), `{"case_id":"`+other+`","plan":"claude-implements","implementer":"Claude Code","reviewer":"Codex","alternate":true,"schema_version":1}`)
+			b, _ := json.Marshal(map[string]any{"entries": []any{map[string]any{"case": id, "project": first}, map[string]any{"case": other, "project": second}}})
+			putFile(t, filepath.Join(folder, "schedule.json"), string(b))
+			if held {
+				putFile(t, filepath.Join(dir, "blocked"), id)
+			}
+			err := run([]string{"autopilot", "tick", "--log"}, io.Discard)
+			if (err != nil) != held {
+				t.Fatal(err)
+			}
+			raw, e := os.ReadFile(filepath.Join(folder, "tick.log"))
+			check(t, e)
+			want := []string{id + " done", other + " done"}
+			if held {
+				want[0] = id + " blocked"
+			}
+			got := []string{}
+			for _, line := range strings.Split(strings.TrimSpace(string(raw)), "\n") {
+				var row struct{ Action, Why, Case string }
+				check(t, json.Unmarshal([]byte(line), &row))
+				if row.Action != "ran" {
+					t.Fatal(line)
+				}
+				got = append(got, row.Case+" "+row.Why)
+			}
+			if !slices.Equal(got, want) {
+				t.Fatal(got, string(raw))
+			}
+			if _, err := os.Stat(filepath.Join(folder, "holds", id+".json")); (err == nil) != held {
+				t.Fatal("hold", err)
+			}
+		})
 	}
 }
 
