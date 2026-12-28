@@ -44,23 +44,6 @@ type accounting struct {
 	faults, total, active, terminated uint32
 }
 
-func waitEmpty(job uintptr, until time.Time) error {
-	for {
-		var info accounting
-		ok, _, e := queryJob.Call(job, 1, uintptr(unsafe.Pointer(&info)), unsafe.Sizeof(info), 0)
-		if ok == 0 {
-			return e
-		}
-		if info.active == 0 {
-			return nil
-		}
-		if time.Now().After(until) {
-			return errors.New("検証の子プロセスが終了しません。")
-		}
-		time.Sleep(20 * time.Millisecond)
-	}
-}
-
 // Do not propagate parent session tokens, API keys or Git overrides.
 // This is a trusted checkout, not a sandbox for untrusted source code.
 func checkEnvironment() []uint16 {
@@ -125,9 +108,10 @@ func RunTool(ctx context.Context, dir string, argv, environment []string, input 
 
 // quiet is how a program runs without a console window.
 type quiet struct {
-	input    string
-	problems io.Writer     // Nil discards error output.
-	grace    time.Duration // Zero treats a surviving child as a failure.
+	processLimit uint32
+	input        string
+	problems     io.Writer     // Nil discards error output.
+	grace        time.Duration // Zero treats a surviving child as a failure.
 }
 
 func environmentBlock(environment []string) []uint16 {
@@ -167,6 +151,9 @@ type ExitError uint32
 func (e ExitError) Error() string { return fmt.Sprintf("検証の終了コード %d", uint32(e)) }
 
 func runJob(ctx context.Context, dir string, argv []string, out io.Writer, timeout time.Duration, env []uint16, probe *quiet) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if e := ordinaryUser(); e != nil {
 		return e
 	}
@@ -174,7 +161,11 @@ func runJob(ctx context.Context, dir string, argv []string, out io.Writer, timeo
 	if e != nil {
 		return e
 	}
-	job, e := newJob()
+	var cap uint32
+	if probe != nil {
+		cap = probe.processLimit
+	}
+	job, e := newJob(cap)
 	if e != nil {
 		return e
 	}
@@ -192,12 +183,13 @@ func runJob(ctx context.Context, dir string, argv []string, out io.Writer, timeo
 	defer syscall.CloseHandle(pi.Process)
 	s.closeChild()
 	if ok, _, err := assignJob.Call(job, uintptr(pi.Process)); ok == 0 {
-		syscall.TerminateProcess(pi.Process, 1)
-		syscall.WaitForSingleObject(pi.Process, 5000)
-		return err
+		return abortSuspended(pi.Process, err)
+	}
+	if err := ctx.Err(); err != nil {
+		return abortSuspended(pi.Process, err)
 	}
 	if n, _, err := resumeThread.Call(uintptr(pi.Thread)); uint32(n) == 0xffffffff {
-		return err
+		return abortSuspended(pi.Process, err)
 	}
 	copied := s.copy(out, probe)
 	end := time.Now().Add(timeout)
@@ -206,12 +198,13 @@ func runJob(ctx context.Context, dir string, argv []string, out io.Writer, timeo
 		grace = probe.grace
 	}
 	e = waitProcess(ctx, pi.Process, end)
-	e, stuck := settle(job, e, end, grace)
+	e, stuck := (jobControl{activeProcesses, terminateTree}).settle(job, e, end, grace)
 	if stuck != nil {
-		return stuck
+		s.close()
+		return errors.Join(stuck, <-copied, <-copied)
 	}
 	if err := errors.Join(<-copied, <-copied); err != nil {
-		return err
+		return errors.Join(e, err)
 	}
 	if e != nil {
 		return e
@@ -249,13 +242,17 @@ func commandLine(dir string, argv []string) (path, line string, err error) {
 }
 
 // newJob makes a process group that ends with its last handle.
-func newJob() (uintptr, error) {
+func newJob(limit uint32) (uintptr, error) {
 	job, _, err := createJob.Call(0, 0)
 	if job == 0 {
 		return 0, err
 	}
 	var limits extendedLimits
 	limits.basic.flags = 0x2000 // KILL_ON_JOB_CLOSE
+	if limit > 0 {
+		limits.basic.flags |= 0x8 // JOB_OBJECT_LIMIT_ACTIVE_PROCESS
+		limits.basic.count = limit
+	}
 	if ok, _, err := setJob.Call(job, 9, uintptr(unsafe.Pointer(&limits)), unsafe.Sizeof(limits)); ok == 0 {
 		syscall.CloseHandle(syscall.Handle(job))
 		return 0, err
@@ -377,22 +374,4 @@ func waitProcess(ctx context.Context, process syscall.Handle, end time.Time) err
 			return errors.New("検証時間を超過しました。")
 		}
 	}
-}
-
-// settle leaves no process behind. It returns why the run failed, if it did.
-// The second error means the processes could not be ended.
-func settle(job uintptr, e error, end time.Time, grace time.Duration) (failed, stuck error) {
-	leftover := false
-	if e == nil && grace > 0 {
-		leftover = waitEmpty(job, time.Now().Add(min(grace, max(0, time.Until(end))))) != nil
-	} else if e == nil {
-		e = waitEmpty(job, end)
-	}
-	if e == nil && !leftover {
-		return nil, nil
-	}
-	if ok, _, err := killJob.Call(job, 1); ok == 0 {
-		return e, fmt.Errorf("%w、子プロセス停止失敗 %v", errors.Join(e, errors.New("検証の子プロセスが終了しません。")), err)
-	}
-	return e, waitEmpty(job, time.Now().Add(5*time.Second))
 }

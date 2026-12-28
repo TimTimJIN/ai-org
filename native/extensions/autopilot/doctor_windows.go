@@ -86,7 +86,15 @@ func invokeCLI(parent context.Context, side, dir string, args []string, prompt s
 		}
 	}
 	var buf limitedOutput
-	if dev.RunProbe(parent, dir, append([]string{exe}, args...), environment(), &buf, limit) != nil || parent.Err() != nil {
+	step := "version"
+	if prompt != "" {
+		step = "read"
+	}
+	err := dev.RunDiagnostic(parent, dir, step, append([]string{exe}, args...), environment(), &buf, limit)
+	if errors.Is(err, dev.ErrStopUnconfirmed) {
+		return nil, errors.Join(invalidProbe, err)
+	}
+	if err != nil || parent.Err() != nil {
 		return nil, invalidProbe
 	}
 	return buf.data.Bytes(), nil
@@ -109,6 +117,9 @@ func diagnose(ctx context.Context, live bool, call invoke) ([]Diagnostic, error)
 		}
 
 		version, e := call(ctx, side, dir, []string{"--version"}, "")
+		if errors.Is(e, dev.ErrStopUnconfirmed) {
+			return report, e
+		}
 		d := Diagnostic{Client: side, Installed: e == nil && len(bytes.TrimSpace(version)) > 0}
 		if live && d.Installed {
 			ok := false
@@ -126,6 +137,9 @@ func diagnose(ctx context.Context, live bool, call invoke) ([]Diagnostic, error)
 				args = []string{"exec", "--ephemeral", "--skip-git-repo-check", "--ignore-user-config", "--ignore-rules", "--sandbox", "read-only", "-c", `approval_policy="never"`, "-c", "sandbox_workspace_write.network_access=false", "--json", "-"}
 			}
 			result, err := call(ctx, side, dir, args, prompt)
+			if errors.Is(err, dev.ErrStopUnconfirmed) {
+				return report, err
+			}
 			ok = err == nil && ctx.Err() == nil && probeReply(side, result) == value
 		}
 		if e := os.RemoveAll(dir); e != nil {

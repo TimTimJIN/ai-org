@@ -66,17 +66,13 @@ func jobTimeout(t *testing.T, probe bool) {
 		t.Fatal("orphan not detected")
 	}
 	p := filepath.Join(dir, "writer-active")
+	runnerErr := e
 	a, e := os.Stat(p)
 	if e != nil || a.Size() == 0 {
 		t.Fatal("writer never started", e, out.String())
 	}
-	time.Sleep(150 * time.Millisecond)
-	b, e := os.Stat(p)
-	if e != nil || b.Size() != a.Size() {
-		t.Fatal("descendant still writing")
-	}
+	exerciseCleanup(t, p, a, runnerErr)
 }
-
 func TestCommandLine(t *testing.T) {
 	dir := t.TempDir()
 	for _, name := range []string{"npm.cmd", "a b.exe"} {
