@@ -3,12 +3,14 @@ package progress
 import (
 	"ai-org/native/internal/allocate"
 	"ai-org/native/internal/casestore"
+	"ai-org/native/internal/catalog"
 	"ai-org/native/internal/editing"
 	"errors"
 	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -351,12 +353,34 @@ func TestReadReportsUnreadableLines(t *testing.T) {
 	}
 }
 
+func TestPhasesLeaveOutCancelledAndMoved(t *testing.T) {
+	got := phases([]catalog.BoardRow{
+		{Title: "P1-1 a", Label: "完了"}, {Title: "P1-2 b", Label: "開発完了"}, {Title: "P1-3 c", Label: "進行中"},
+		{Title: "P1-4 d", Label: "中止"}, {Title: "P1-5 e", Label: "再評価待ち"}, {Title: "P5-1 f", Label: "再評価待ち"},
+	})
+	if want := []Phase{{"Phase 1", 2, 3}, {"Phase 5", 0, 1}}; !slices.Equal(got, want) {
+		t.Fatal(got)
+	}
+}
+
+func TestPhasesCountTheChildCaseOfARepeatedNumber(t *testing.T) {
+	helper, child := catalog.BoardRow{Parent: "project:x", Title: "x P1-1 helper", Label: "開始待ち"}, catalog.BoardRow{Parent: "case-a", Title: "中 P1-1 a", Label: "完了"}
+	for _, rows := range [][]catalog.BoardRow{{helper, child}, {child, helper}} {
+		if got := phases(rows); !slices.Equal(got, []Phase{{"Phase 1", 1, 1}}) {
+			t.Fatal(got)
+		}
+	}
+	if got := phases([]catalog.BoardRow{helper, helper}); !slices.Equal(got, []Phase{{"Phase 1", 0, 1}}) {
+		t.Fatal(got)
+	}
+}
+
 func TestReadJoinsASplitCodexSession(t *testing.T) {
 	w := newWorld(t)
 	day := filepath.Join(w.s.Codex, "sessions", "2026", "03", "10")
 	at := time.Date(2026, 3, 10, 11, 0, 0, 0, time.Local).UTC().Format(time.RFC3339)
 	put(t, filepath.Join(day, "y.jsonl"), fmt.Sprintf(`{"type":"session_meta","timestamp":%q,"payload":{"id":"cx"}}`+"\n", at)+
-		fmt.Sprintf(`{"type":"event_msg","timestamp":%q,"payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":80,"cached_input_tokens":40,"output_tokens":7}}}}`+"\n", at))
+		fmt.Sprintf(`{"type":"event_msg","timestamp":%q,"payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":80,"cached_input_tokens":40,"output_tokens":7},"last_token_usage":{"input_tokens":30,"cached_input_tokens":20,"output_tokens":4}}}}`+"\n", at))
 	r, err := w.s.Read()
 	if err != nil {
 		t.Fatal(err)

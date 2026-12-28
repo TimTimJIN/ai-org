@@ -130,15 +130,26 @@ func label(title string) string {
 	return title
 }
 
+// phases leaves out cancelled cases and those moved from their phase to Phase 5.
 func phases(rows []catalog.BoardRow) []Phase {
 	in := Input{Now: time.Unix(1, 0)}
 	seen := map[string]bool{}
+	child := func(r catalog.BoardRow) bool { return strings.HasPrefix(r.Parent, "case-") }
+	under := map[string]bool{}
+	for _, r := range rows {
+		if child(r) {
+			under[numbered.FindString(r.Title)] = true
+		}
+	}
 	for _, r := range rows {
 		item := numbered.FindString(r.Title)
-		if item == "" || seen[item] {
+		if item == "" || seen[item] || under[item] && !child(r) {
 			continue
 		}
 		seen[item] = true
+		if r.Label == "中止" || r.Label == "再評価待ち" && phaseName(item) != "Phase 5" {
+			continue
+		}
 		state := "ready"
 		if r.Label == "完了" || r.Label == "開発完了" {
 			state = "done"

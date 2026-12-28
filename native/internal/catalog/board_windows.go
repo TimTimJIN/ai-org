@@ -17,6 +17,9 @@ type BoardRow struct{ Parent, Key, Title, Label string }
 var boardNumber = regexp.MustCompile(`(?:^|[^\pL\pN_])P([0-9]{1,4})-([0-9]{1,6})(?:$|[^\pL\pN_])`)
 var boardParent = regexp.MustCompile(`^親案件[ ：:]+(case-[a-f0-9]{32})(?:$|[^a-f0-9])`)
 var boardDone = regexp.MustCompile(`^完了(?:[（(][^()（）]*[）)])?$`)
+var boardAccepted = regexp.MustCompile(`^(?:(?:検証範囲内で)?完了[（(]受入済み[）)]?|受入済み(?:[（(][^()（）]*[）)])?(?: \[Notion\]\(.*)?)$`)
+var boardCancelled = regexp.MustCompile(`^中止(?:[（(][^()（）]*[）)])?$`)
+var boardMoved = regexp.MustCompile(`^Phase 5 再評価待ち(?:[（(][^()（）]*[）)])?$`)
 var acceptancePending = regexp.MustCompile(`^(?:P[0-9]+-[0-9]+ )?隔離検証済み・本番受入未完了$`)
 var boardState = regexp.MustCompile(`^状態[:：](.*)$`)
 
@@ -34,8 +37,12 @@ func progress(text string) string {
 		switch {
 		case acceptancePending.MatchString(first):
 			return "本番受入待ち"
-		case boardDone.MatchString(first):
+		case boardDone.MatchString(first), boardAccepted.MatchString(first):
 			return "完了"
+		case boardCancelled.MatchString(first):
+			return "中止"
+		case boardMoved.MatchString(first):
+			return "再評価待ち"
 		case v == "開発版の実装・検証完了" || v == "開発版実装・検証完了":
 			return "開発完了"
 		case strings.HasPrefix(v, "未着手"):

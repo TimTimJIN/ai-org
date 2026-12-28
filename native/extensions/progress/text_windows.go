@@ -148,7 +148,7 @@ func (r Report) Text(all bool) string {
 	if len(r.View.Recent) == 0 {
 		p("なし")
 	}
-	p("\n■ Phaseごとの完了（番号の付いた案件の記録から。開発完了を含む）")
+	p("\n■ Phaseごとの完了（番号の付いた案件の記録から。開発完了を含み、中止と Phase 5 への移管を除く）")
 	for _, x := range r.Phases {
 		p("・%s　%d/%d件", x.Name, x.Done, x.Total)
 	}
