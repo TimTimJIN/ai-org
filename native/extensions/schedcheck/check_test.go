@@ -121,6 +121,14 @@ func TestVerdicts(t *testing.T) {
 		{"null usage", object{"queue.json": ready, "usage.json": " null\n"}, Unknown, Unknown, Unknown, "check_failed", true, true},
 		{"null failures", object{"queue.json": ready, "fails.json": "null"}, Unknown, Unknown, Unknown, "check_failed", true, true},
 		{"failures without a list", object{"queue.json": ready, "fails.json": "{}"}, Unknown, Unknown, Unknown, "check_failed", true, true},
+		{"null percent", object{"queue.json": ready, "usage.json": `{"percent":null,"reset":1,"open":1}`}, Unknown, Unknown, Unknown, "check_failed", true, true},
+		{"null reset", object{"queue.json": ready, "usage.json": `{"percent":1,"reset":null,"open":1}`}, Unknown, Unknown, Unknown, "check_failed", true, true},
+		{"null open", object{"queue.json": ready, "usage.json": `{"percent":1,"reset":1,"open":null}`}, Unknown, Unknown, Unknown, "check_failed", true, true},
+		{"null result", object{"queue.json": ready, "fails.json": `{"runs":[null],"stop":"","paused":[]}`}, Unknown, Unknown, Unknown, "check_failed", true, true},
+		{"result without its kind", object{"queue.json": ready, "fails.json": `{"runs":[{"task":"a"}],"stop":"","paused":[]}`}, Unknown, Unknown, Unknown, "check_failed", true, true},
+		{"null pause", object{"queue.json": ready, "fails.json": `{"runs":[],"stop":"","paused":[null]}`}, Unknown, Unknown, Unknown, "check_failed", true, true},
+		{"null stop", object{"queue.json": ready, "fails.json": `{"runs":[],"stop":null,"paused":[]}`}, Unknown, Unknown, Unknown, "check_failed", true, true},
+		{"null owner", object{"queue.json": ready, "data/cases/" + parent + "/.editing/owner.json": `{"agent":null}`}, Unknown, Unknown, Unknown, "check_failed", true, true},
 		{"broken list", object{"queue.json": "[{"}, Unknown, Unknown, Unknown, "check_failed", true, true},
 		{"broken usage", object{"queue.json": ready, "usage.json": "x"}, Unknown, Unknown, Unknown, "check_failed", true, true},
 		{"foreign case name", object{"queue.json": []object{order(1, "ready", "case", "../x")}}, Unknown, Unknown, Unknown, "check_failed", true, true},
@@ -254,5 +262,23 @@ func TestAgainstTurn(t *testing.T) {
 				t.Fatalf("said %+v, real %q\n%v", v, out, files)
 			}
 		})
+	}
+}
+
+func TestReadConfigNames(t *testing.T) {
+	_, path := board(t, nil)
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, bad := range []string{`[null]`, `[{"name":""}]`, `[{"name":"a"},{"name":"a"}]`, `[{"name":"codex"}]`} {
+		var o object
+		json.Unmarshal(raw, &o)
+		o["schedules"] = json.RawMessage(bad)
+		b, _ := json.Marshal(o)
+		write(t, path, b)
+		if _, err := ReadConfig(path); err == nil {
+			t.Fatal(bad)
+		}
 	}
 }

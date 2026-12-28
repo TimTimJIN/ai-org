@@ -33,6 +33,21 @@ func TestClaudeRun(t *testing.T) {
 	if _, _, err := ClaudeRun(strings.NewReader("{broken\n" + conversation(start, begin, `"GO {}"`))); err == nil {
 		t.Fatal("a broken line proves nothing")
 	}
+	good := conversation(start, begin, `"GO {}"`)
+	for _, x := range [][2]string{
+		{`"timestamp":"2026-12-28T01:00:05Z",`, ""}, // The turn command without its time.
+		{`"2026-12-28T01:00:05Z"`, "null"},
+		{`"2026-12-28T01:00:05Z"`, `"x"`},
+		{`"2026-12-28T01:00:05Z"`, `"2025-12-28T01:00:05Z"`}, // Long before the conversation began.
+		{`"timestamp":"2026-12-28T01:00:00Z",`, ""},
+		{`"2026-12-28T01:00:00Z"`, `"x"`},
+		{`"user","sessionId":"s1","timestamp":"2026-12-28T01:00:00Z"`, `"user","timestamp":"2026-12-28T01:00:00Z"`},
+	} {
+		text := strings.Replace(good, x[0], x[1], 1)
+		if _, _, err := ClaudeRun(strings.NewReader(text)); text == good || err == nil {
+			t.Fatal("a run without its time or name must not vanish", x)
+		}
+	}
 	if _, ok, _ := ClaudeRun(strings.NewReader(conversation("see "+start, begin, `"GO {}"`))); ok {
 		t.Fatal("a conversation of the user is no scheduled run")
 	}
@@ -52,6 +67,10 @@ func TestCodexRun(t *testing.T) {
 	for _, x := range []struct{ trigger, output, by string }{
 		{"automation_cron_scheduled", "Automation: x\nAutomation ID: " + target + "\nAutomation memory: y", target},
 		{"automation_cron_scheduled", "x", "?"},
+		{"automation_cron_scheduled", "Automation ID: " + strings.Repeat("-", 36), "?"},
+		{"automation_cron_scheduled", "Automation ID: " + strings.ReplaceAll(target, "-", "0"), "?"},
+		{"automation_cron_scheduled", "Automation ID: " + target + "\nAutomation ID: 00000000-0000-0000-0000-000000000000", "?"},
+		{"", "x", "?"}, // Nobody knows what started it.
 		{"composer", "Automation ID: " + target, ""},
 	} {
 		a, by, err := CodexRun(strings.NewReader(codexLog(x.trigger, x.output)))
@@ -63,6 +82,20 @@ func TestCodexRun(t *testing.T) {
 		if _, _, err := CodexRun(strings.NewReader(bad)); err == nil {
 			t.Fatal("no record")
 		}
+	}
+	good := codexLog("automation_cron_scheduled", "Automation ID: "+target)
+	for _, x := range [][2]string{
+		{`"session_meta","timestamp":"2026-12-28T01:00:00Z"`, `"session_meta"`},
+		{`"timestamp":"2026-12-28T01:00:00Z"`, `"timestamp":"x"`},
+		{`"turn_attribution":{`, `"turn_attribution":5,"x":{`},
+	} {
+		text := strings.Replace(good, x[0], x[1], 1)
+		if _, _, err := CodexRun(strings.NewReader(text)); text == good || err == nil {
+			t.Fatal(x)
+		}
+	}
+	if _, by, err := CodexRun(strings.NewReader(good[:strings.Index(good, "\n")+1])); by != "?" || err != nil {
+		t.Fatal("no start is shown", by, err)
 	}
 	work, err := Ledger(strings.NewReader(`{"item":"P2-1","model":"Codex","event":"start","at":"2026-12-28T10:00:00+09:00"}
 {"item":"P2-1","model":"Codex","event":"end","at":"2026-12-28T10:01:00+09:00"}
@@ -227,6 +260,16 @@ func TestWithheldWorkNeverPasses(t *testing.T) {
 		p[i].Verdicts[0].Launch, p[i].Verdicts[0].Reason = false, "second_needs_two"
 	}
 	if c := judge(p, a, now, 0); c.Passed || c.Withheld != 40 || c.Missed != 0 {
+		t.Fatalf("%+v", c)
+	}
+}
+
+func TestRunWithoutTimeNeverPasses(t *testing.T) {
+	records, runs, now := shadow(needGo, 60, 2*time.Hour)
+	if c := judge(records, runs, now, 0); !c.Passed {
+		t.Fatalf("%+v", c)
+	}
+	if c := judge(records, append(runs, Actual{Task: one, Session: "x", Outcome: Go}), now, 0); c.Passed || c.Unreadable != 1 {
 		t.Fatalf("%+v", c)
 	}
 }

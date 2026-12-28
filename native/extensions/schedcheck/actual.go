@@ -25,7 +25,7 @@ var (
 
 // eachLine fails on a line that is not JSON, because the record then proves
 // nothing. A last line without its end may still be being written.
-func eachLine(r io.Reader, use func([]byte) bool) error {
+func eachLine(r io.Reader, use func([]byte) (more bool, err error)) error {
 	br := bufio.NewReaderSize(r, 1<<16)
 	for {
 		line, err := br.ReadBytes('\n')
@@ -33,8 +33,8 @@ func eachLine(r io.Reader, use func([]byte) bool) error {
 			if !json.Valid(line) {
 				return errRecord
 			}
-			if !use(line) {
-				return nil
+			if more, err := use(line); err != nil || !more {
+				return err
 			}
 		}
 		if err == io.EOF {
@@ -60,26 +60,40 @@ func text(raw json.RawMessage) string {
 }
 
 // ClaudeRun reads the first turn command of a scheduled conversation. It
-// returns false for every other conversation and keeps no text of it.
+// returns false for every other conversation and keeps no text of it. A run
+// without a usable time or name is an error, because it would fall out of the
+// comparison without a trace.
 func ClaudeRun(r io.Reader) (a Actual, ok bool, err error) {
 	call := ""
-	err = eachLine(r, func(line []byte) bool {
-		var o struct {
-			Type, SessionId string
-			Timestamp       time.Time
-			IsSidechain     bool
-			Message         struct{ Content json.RawMessage }
+	err = eachLine(r, func(line []byte) (bool, error) {
+		var kind struct {
+			Type        string
+			IsSidechain bool
 		}
-		if json.Unmarshal(line, &o) != nil || o.IsSidechain || o.Type != "user" && o.Type != "assistant" {
-			return true
+		if err := json.Unmarshal(line, &kind); err != nil {
+			return false, err
+		}
+		if kind.IsSidechain || kind.Type != "user" && kind.Type != "assistant" {
+			return true, nil
+		}
+		var o struct {
+			SessionId string
+			Timestamp time.Time
+			Message   struct{ Content json.RawMessage }
+		}
+		if err := json.Unmarshal(line, &o); err != nil {
+			return false, err
 		}
 		if !ok {
 			m := scheduled.FindStringSubmatch(text(o.Message.Content))
 			if m == nil {
-				return false
+				return false, nil
+			}
+			if o.SessionId == "" || o.Timestamp.IsZero() {
+				return false, errRecord
 			}
 			a, ok = Actual{Task: m[1], Session: o.SessionId, At: o.Timestamp}, true
-			return true
+			return true, nil
 		}
 		var blocks []struct {
 			Type, Id, Tool_use_id string
@@ -87,18 +101,21 @@ func ClaudeRun(r io.Reader) (a Actual, ok bool, err error) {
 			Content               json.RawMessage
 		}
 		if json.Unmarshal(o.Message.Content, &blocks) != nil {
-			return true
+			return true, nil
 		}
 		for _, b := range blocks {
 			if b.Type == "tool_use" && call == "" && beginCall.MatchString(b.Input.Command) {
+				if o.Timestamp.Before(a.At.Add(-time.Minute)) { // Also if it is missing.
+					return false, errRecord
+				}
 				call, a.At = b.Id, o.Timestamp
 			}
 			if b.Type == "tool_result" && call != "" && b.Tool_use_id == call {
 				a.Outcome, a.Item = outcome(text(b.Content))
-				return false
+				return false, nil
 			}
 		}
-		return true
+		return true, nil
 	})
 	return
 }
@@ -123,14 +140,15 @@ func outcome(out string) (kind, item string) {
 	return "", ""
 }
 
-var automation = regexp.MustCompile(`(?m)^Automation ID: ([0-9a-f-]{36})\r?$`)
+var automation = regexp.MustCompile(`(?m)^Automation ID: ([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\r?$`)
 
 // CodexRun gives the start of any conversation of Codex, and which automation
 // started it. The name is empty for a conversation that no automation started,
-// and "?" if the record does not name the automation.
+// and "?" if the record does not show what started it or names no single one.
 func CodexRun(r io.Reader) (a Actual, by string, err error) {
-	n := 0
-	err = eachLine(r, func(line []byte) bool {
+	n, manual := 0, false
+	by = "?"
+	err = eachLine(r, func(line []byte) (bool, error) {
 		n++
 		var o struct {
 			Type      string
@@ -141,26 +159,37 @@ func CodexRun(r io.Reader) (a Actual, by string, err error) {
 				Output                    json.RawMessage
 			}
 		}
-		if json.Unmarshal(line, &o) != nil {
-			return n < 200
+		if err := json.Unmarshal(line, &o); err != nil {
+			return false, err
 		}
 		if o.Type == "session_meta" && a.Session == "" {
+			if o.Payload.Id == "" || o.Timestamp.IsZero() {
+				return false, errRecord
+			}
 			a = Actual{Task: CodexTask, Session: o.Payload.Id, At: o.Timestamp}
 		}
 		if o.Payload.Type == "task_started" {
-			if !strings.HasPrefix(o.Payload.Turn_attribution.Turn_trigger, "automation") {
-				return false
+			if by := o.Payload.Turn_attribution.Turn_trigger; by != "" && !strings.HasPrefix(by, "automation") {
+				manual = true
+				return false, nil
 			}
-			by = "?"
 		}
-		if by == "?" && o.Type == "response_item" && o.Payload.Type == "function_call_output" && o.Payload.Name == "automation_run" && o.Payload.Namespace == "agent" {
-			if m := automation.FindStringSubmatch(text(o.Payload.Output)); m != nil {
-				by = m[1]
+		if o.Type == "response_item" && o.Payload.Type == "function_call_output" && o.Payload.Name == "automation_run" && o.Payload.Namespace == "agent" {
+			for i, m := range automation.FindAllStringSubmatch(text(o.Payload.Output), -1) {
+				if i == 0 {
+					by = m[1]
+				} else if by != m[1] {
+					by = "?"
+					break
+				}
 			}
-			return false
+			return false, nil
 		}
-		return n < 200
+		return n < 200, nil
 	})
+	if manual {
+		by = ""
+	}
 	if err == nil && a.Session == "" {
 		err = errRecord
 	}
@@ -174,7 +203,7 @@ type Work struct {
 }
 
 func Ledger(r io.Reader) (out []Work, err error) {
-	err = eachLine(r, func(line []byte) bool {
+	err = eachLine(r, func(line []byte) (bool, error) {
 		var o struct {
 			Item, Model, Event string
 			At                 time.Time
@@ -182,7 +211,7 @@ func Ledger(r io.Reader) (out []Work, err error) {
 		if json.Unmarshal(line, &o) == nil && o.Model == "Codex" && o.Event == "start" && !o.At.IsZero() {
 			out = append(out, Work{o.Item, o.At})
 		}
-		return true
+		return true, nil
 	})
 	return
 }

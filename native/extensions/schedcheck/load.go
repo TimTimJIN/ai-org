@@ -40,6 +40,13 @@ func ReadConfig(path string) (c Config, err error) {
 	if err == nil && (!filepath.IsAbs(c.Data) || !filepath.IsAbs(c.Local) || !caseID.MatchString(c.RootCase) || !caseID.MatchString(c.ChildCase) || c.CodexHold == "" || len(c.Schedules) == 0) {
 		err = errRecord
 	}
+	names := map[string]bool{"": true, CodexTask: true}
+	for _, s := range c.Schedules {
+		if err == nil && names[s.Name] {
+			err = errRecord
+		}
+		names[s.Name] = true
+	}
 	return
 }
 
@@ -184,24 +191,46 @@ func (c Config) load(now time.Time, geminiOpen func() (bool, error)) (State, err
 		}
 		s.Turns = append(s.Turns, o)
 	}
-	var u struct{ Percent, Reset, Open float64 }
+	// Like in the turn command, a missing number is zero, but a null is an error.
+	var u map[string]*float64
 	if err := read(filepath.Join(dir, "usage.json"), &u, false); err != nil {
 		return s, err
 	}
-	s.Percent, s.Reset, s.Open = u.Percent, unix(u.Reset), unix(u.Open)
+	number := map[string]float64{}
+	for k, v := range u {
+		if v == nil {
+			return s, errRecord
+		}
+		number[k] = *v
+	}
+	s.Percent, s.Reset, s.Open = number["percent"], unix(number["reset"]), unix(number["open"])
 	var f struct {
-		Runs   []Result
-		Stop   string
-		Paused []string
+		Runs   []struct{ Task, Bad *string }
+		Stop   *string
+		Paused []*string
 	}
 	fails := filepath.Join(dir, "fails.json")
 	if err := read(fails, &f, false); err != nil {
 		return s, err
 	}
-	if present(fails) && (f.Runs == nil || f.Paused == nil) {
+	if present(fails) && (f.Runs == nil || f.Paused == nil || f.Stop == nil) {
 		return s, errRecord
 	}
-	s.Runs, s.FailStop, s.Paused = f.Runs, f.Stop, f.Paused
+	for _, r := range f.Runs {
+		if r.Task == nil || r.Bad == nil {
+			return s, errRecord
+		}
+		s.Runs = append(s.Runs, Result{*r.Task, *r.Bad})
+	}
+	for _, p := range f.Paused {
+		if p == nil {
+			return s, errRecord
+		}
+		s.Paused = append(s.Paused, *p)
+	}
+	if f.Stop != nil {
+		s.FailStop = *f.Stop
+	}
 	if gemini {
 		s.GeminiUsable = false
 		info, err := os.Lstat(filepath.Join(dir, "gemini.skip"))
@@ -220,8 +249,12 @@ func (c Config) load(now time.Time, geminiOpen func() (bool, error)) (State, err
 
 func (c Config) owner(s *State) error {
 	var o struct{ Agent string }
-	if err := read(filepath.Join(c.Data, "cases", c.RootCase, ".editing", "owner.json"), &o, false); err != nil {
+	path := filepath.Join(c.Data, "cases", c.RootCase, ".editing", "owner.json")
+	if err := read(path, &o, false); err != nil {
 		return err
+	}
+	if o.Agent == "" && present(path) {
+		return errRecord
 	}
 	if o.Agent != "" {
 		s.EditHeld = "other"

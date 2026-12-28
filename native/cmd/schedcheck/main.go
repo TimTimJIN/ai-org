@@ -132,6 +132,9 @@ type result struct {
 	// SkippedLines had no usable count of tokens. They change only the totals.
 	SkippedLines int `json:"skipped_token_lines"`
 	SkippedLog   int `json:"skipped_run_log_lines"`
+	// UnreadableDaily counts lost records of the daily totals, by task. The
+	// comparison counts its own, so the length of the totals cannot change it.
+	UnreadableDaily map[string]int `json:"unreadable_daily"`
 }
 
 func tasks(c schedcheck.Config) (out []string) {
@@ -153,7 +156,7 @@ func predictions(c schedcheck.Config, o options) ([]schedcheck.Record, schedchec
 			var p schedcheck.Record
 			if json.Unmarshal(line, &p) != nil {
 				bad++
-			} else if !p.At.Before(o.since) {
+			} else if p.At.IsZero() || !p.At.Before(o.since) { // Without a time it is invalid, not old.
 				records = append(records, p)
 			}
 		}
@@ -167,8 +170,8 @@ func predictions(c schedcheck.Config, o options) ([]schedcheck.Record, schedchec
 func report(c schedcheck.Config, o options, out io.Writer) error {
 	y, m, d := o.now.Date()
 	daily := time.Date(y, m, d-o.days+1, 0, 0, 0, 0, time.Local)
-	from := daily
-	var r result
+	from, compared := daily, daily
+	r := result{UnreadableDaily: map[string]int{}}
 	records, health, err := predictions(c, o)
 	if err != nil {
 		return err
@@ -176,13 +179,22 @@ func report(c schedcheck.Config, o options, out io.Writer) error {
 	r.Health = health
 	if len(records) > 0 {
 		r.Since = &records[0].At
-		if records[0].At.Before(from) {
-			from = records[0].At
+		compared = records[0].At
+		if compared.Before(from) {
+			from = compared
 		}
 	}
 	unreadable := map[string]int{}
 	names := tasks(c)
-	claude, codex, err := r.collect(o, from, names, unreadable)
+	claude, codex, err := r.collect(o, from, names, func(last time.Time, task string) {
+		// The start of a run, or the last change of a file without a readable one.
+		if !last.Before(compared) {
+			unreadable[task]++
+		}
+		if !last.Before(daily) {
+			r.UnreadableDaily[task]++
+		}
+	})
 	if err != nil {
 		return err
 	}
@@ -225,7 +237,7 @@ func report(c schedcheck.Config, o options, out io.Writer) error {
 
 // collect reads the conversations. Those of Codex include every conversation,
 // so that a start in the ledger is not given to the wrong one.
-func (r *result) collect(o options, from time.Time, names []string, unreadable map[string]int) (claude, codex []schedcheck.Session, err error) {
+func (r *result) collect(o options, from time.Time, names []string, unreadable func(time.Time, string)) (claude, codex []schedcheck.Session, err error) {
 	walk := func(root string, use func(string, fs.FileInfo)) error {
 		return filepath.WalkDir(root, func(path string, e fs.DirEntry, err error) error {
 			if err != nil {
@@ -245,12 +257,12 @@ func (r *result) collect(o options, from time.Time, names []string, unreadable m
 			return nil
 		})
 	}
-	lost := func(info fs.FileInfo, tasks ...string) {
+	lost := func(info fs.FileInfo, at time.Time, tasks ...string) {
 		if o.now.Sub(info.ModTime()) < quietTime {
 			return // Its next line may still be being written.
 		}
 		for _, t := range tasks {
-			unreadable[t]++
+			unreadable(at, t)
 		}
 	}
 	if o.claude != "" {
@@ -262,7 +274,7 @@ func (r *result) collect(o options, from time.Time, names []string, unreadable m
 				return
 			})
 			if err != nil {
-				lost(info, names[:len(names)-1]...) // It may be a run of any schedule.
+				lost(info, info.ModTime(), names[:len(names)-1]...) // It may be a run of any schedule.
 			} else if ok && !s.At.Before(from) && slices.Contains(names[:len(names)-1], s.Task) {
 				r.SkippedLines += skipped
 				s.Running = o.now.Sub(info.ModTime()) < quietTime
@@ -287,11 +299,13 @@ func (r *result) collect(o options, from time.Time, names []string, unreadable m
 				s.Actual, by, err = schedcheck.CodexRun(h)
 				return
 			})
-			if err != nil || by == "?" {
-				lost(info, schedcheck.CodexTask)
-			}
 			if err != nil {
+				lost(info, info.ModTime(), schedcheck.CodexTask)
 				return
+			}
+			if by == "?" {
+				// A run counts from its start, and that is known here.
+				lost(info, s.At, schedcheck.CodexTask)
 			}
 			s.Task = ""
 			if by == o.codexTask && !s.At.Before(from) {

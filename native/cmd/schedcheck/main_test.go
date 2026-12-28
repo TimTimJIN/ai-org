@@ -120,6 +120,52 @@ func TestLostEvidence(t *testing.T) {
 	}
 }
 
+// A broken file from before the first prediction changes the daily totals only.
+func TestUnreadablePeriods(t *testing.T) {
+	now := time.Now()
+	c, o := world(t, now)
+	old, late := filepath.Join(o.claude, "old.jsonl"), filepath.Join(o.claude, "late.jsonl")
+	put(t, old, "{x\n", now.Add(-19*24*time.Hour))
+	for _, days := range []int{1, 7, 30} {
+		o.days = days
+		r := made(t, c, o)
+		if x := r.Compared[0]; !x.Passed || x.Unreadable != 0 || (r.UnreadableDaily["first"] == 1) != (days == 30) {
+			t.Fatalf("days %d: %+v %v", days, x, r.UnreadableDaily)
+		}
+	}
+	put(t, late, "{x\n", now.Add(-8*24*time.Hour))
+	for _, days := range []int{1, 7, 30} {
+		o.days = days
+		if x := made(t, c, o).Compared[0]; x.Passed || x.Unreadable != 1 {
+			t.Fatalf("days %d: %+v", days, x)
+		}
+	}
+}
+
+func TestRunWithoutTime(t *testing.T) {
+	now := time.Now()
+	c, o := world(t, now)
+	at := now.Add(-50 * time.Hour)
+	text := claudeLog("lost", at, `GO {"item":"P1"}`)
+	lines := strings.SplitAfter(text, "\n")
+	lines[1] = strings.Replace(lines[1], `"timestamp"`, `"was"`, 1)
+	put(t, filepath.Join(o.claude, "lost.jsonl"), strings.Join(lines, ""), at)
+	if x := made(t, c, o).Compared[0]; x.Passed || x.Unreadable != 1 {
+		t.Fatalf("%+v", x)
+	}
+}
+
+func TestPredictionWithoutTime(t *testing.T) {
+	now := time.Now()
+	c, o := world(t, now)
+	raw, _ := os.ReadFile(o.log)
+	put(t, o.log, string(raw)+"null\n", now)
+	o.since = now.Add(-200 * time.Hour)
+	if r := made(t, c, o); r.Compared[0].Passed || r.Health.Invalid != 1 {
+		t.Fatalf("%+v", r.Health)
+	}
+}
+
 func TestOnlyTheNamedAutomation(t *testing.T) {
 	now := time.Now()
 	c, o := world(t, now)
@@ -135,6 +181,11 @@ func TestOnlyTheNamedAutomation(t *testing.T) {
 	put(t, filepath.Join(o.codex, "sessions", "c.jsonl"), codexLog("c", "?", at), at)
 	if x := made(t, c, o).Compared[1]; x.Unreadable != 1 {
 		t.Fatalf("an unnamed automation may be the one: %+v", x)
+	}
+	// An old conversation that was used again did not start in the comparison.
+	put(t, filepath.Join(o.codex, "sessions", "d.jsonl"), codexLog("d", "?", now.Add(-90*24*time.Hour)), at)
+	if x := made(t, c, o).Compared[1]; x.Unreadable != 1 {
+		t.Fatalf("%+v", x)
 	}
 }
 

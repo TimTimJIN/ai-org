@@ -159,6 +159,10 @@ func (e Evidence) compare(task string) Compared {
 	var runs []Actual
 	seen := map[string]bool{}
 	for _, r := range e.Runs {
+		if r.Task == task && r.At.IsZero() {
+			c.Unreadable++ // Nobody can tell whether it belongs to the comparison.
+			continue
+		}
 		if r.Task != task || len(e.Records) == 0 || r.At.Before(e.Records[0].At) {
 			continue
 		}
