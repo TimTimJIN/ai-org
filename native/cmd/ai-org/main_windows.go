@@ -103,6 +103,8 @@ func dispatch(args []string, out io.Writer, openDesktop func(catalog.Catalog) er
 			return err
 		}
 		return openDesktop(catalog.Catalog{Cases: root})
+	case "chat-relay":
+		return openChatRelay(args[1:])
 	case "autopilot":
 		return autopilotCommand(args[1:], out)
 	case "relay":

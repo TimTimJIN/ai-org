@@ -87,7 +87,8 @@ func internalPolicy(layer string) importRule {
 // preflight directly. Tests may use additional fixture dependencies.
 var extensionImports = map[string][]string{
 	"autopilot": {"internal/receipt", "extensions/dev", "internal/policy"},
-	"desktop":   {"internal/casestore", "internal/catalog", "internal/editing"},
+	"desktop":   {"extensions/chatrelay", "internal/casestore", "internal/catalog", "internal/editing"},
+	"chatrelay": {},
 	"dev":       {"internal/casestore", "internal/editing", "extensions/dev/branchbind"},
 	"mcp":       {"internal/auditmark", "internal/casestore", "internal/catalog", "internal/editing"},
 	"progress":  {"internal/allocate", "internal/casestore", "internal/catalog", "internal/editing"},

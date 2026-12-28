@@ -4,7 +4,7 @@
 
 ## 起動
 
-WindowsとPython（tkinterを含む）が必要です。`start.cmd`を開くか、このフォルダーで`python app.py`を実行します。
+WindowsとPython（tkinterを含む）が必要です。`start.cmd`を開くか、このフォルダーで`python app.py`を実行します。Go 版は`ai-org chat-relay`で開きます（Python は不要。同じ保存先・`RUNNING.lock`・`STOP`を使うため、両方は同時に動きません。`start.cmd`の切替は未実施）。
 
 1. 「模擬テスト」を選択する。
 2. テーマと往復数（1〜5）を設定する。
