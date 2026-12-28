@@ -1,7 +1,10 @@
 package main
 
 import (
+	"ai-org/native/extensions/autopilot"
+	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"os"
 	"os/exec"
@@ -11,6 +14,66 @@ import (
 	"strings"
 	"testing"
 )
+
+func TestRunTurnsFailures(t *testing.T) {
+	for _, phase := range []string{"hold", "ownership", "end", "cleanup", "log", "cancel", "none", "stop", "budget", "held"} {
+		t.Run(phase, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			fault := errors.New(phase)
+			calls, logs := 0, 0
+			next := func(done ...string) (autopilot.Decision, error) {
+				calls++
+				if calls > 3 || len(done) != calls-1 {
+					t.Fatalf("unexpected selection %d: %v", calls, done)
+				}
+				d := autopilot.Decision{Action: "ran", Case: strconv.Itoa(calls), Why: "blocked"}
+				if calls <= 2 {
+					return d, errors.Join(errRelayHeld, nil)
+				}
+				if !slices.Equal(done, []string{"1", "2"}) {
+					t.Fatal(done)
+				}
+				switch phase {
+				case "cancel":
+					cancel()
+					return d, errRelayHeld
+				case "none", "stop", "budget", "held":
+					return autopilot.Decision{Action: "none", Why: phase}, nil
+				case "ownership", "cleanup":
+					return d, fault
+				case "log":
+					return d, errRelayHeld
+				}
+				return d, errors.Join(errors.Join(errRelayHeld, fault), nil)
+			}
+			err := runTurns(ctx, next, func(_ autopilot.Decision, _ error) error {
+				logs++
+				if phase == "log" && logs == 3 {
+					return fault
+				}
+				return nil
+			})
+			injected := slices.Contains([]string{"hold", "ownership", "end", "cleanup", "log"}, phase)
+			if err == nil || calls != 3 || logs < 2 || errors.Is(err, fault) != injected || strings.Count(err.Error(), errRelayHeld.Error()) < 2 {
+				t.Fatal(calls, logs, err)
+			}
+		})
+	}
+}
+
+func TestOnlyRelayHeld(t *testing.T) {
+	held := errors.Join(errors.Join(errRelayHeld, nil), nil)
+	if !onlyRelayHeld(held) {
+		t.Fatal("clean hold lost")
+	}
+	for _, err := range []error{nil, errors.New(errRelayHeld.Error()), errors.Join(held, os.ErrPermission),
+		errors.Join(errors.Join(os.ErrClosed, held)), errors.Join(held, held)} {
+		if onlyRelayHeld(err) {
+			t.Fatalf("unsafe continuation after %v", err)
+		}
+	}
+}
 
 // The command the scheduler runs, with stand-ins for both AIs.
 func TestTickLog(t *testing.T) {

@@ -28,6 +28,25 @@ func sibling(self, name string) (string, error) {
 	return path, nil
 }
 
+var errRelayHeld = errors.New("自動運転の中継が止まりました：blocked")
+
+// The journal, monitor and reservation each join their own errors. Only a
+// single path to the relay's hold is safe. errors.Is also matches mixed errors.
+func onlyRelayHeld(err error) bool {
+	for err != errRelayHeld {
+		group, ok := err.(interface{ Unwrap() []error })
+		if !ok {
+			return false
+		}
+		children := group.Unwrap()
+		if len(children) != 1 {
+			return false
+		}
+		err = children[0]
+	}
+	return true
+}
+
 // tickLog runs turns of the scheduler and records each. The next case follows at
 // once instead of waiting for the next start by the scheduler. A case runs only
 // once per start, so that people can look at its result before it runs again.
@@ -48,20 +67,26 @@ func tickLog() error {
 	defer root.Close()
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
+	return runTurns(ctx, func(done ...string) (autopilot.Decision, error) {
+		return liveTurn(ctx, root, cases, done...)
+	}, func(d autopilot.Decision, err error) error { return logTurn(root, d, err) })
+}
+
+func runTurns(ctx context.Context, next func(...string) (autopilot.Decision, error), log func(autopilot.Decision, error) error) error {
 	var failed error
 	var done []string
 	for {
-		d, err := liveTurn(ctx, root, cases, done...)
+		d, err := next(done...)
 		if len(done) != 0 && err == nil && d.Action == "none" {
 			return failed // The next start records why nothing is left.
 		}
 		failed = errors.Join(failed, err)
-		if e := logTurn(root, d, err); e != nil {
+		if e := log(d, err); e != nil {
 			return errors.Join(failed, e)
 		}
 		// A blocked case is on hold now, which does not concern the others. After
 		// any other failure the scheduler waits as before.
-		if ctx.Err() != nil || d.Action != "ran" || err != nil && d.Why != "blocked" {
+		if ctx.Err() != nil || d.Action != "ran" || err != nil && !onlyRelayHeld(err) {
 			return failed
 		}
 		done = append(done, d.Case)

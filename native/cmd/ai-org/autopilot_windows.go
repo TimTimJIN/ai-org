@@ -777,6 +777,9 @@ func relaySink(root *os.Root, cases string, relay []string) func(autopilot.Decis
 				o.Notes = append(o.Notes, "後片付けに失敗しました（"+err.Error()+"）。")
 			}
 			if !o.Continue {
+				if err == nil && o.Kind == "blocked" {
+					return errRelayHeld
+				}
 				return errors.New("自動運転の中継が止まりました：" + o.Kind)
 			}
 			return nil
