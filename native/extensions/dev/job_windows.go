@@ -99,6 +99,11 @@ func runCheck(dir string, argv []string, out io.Writer, timeout time.Duration) e
 	return runJob(context.Background(), dir, argv, out, timeout, checkEnvironment(), nil)
 }
 
+// RunCheck gives the verification before an update the same boundary as finish.
+func RunCheck(dir string, argv []string, out io.Writer, timeout time.Duration) error {
+	return runCheck(dir, argv, out, timeout)
+}
+
 // RunProbe runs a fixed diagnostic command under the same Windows process-tree
 // boundary as project validation, keeping diagnostics separate from JSON output.
 func RunProbe(ctx context.Context, dir string, argv, environment []string, out io.Writer, timeout time.Duration) error {

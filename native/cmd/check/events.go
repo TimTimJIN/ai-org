@@ -129,6 +129,42 @@ func checkEvents(raw io.Reader, out io.Writer, plan map[string]string) error {
 	return nil
 }
 
+// The slowest tests of one package run beside the rest, each part within the
+// limit of five minutes. The comparison with the listing finds a test that ran
+// in no part, and merge refuses one that ran in both.
+const (
+	slowPackage = "ai-org/native/cmd/ai-org"
+	slowTests   = "^(TestAutopilotDryRun|TestDevLifecycle|TestDevBranch)$"
+)
+
+func runParts(s suiteSnapshot) (string, map[testID]bool) {
+	slow := make(chan string)
+	go func() {
+		slow <- run("", "", 0, "go", "test", "-json", "-count=1", "-timeout=5m", "-run", slowTests, slowPackage)
+	}()
+	rest := run("", "", 0, "go", "test", "-json", "-count=1", "-timeout=5m", "-skip", slowTests, "./...")
+	return merge(s, rest, <-slow)
+}
+
+func merge(s suiteSnapshot, rest, slow string) (string, map[testID]bool) {
+	got, err := s.parents(strings.NewReader(rest), false)
+	if err != nil {
+		panic(err)
+	}
+	only := suiteSnapshot{packages: map[string]bool{slowPackage: true}}
+	more, err := only.parents(strings.NewReader(slow), false)
+	if err != nil {
+		panic(err)
+	}
+	for id := range more {
+		if _, twice := got[id]; twice {
+			panic("test ran in two parts: " + id.name)
+		}
+		got[id] = true
+	}
+	return rest + slow, got
+}
+
 func standaloneTests() {
 	snapshot := func() suiteSnapshot {
 		raw := run("", "", 0, "go", "list", "-json=ImportPath,Dir,TestGoFiles,XTestGoFiles", "./...")
@@ -144,13 +180,9 @@ func standaloneTests() {
 	if err != nil {
 		panic(err)
 	}
-	raw := run("", "", 0, "go", "test", "-json", "-count=1", "-timeout=5m", "./...")
+	raw, got := runParts(before)
 	if !before.same(snapshot()) {
 		panic("test sources or packages changed during validation")
-	}
-	got, err := before.parents(strings.NewReader(raw), false)
-	if err != nil {
-		panic(err)
 	}
 	if !maps.Equal(want, got) {
 		panic("listed and executed top-level tests differ")

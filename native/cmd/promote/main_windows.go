@@ -22,6 +22,9 @@ import (
 
 var commitRE = regexp.MustCompile("^[a-f0-9]{40}$")
 
+// The shared instructions still start these files of the selected version.
+var entryScripts = []string{"hub/ai_org.py", "extensions/autopilot/autopilot.py", "extensions/dev/dev.py"}
+
 func command(dir, tool string, args ...string) (string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
@@ -79,7 +82,7 @@ func (r release) check(tag string) error {
 	if sum == "" || tag == r.From && sum != r.PriorBinary || tag == r.To && (rev != r.Revision || sum != r.Binary) {
 		return invalid
 	}
-	for _, rel := range []string{"hub/ai_org.py", "extensions/autopilot/autopilot.py", "extensions/dev/dev.py"} {
+	for _, rel := range entryScripts {
 		path := filepath.Join(home, rel)
 		if !plain(path, false) {
 			return invalid
@@ -87,7 +90,25 @@ func (r release) check(tag string) error {
 		if e := inPlace(path); e != nil {
 			return e
 		}
-		if _, e := command(home, "python", "-B", path, "--help"); e != nil {
+	}
+	return starts(home, exe)
+}
+
+// starts confirms that the installed program runs. Versions before rc.13 answer
+// no help in Go. Their entry points are the Python ones, which are asked instead,
+// so that returning to such a version stays possible.
+func starts(home, exe string) error {
+	if absent(filepath.Join(home, "native", "cmd", "ai-org", "help_windows.go")) {
+		for _, rel := range entryScripts {
+			if _, e := command(home, "python", "-B", filepath.Join(home, rel), "--help"); e != nil {
+				return invalid
+			}
+		}
+		return nil
+	}
+	for _, args := range [][]string{{"--help"}, {"start", "--help"}, {"finish", "--help"}} {
+		out, e := command(home, exe, args...)
+		if e != nil || !strings.HasPrefix(out, "使い方: "+strings.Join(append([]string{"ai-org"}, args[:len(args)-1]...), " ")+" ") {
 			return invalid
 		}
 	}
@@ -164,6 +185,13 @@ func (r release) plan() (summary, error) {
 	}
 	return x, nil
 }
+func previous(base string) string {
+	b, e := os.ReadFile(filepath.Join(base, "release-previous.txt"))
+	if e != nil {
+		return ""
+	}
+	return string(b)
+}
 func absent(path string) bool { _, e := os.Lstat(path); return os.IsNotExist(e) }
 func execute(mode string, r release) error {
 	if !r.valid() {
@@ -211,13 +239,6 @@ func main() {
 	}
 	if len(os.Args) == 5 && os.Args[1] == "routine" {
 		if e := routine(os.Args[2], os.Args[3], os.Args[4]); e != nil {
-			fmt.Fprintln(os.Stderr, e)
-			os.Exit(1)
-		}
-		return
-	}
-	if len(os.Args) == 5 && (os.Args[1] == "tick" || os.Args[1] == "resolve") {
-		if e := dispatch(os.Args[2], os.Args[3], os.Args[4], os.Args[1] == "tick"); e != nil {
 			fmt.Fprintln(os.Stderr, e)
 			os.Exit(1)
 		}

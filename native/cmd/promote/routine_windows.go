@@ -2,7 +2,6 @@ package main
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
 	"io"
 	"os"
@@ -10,6 +9,8 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"ai-org/native/extensions/dev"
 )
 
 // A local attestation for a specific tested revision, never a global switch.
@@ -58,18 +59,14 @@ func (r release) routineDiff() bool {
 	paths, e := exec.Command("git", "diff", "--no-renames", "--name-only", "-z", prior, r.Revision, "--").Output()
 	return e == nil && ordinary(string(paths))
 }
+
+// fullCheck is the full verification. It is the same command as "check" in
+// .ai-org.json, which finish runs.
+var fullCheck = []string{"powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", "native/verify.ps1"}
+
 func verifyCandidate(home string) error {
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
-	defer cancel()
-	for _, test := range [][]string{{"python", "-B", "tools/check.py"}, {"go", "vet", "./..."}, {"go", "test", "-count=1", "./..."}} {
-		cmd := exec.CommandContext(ctx, test[0], test[1:]...)
-		cmd.Dir = home
-		if test[0] == "go" {
-			cmd.Dir = filepath.Join(home, "native")
-		}
-		if cmd.Run() != nil {
-			return invalid
-		}
+	if dev.RunCheck(home, fullCheck, os.Stderr, 30*time.Minute) != nil {
+		return invalid
 	}
 	return nil
 }

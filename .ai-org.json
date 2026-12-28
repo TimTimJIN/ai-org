@@ -3,7 +3,12 @@
   "data": "C:\\Users\\hikar\\Documents\\ChatGPT\\AI駆動×AI駆動\\app-relay",
   "status_files": [],
   "check": [
-    "python",
-    "tools/check.py"
+    "powershell.exe",
+    "-NoProfile",
+    "-NonInteractive",
+    "-ExecutionPolicy",
+    "Bypass",
+    "-File",
+    "native/verify.ps1"
   ]
 }

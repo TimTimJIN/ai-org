@@ -118,3 +118,34 @@ func TestRelayAndLauncherEvidence(t *testing.T) {
 		t.Error("package boundary mismatch")
 	}
 }
+
+func TestMergeParts(t *testing.T) {
+	event := func(action, pkg, name string) string {
+		return `{"Action":"` + action + `","Package":"` + pkg + `","Test":"` + name + `"}` + "\n"
+	}
+	part := func(pkg, name string) string {
+		return event("start", pkg, "") + event("run", pkg, name) + event("pass", pkg, name) + event("pass", pkg, "")
+	}
+	s := suiteSnapshot{packages: map[string]bool{slowPackage: true, "other": true}}
+	rest := part(slowPackage, "TestA") + part("other", "TestB")
+	raw, got := merge(s, rest, part(slowPackage, "TestB"))
+	if len(got) != 3 || !got[testID{slowPackage, "TestA"}] || !got[testID{slowPackage, "TestB"}] || !got[testID{"other", "TestB"}] || strings.Count(raw, `"run"`) != 3 {
+		t.Fatal(got)
+	}
+	for name, slow := range map[string]string{
+		"both parts":    part(slowPackage, "TestA"),
+		"other package": part("other", "TestC"),
+		"unfinished":    event("start", slowPackage, "") + event("run", slowPackage, "TestC"),
+		"failed":        event("start", slowPackage, "") + event("run", slowPackage, "TestC") + event("fail", slowPackage, "TestC"),
+		"empty":         "",
+	} {
+		t.Run(name, func(t *testing.T) {
+			defer func() {
+				if recover() == nil {
+					t.Fatal("accepted")
+				}
+			}()
+			merge(s, rest, slow)
+		})
+	}
+}

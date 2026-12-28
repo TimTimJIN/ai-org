@@ -79,4 +79,8 @@ func standalone() {
 		}
 	}
 	fmt.Println("Standalone PATH checked; Python launchers unavailable")
+	if err := legacyUnchanged("..", legacyPin); err != nil {
+		panic(err)
+	}
+	fmt.Println("Old Python code unchanged since its tests passed")
 }
