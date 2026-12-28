@@ -1,5 +1,12 @@
 # ai-org 開発状況
 
+更新: 2026-12-29 01:30（Claude Code ai-org ce412626 定期実行の効率化）
+
+schedcheck（レビュー前・未受入）定期実行の事前判定を本体に追加。native/extensions/schedcheck と native/cmd/schedcheck、境界試験の層1行。予測と実績を比べる準備だけで、起動は止めず、予測を記録するフックも未設置（比較の7日は始まっていない）。
+- 確認：go vet、境界試験、schedcheck の単体試験、本体の turn（8a6a056）から作った turn.exe との突き合わせ600通りに合格。突き合わせは環境変数 SCHEDCHECK_TURN を設定したときだけ動き、既定の検証では動かない。全体の検証は finish で行う。
+- 未解決：表に候補がないときの Codex の判定が不明になり「不明5%以下」を満たせない見込み。Codex の利用枠と、編集権を他の会話が持つ場合の待機は予測に入れていない。
+- 次：Codex のレビュー（親案件 outputs/schedcheck/review.md）。その後にフックの設置を判断。使用版・定期実行・共通設定の変更と push はなし。
+
 更新: 2026-12-29 00:39（Claude Code ai-org 0f567c93 P2-39 文言）
 
 P2-39（未受入）全体の進捗に残っていた内部用語「順番表」「編集権」を「作業予定」「編集中の記録」に言い換えた（表示の文言だけ。3ファイル）。作成（240c07df）とは別の会話の Claude がレビューして承認、重大0。progress と desktop の試験に合格し、変更を片方ずつ戻すと試験が失敗することも確認。DESIGN.md の学習記録に1件追加。Gemini は review-display on で必須だが、アプリに下書きがあり未送信。全体の単独検証は finish で行い、結果は子の STATUS に書く。次は Gemini の審査、次の使用版での表示確認と受入。
@@ -31,9 +38,5 @@ P2-41・42・46（部分実装・未受入）。Windowsの停止時刻・残数�
 - Ubuntu の aio を Go の入口に直し、`aio progress` を足した（子案件 outputs/ubuntu-cli。別の会話の Claude が承認）。
 - レビュー時の画面：review-display は off（2026-12-28 22:49）。消灯例外により Gemini には依頼していない。
 - 次：使用版への切り替え。progress と catalog の変更は通常更新の対象外なので、利用者の個別確認が必要。未受入。push なし。
-
-更新: 2026-12-28 21:48（Codex ai-org P2-02 親記録への反映）
-
-- P2-02 完成条件の自動判定。子案件 case-ffde1688f18f4bf799bcc3a61496ab80 の outputs/checks-rc21.json と checks.json を照合し、実案件1件と隔離試験13件で使用版 rc.21 と開発版の判定・終了値が一致。実案件は根拠記録がなく「未確認」。TASK の変更も acceptance.json の生成もなし。親台帳に 20261228-2115-codex-p202 を転記。次は実際の根拠を使った確認と最終レビュー。未受入。
 
 過去の記録：docs/status/2026-12.md（必要なときだけ、語を検索して一部を読む）

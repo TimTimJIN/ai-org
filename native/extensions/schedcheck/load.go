@@ -1,0 +1,260 @@
+package schedcheck
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strings"
+	"time"
+)
+
+// Config is the part of the settings of the turn command that is read here.
+type Config struct {
+	Data      string `json:"data"`
+	Local     string `json:"local"`
+	RootCase  string `json:"root_case"`
+	ChildCase string `json:"child_case"`
+	CodexHold string `json:"codex_hold"`
+	Schedules []struct {
+		Name string `json:"name"`
+	} `json:"schedules"`
+}
+
+var (
+	caseID     = regexp.MustCompile(`^case-[0-9a-f]{32}$`)
+	errRecord  = errors.New("invalid record")
+	errMoving  = errors.New("the records keep changing")
+	boardFiles = []string{"queue.json", "turn.json", "usage.json", "fails.json", "gemini.skip"}
+)
+
+func ReadConfig(path string) (c Config, err error) {
+	raw, err := os.ReadFile(path)
+	if err == nil {
+		err = json.Unmarshal(raw, &c)
+	}
+	if err == nil && (!filepath.IsAbs(c.Data) || !filepath.IsAbs(c.Local) || !caseID.MatchString(c.RootCase) || !caseID.MatchString(c.ChildCase) || c.CodexHold == "" || len(c.Schedules) == 0) {
+		err = errRecord
+	}
+	return
+}
+
+func (c Config) Folder() string {
+	return filepath.Join(c.Data, "cases", c.RootCase, "outputs", "run")
+}
+
+// present is true unless the file is surely absent, like in the turn command.
+func present(path string) bool {
+	_, err := os.Lstat(path)
+	return !errors.Is(err, fs.ErrNotExist)
+}
+
+func (c Config) held(id string) bool {
+	return present(filepath.Join(c.Data, "autopilot", "holds", id+".json")) || present(filepath.Join(c.Data, "cases", id, "relay", "STOP"))
+}
+
+func (c Config) stamp() (out [5][2]int64) {
+	for i, name := range boardFiles {
+		if info, err := os.Stat(filepath.Join(c.Folder(), name)); err == nil {
+			out[i] = [2]int64{info.ModTime().UnixNano(), info.Size()}
+		}
+	}
+	return
+}
+
+// Load reads the board without its lock and without writing. It reads again if
+// a file changed meanwhile. GeminiOpen is asked only if a case waits for the app.
+func (c Config) Load(now func() time.Time, geminiOpen func() (bool, error)) (State, error) {
+	err := errMoving
+	for i := range 4 {
+		if i > 0 {
+			time.Sleep(100 * time.Millisecond)
+		}
+		before := c.stamp()
+		s, e := c.load(now(), geminiOpen)
+		if c.stamp() == before {
+			if err = e; e == nil {
+				return s, nil
+			}
+		}
+	}
+	return State{}, err
+}
+
+func read(path string, into any, needed bool) error {
+	raw, err := os.ReadFile(path)
+	if errors.Is(err, fs.ErrNotExist) && !needed {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	return json.Unmarshal(raw, into)
+}
+
+func unix(at float64) time.Time { return time.UnixMicro(int64(at * 1e6)) }
+
+func (c Config) load(now time.Time, geminiOpen func() (bool, error)) (State, error) {
+	s := State{Now: now, GeminiUsable: true}
+	for _, p := range []struct{ name, path string }{
+		{"lead", filepath.Join(c.Local, "claude-lead", "STOP")},
+		{"codex_hold", filepath.Join(c.Local, "codex-watch", c.CodexHold+".hold")},
+		{"all", filepath.Join(c.Data, "autopilot", "STOP")},
+		{"parent_hold", filepath.Join(c.Data, "autopilot", "holds", c.RootCase+".json")},
+		{"parent_relay", filepath.Join(c.Data, "cases", c.RootCase, "relay", "STOP")},
+	} {
+		if present(p.path) {
+			s.Stops = append(s.Stops, p.name)
+		}
+	}
+	dir := c.Folder()
+	var queue []struct {
+		Item, Case, State, Since, Wait string
+		Area, Lead                     *string
+		Tries                          int64
+	}
+	// Without the list nothing can be told, although the turn command takes it as empty.
+	if err := read(filepath.Join(dir, "queue.json"), &queue, true); err != nil {
+		return s, err
+	}
+	gemini := false
+	for _, q := range queue {
+		if q.Item == "" || q.State == "" || !caseID.MatchString(q.Case) || q.Tries < 0 {
+			return s, errRecord
+		}
+		r := Row{Item: q.Item, Case: q.Case, Area: q.Item, Lead: "claude", State: q.State, Since: q.Since, Wait: q.Wait, Tries: q.Tries, Held: c.held(q.Case)}
+		if q.Area != nil {
+			r.Area = *q.Area
+		}
+		if q.Lead != nil {
+			r.Lead = *q.Lead
+		}
+		r.Finished = r.State == "autopilot" && c.finished(r, now)
+		gemini = gemini || r.State == "ready" && r.Wait == "gemini"
+		s.Queue = append(s.Queue, r)
+	}
+	var turns []struct {
+		At                               float64
+		Session, Item, Case, Task, Start string
+		Area                             *string
+	}
+	if err := read(filepath.Join(dir, "turn.json"), &turns, false); err != nil {
+		return s, err
+	}
+	for _, t := range turns {
+		if t.Session == "" || t.Item == "" || !caseID.MatchString(t.Case) || t.At <= 0 {
+			return s, errRecord
+		}
+		o := Turn{Item: t.Item, Case: t.Case, Area: t.Item, Task: t.Task, At: unix(t.At)}
+		if t.Area != nil {
+			o.Area = *t.Area
+		}
+		if o.Task == "" {
+			o.Task = c.Schedules[0].Name
+		}
+		s.Turns = append(s.Turns, o)
+	}
+	var u struct{ Percent, Reset, Open float64 }
+	if err := read(filepath.Join(dir, "usage.json"), &u, false); err != nil {
+		return s, err
+	}
+	s.Percent, s.Reset, s.Open = u.Percent, unix(u.Reset), unix(u.Open)
+	var f struct {
+		Runs   []Result
+		Stop   string
+		Paused []string
+	}
+	if err := read(filepath.Join(dir, "fails.json"), &f, false); err != nil {
+		return s, err
+	}
+	s.Runs, s.FailStop, s.Paused = f.Runs, f.Stop, f.Paused
+	if gemini {
+		s.GeminiUsable = false
+		if info, err := os.Lstat(filepath.Join(dir, "gemini.skip")); err == nil && now.Sub(info.ModTime()) >= 0 && now.Sub(info.ModTime()) < 25*time.Minute {
+			s.GeminiUntil = info.ModTime().Add(25 * time.Minute)
+		} else if open, err := geminiOpen(); err != nil || open {
+			s.GeminiUsable = true
+		}
+	}
+	return s, c.owner(&s)
+}
+
+func (c Config) owner(s *State) error {
+	var o struct{ Agent string }
+	if err := read(filepath.Join(c.Data, "cases", c.RootCase, ".editing", "owner.json"), &o, false); err != nil {
+		return err
+	}
+	if o.Agent != "" {
+		s.EditHeld = "other"
+		for _, name := range []string{"Claude Code", "Codex"} {
+			if strings.HasPrefix(o.Agent, name) {
+				s.EditHeld = name
+			}
+		}
+	}
+	return nil
+}
+
+func (c Config) finished(r Row, now time.Time) bool {
+	if at := clock(r.Since, now.Location()); !at.IsZero() && now.Sub(at) > orderLife {
+		return true
+	}
+	raw, err := os.ReadFile(filepath.Join(c.Data, "cases", r.Case, "autopilot.jsonl"))
+	if err != nil {
+		return false
+	}
+	raw = bytes.TrimRight(raw, "\r\n")
+	var last struct{ Event, At string }
+	return json.Unmarshal(raw[bytes.LastIndexByte(raw, '\n')+1:], &last) == nil && last.Event == "end" && last.At != "" && last.At >= r.Since
+}
+
+// Record is one line of the log of predictions. It holds no text of a case.
+type Record struct {
+	At       time.Time `json:"at"`
+	Millis   int64     `json:"ms"`
+	Error    string    `json:"error,omitempty"`
+	Verdicts []Verdict `json:"verdicts"`
+}
+
+const CodexTask = "codex"
+
+// Check always gives a verdict for every schedule. A failure of the check
+// itself is UNKNOWN, never a wait.
+func Check(c Config, now func() time.Time, geminiOpen func() (bool, error)) (r Record) {
+	start := now()
+	r.At = start
+	defer func() {
+		if p := recover(); p != nil {
+			r.Error, r.Verdicts = "panic", c.unknown()
+		}
+		r.Millis = now().Sub(start).Milliseconds()
+	}()
+	s, err := c.Load(now, geminiOpen)
+	if err != nil {
+		r.Error, r.Verdicts = "unreadable", c.unknown()
+		if errors.Is(err, errMoving) {
+			r.Error = "changing"
+		}
+		return
+	}
+	for i, task := range c.Schedules {
+		r.Verdicts = append(r.Verdicts, s.Claude(task.Name, i > 0))
+	}
+	r.Verdicts = append(r.Verdicts, s.Codex(CodexTask))
+	return
+}
+
+func (c Config) unknown() (out []Verdict) {
+	names := []string{}
+	for _, s := range c.Schedules {
+		names = append(names, s.Name)
+	}
+	for _, name := range slices.Concat(names, []string{CodexTask}) {
+		out = append(out, Verdict{Task: name, Verdict: Unknown, Reason: "check_failed", Launch: true})
+	}
+	return
+}

@@ -86,13 +86,14 @@ func internalPolicy(layer string) importRule {
 // The CLI composes extensions. Only the queue host uses development
 // preflight directly. Tests may use additional fixture dependencies.
 var extensionImports = map[string][]string{
-	"autopilot": {"internal/receipt", "extensions/dev", "internal/policy"},
-	"desktop":   {"extensions/chatrelay", "internal/casestore", "internal/catalog", "internal/editing"},
-	"chatrelay": {},
-	"dev":       {"internal/casestore", "internal/editing", "extensions/dev/branchbind"},
-	"mcp":       {"internal/auditmark", "internal/casestore", "internal/catalog", "internal/editing"},
-	"progress":  {"internal/allocate", "internal/casestore", "internal/catalog", "internal/editing"},
-	"relay":     {"internal/receipt", "internal/casestore", "internal/editing"},
+	"autopilot":  {"internal/receipt", "extensions/dev", "internal/policy"},
+	"desktop":    {"extensions/chatrelay", "internal/casestore", "internal/catalog", "internal/editing"},
+	"chatrelay":  {},
+	"dev":        {"internal/casestore", "internal/editing", "extensions/dev/branchbind"},
+	"mcp":        {"internal/auditmark", "internal/casestore", "internal/catalog", "internal/editing"},
+	"progress":   {"internal/allocate", "internal/casestore", "internal/catalog", "internal/editing"},
+	"relay":      {"internal/receipt", "internal/casestore", "internal/editing"},
+	"schedcheck": {},
 }
 
 func extensionPolicy(layer string) importRule {
