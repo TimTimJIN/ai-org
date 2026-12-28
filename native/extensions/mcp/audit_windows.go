@@ -136,18 +136,27 @@ func visitHistory(ctx context.Context, db connection, root *os.Root, visit func(
 	if err := db.rows(archivedSQL, func(b []byte) error { return s.segment(ctx, root, b, visit) }); err != nil {
 		return AuditSummary{}, 0, err
 	}
+	if err := checkAnchor(db, s); err != nil {
+		return AuditSummary{}, 0, err
+	}
+	archived := s.Events
+	if err := db.rows(currentSQL, func(b []byte) error { return s.consume(ctx, b, visit) }); err != nil {
+		return AuditSummary{}, 0, err
+	}
+	return s, s.Events - archived, ctx.Err()
+}
+
+// checkAnchor compares the end of the archived part with the stored anchor.
+func checkAnchor(db connection, s AuditSummary) error {
 	b, err := db.one(anchorSQL)
 	var a struct {
 		Seq  *int64
 		Hash string
 	}
 	if err != nil || json.Unmarshal(b, &a) != nil || a.Seq == nil || *a.Seq != s.Events || a.Hash != s.Head {
-		return AuditSummary{}, 0, ErrAudit
+		return ErrAudit
 	}
-	if err := db.rows(currentSQL, func(b []byte) error { return s.consume(ctx, b, visit) }); err != nil {
-		return AuditSummary{}, 0, err
-	}
-	return s, s.Events - *a.Seq, ctx.Err()
+	return nil
 }
 
 func (s Store) VerifyAudit(ctx context.Context) (AuditSummary, error) {

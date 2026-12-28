@@ -15,8 +15,9 @@ import (
 // journalState holds what this process verified and committed for one
 // database. It is never written to disk.
 type journalState struct {
-	memory auditmark.Memory
-	now    func() time.Time
+	memory   auditmark.Memory
+	verified verifiedJournal // Guarded by the gate of the database.
+	now      func() time.Time
 }
 
 var journals sync.Map
@@ -89,8 +90,11 @@ func stampSegments(root *os.Root, path string, names []string) (map[string]audit
 // Always read the entire history before appending. A remembered tail is
 // secondary evidence only: matching file metadata cannot authorize a write.
 func (m *journalMark) history(ctx context.Context, db connection, root *os.Root) (AuditSummary, int64, error) {
-	summary, n, err := history(ctx, db, root)
-	if m == nil || err != nil {
+	if m == nil {
+		return history(ctx, db, root)
+	}
+	summary, n, err := m.state.verified.history(ctx, db, root)
+	if err != nil {
 		return summary, n, err
 	}
 	if m.known && m.tail.Current < rotateAfter {
