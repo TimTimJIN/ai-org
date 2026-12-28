@@ -30,7 +30,10 @@ var errToken = errors.New("トークンを引数に書く claim・release は使
 func casework(name string, args []string) ([]string, error) {
 	name = strings.ToLower(name)
 	if len(args) == 0 {
-		if name == "workspace_hub.exe" || name == "hub_ui.exe" || name == "app.exe" {
+		switch name {
+		case "app.exe":
+			return []string{"chat-relay"}, nil
+		case "workspace_hub.exe", "hub_ui.exe":
 			return []string{"desktop"}, nil
 		}
 		return nil, invalid
