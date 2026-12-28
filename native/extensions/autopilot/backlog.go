@@ -11,6 +11,7 @@ import (
 )
 
 type Work struct {
+	OffReviewCommit                                     string `json:",omitempty"`
 	Observation                                         string `json:",omitempty"`
 	ID                                                  string
 	Priority, EstimateMinutes                           int
@@ -95,7 +96,7 @@ func (w Work) Stage(at time.Time) string {
 	if !w.Tests {
 		return "test"
 	}
-	if !w.Claude || !w.Gemini {
+	if !w.Claude || (!w.Gemini && !w.HasOffReview()) {
 		return "review"
 	}
 	if !w.Released {
@@ -270,7 +271,13 @@ func LoadBoard(dir string, revision int) (Board, error) {
 	return b, e
 }
 
+func (w Work) HasOffReview() bool {
+	return !w.Gemini && len(w.OffReviewCommit) == 40 && revisionID.MatchString(w.OffReviewCommit) && w.Commit == w.OffReviewCommit
+}
 func (w Work) valid() bool {
+	if w.OffReviewCommit != "" && (!w.HasOffReview() || !w.Claude || !w.Tests || !w.Criteria) {
+		return false
+	}
 	if !stepID.MatchString(w.ID) || w.Priority < 0 || w.EstimateMinutes < 0 {
 		return false
 	}
@@ -283,5 +290,5 @@ func (w Work) valid() bool {
 	if !w.Released {
 		return !w.Accepted
 	}
-	return w.Criteria && w.Tests && w.Claude && w.Gemini && w.Commit != ""
+	return w.Criteria && w.Tests && w.Claude && (w.Gemini || w.HasOffReview()) && w.Commit != ""
 }

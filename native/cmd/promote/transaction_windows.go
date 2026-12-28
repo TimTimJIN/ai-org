@@ -23,6 +23,7 @@ var caseRE = regexp.MustCompile(`^case-[a-f0-9]{32}$`)
 
 type release struct {
 	Data, Base, From, To, Revision, Binary, PriorBinary string
+	OffReview                                           *offReview
 	Tests, Claude, Gemini                               bool
 	Preserve                                            []string
 }
@@ -202,6 +203,12 @@ func (r release) switchVersion(check func(string) error, changes string) error {
 	if e = r.quiet(); e != nil {
 		return errors.Join(e, os.Remove(pending))
 	}
+	if r.OffReview != nil {
+		if !r.reviewOK(displayState) {
+			return errors.Join(invalid, os.Remove(pending))
+		}
+		changes += " [display=off; Claude only; open major=0]"
+	}
 	if e = r.record("begin", changes); e != nil {
 		return e
 	}
@@ -213,7 +220,7 @@ func (r release) switchVersion(check func(string) error, changes string) error {
 	if !same(old) || replace(r.pointer(), newBytes) != nil {
 		return invalid
 	}
-	if same(newBytes) && check(r.To) == nil && same(newBytes) && r.record("activated", changes) == nil {
+	if same(newBytes) && check(r.To) == nil && (r.OffReview == nil || r.reviewOK(displayState)) && same(newBytes) && r.record("activated", changes) == nil {
 		return os.Remove(pending)
 	}
 	if !same(newBytes) || replace(r.pointer(), old) != nil || !same(old) || check(r.From) != nil {

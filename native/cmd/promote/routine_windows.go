@@ -24,7 +24,7 @@ type evidence struct {
 
 func (a evidence) ready(data, base string) bool {
 	r := a.Release
-	return a.AuthorizedTag == r.To && r.valid() && r.Data == data && r.Base == base && a.RoutineOnly && a.OpenMajor != nil && *a.OpenMajor == 0 && r.Tests && r.Claude && r.Gemini && a.Tested == r.Revision && a.ClaudeReviewed == r.Revision && a.GeminiReviewed == r.Revision
+	return a.AuthorizedTag == r.To && r.valid() && r.Data == data && r.Base == base && a.RoutineOnly && a.OpenMajor != nil && *a.OpenMajor == 0 && r.reviewOK(displayState) && a.Tested == r.Revision && a.ClaudeReviewed == r.Revision && ((r.Gemini && a.GeminiReviewed == r.Revision) || (!r.Gemini && a.GeminiReviewed == ""))
 }
 
 // Keep the automatic lane narrow. Unknown paths require individual approval.

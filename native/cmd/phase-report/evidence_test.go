@@ -160,3 +160,45 @@ func TestLatestCorrection(t *testing.T) {
 		check("")
 	}
 }
+
+func TestDisplayOffEvidence(t *testing.T) {
+	root, err := os.OpenRoot(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	now := time.Now()
+	sha := strings.Repeat("b", 40)
+	w := autopilot.Work{ID: "task", Commit: sha, OffReviewCommit: sha, Criteria: true, Tests: true, Claude: true, Released: true, Accepted: true}
+	stamp := now
+	put := func(kind, result string, at time.Time) {
+		b, _ := json.Marshal(evidence{DisplayOffAt: &stamp, Item: w.ID, Commit: sha, Kind: kind, Result: result, Summary: "synthetic", Recorded: at})
+		if err := root.WriteFile(w.ID+"-"+sha+"-"+kind+".json", b, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, kind := range []string{"criteria", "tests", "claude", "release", "acceptance"} {
+		put(kind, "pass", now)
+	}
+	check := func(want string) {
+		t.Helper()
+		if a := checkEvidence(root, w, sha, now); a.Stage != want {
+			t.Fatal(a)
+		}
+	}
+	check("review")
+	put("display-off", "pass", now.Add(-time.Second))
+	check("review")
+	put("display-off", "pass", now)
+	check("accepted")
+	stamp = now.Add(-2 * time.Minute)
+	put("acceptance", "pass", now)
+	check("acceptance_pending")
+	stamp = now
+	put("acceptance", "pass", now)
+	w.Claude = false
+	check("review")
+	w.Claude = true
+	put("gemini", "major", now)
+	check("review")
+}

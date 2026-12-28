@@ -115,7 +115,7 @@ func starts(home, exe string) error {
 	return nil
 }
 func (r release) prepare() error {
-	if len(r.Binary) != 64 || len(r.PriorBinary) != 64 || !r.Tests || !r.Claude || !r.Gemini || git("", "rev-parse", "refs/tags/"+r.To+"^{commit}") != r.Revision {
+	if len(r.Binary) != 64 || len(r.PriorBinary) != 64 || !r.reviewOK(displayState) || git("", "rev-parse", "refs/tags/"+r.To+"^{commit}") != r.Revision {
 		return invalid
 	}
 	home := filepath.Join(r.Base, r.To)
@@ -230,6 +230,10 @@ func execute(mode string, r release) error {
 	})
 }
 func main() {
+	if len(os.Args) == 2 && os.Args[1] == "review-display" {
+		fmt.Println(displayState())
+		return
+	}
 	if len(os.Args) >= 5 && os.Args[1] == "preview-native" {
 		if e := previewNative(os.Args[2], os.Args[3], os.Args[4], os.Stdout, os.Args[5:]...); e != nil {
 			fmt.Fprintln(os.Stderr, e)

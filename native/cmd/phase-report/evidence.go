@@ -16,7 +16,8 @@ import (
 // Records are local attestations. Checking the scope and immutable git
 // revision does not authenticate their author or enact a release.
 type evidence struct {
-	NextCandidates                      *int `json:",omitempty"`
+	DisplayOffAt                        *time.Time `json:",omitempty"`
+	NextCandidates                      *int       `json:",omitempty"`
 	MajorAt, CorrectedAt, RecheckedAt   *time.Time
 	Item, Commit, Kind, Result, Summary string
 	Recorded                            time.Time
@@ -144,13 +145,14 @@ func readEvidence(root *os.Root, w autopilot.Work, commit string, at time.Time) 
 	if !regexp.MustCompile("^[0-9a-f]{40}$").MatchString(commit) || w.Commit == "" || !strings.HasPrefix(commit, w.Commit) {
 		return audit{Stage: "unverified_commit", Missing: []string{"commit"}}, nil
 	}
+	off := w.HasOffReview()
 	var latest time.Time
 	records := map[string]evidence{}
 	checks := []struct {
 		kind  string
 		claim *bool
 	}{
-		{"criteria", &w.Criteria}, {"tests", &w.Tests}, {"claude", &w.Claude}, {"gemini", &w.Gemini}, {"release", &w.Released}, {"acceptance", &w.Accepted},
+		{"criteria", &w.Criteria}, {"tests", &w.Tests}, {"claude", &w.Claude}, {"gemini", &w.Gemini}, {"display-off", &off}, {"release", &w.Released}, {"acceptance", &w.Accepted},
 	}
 	for _, check := range checks {
 		review := check.kind == "claude" || check.kind == "gemini"
@@ -162,6 +164,21 @@ func readEvidence(root *os.Root, w autopilot.Work, commit string, at time.Time) 
 		if !ok && record.Kind != "" {
 			records["major_"+check.kind] = record
 			continue
+		}
+		if check.kind == "display-off" {
+			_, major := records["major_gemini"]
+			if !ok || major || record.Recorded.Before(latest) {
+				continue
+			}
+			if _, err := root.Lstat(w.ID + "-" + commit + "-gemini.json"); !os.IsNotExist(err) {
+				continue
+			}
+		}
+		if off && ok && (check.kind == "release" || check.kind == "acceptance") {
+			stamp := record.DisplayOffAt
+			if stamp == nil || stamp.Before(latest) || stamp.After(record.Recorded) || record.Recorded.Sub(*stamp) > time.Minute {
+				continue
+			}
 		}
 		if ok && *check.claim {
 			records[check.kind] = record
@@ -175,10 +192,16 @@ func readEvidence(root *os.Root, w autopilot.Work, commit string, at time.Time) 
 			a.Missing = append(a.Missing, check.kind)
 		}
 	}
+	if !off {
+		w.OffReviewCommit = ""
+	}
 	a.Development = &developmentChecks{Commit: commit}
 	for _, check := range checks {
 		switch check.kind {
-		case "criteria", "tests", "claude", "gemini":
+		case "criteria", "tests", "claude", "gemini", "display-off":
+			if (check.kind == "gemini" && off) || (check.kind == "display-off" && !off) {
+				continue
+			}
 			dest := &a.Development.Outstanding
 			if *check.claim {
 				dest = &a.Development.Verified

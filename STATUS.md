@@ -1,5 +1,8 @@
 # ai-org 開発状況
 
+更新: 2026-12-28 21:29（Codex ai-org 消灯時レビュー）
+利用者承認の消灯時レビュー例外を追加。親 outputs/run の review-promote.exe review-display が本体とセッションの消灯・解除を確認した場合だけ通常・使用版切替・正式完了をClaudeのみとし、Geminiに送らない。点灯・減光は両モデルを維持。不明・ロック時は送信と例外適用を止める。切替は対象版の明示確認と重大指摘ゼロを必須にし、前後で再検査。正式完了の消灯記録は判定前60秒以内。親 outputs/display-policy-20261228 にClaude仕様審査（重大0）、試験と旧設定を保管。点灯と自然消灯を別方式と照合し、21:29:26 消灯中に実入口がアプリに触れず終了コード5。自動運転・集計・切替の単独試験合格。使用版rc.21は再切替せず。今回のPhase 1正式完了は両モデルで確認済み。
+
 更新: 2026-12-28 21:21（Codex ai-org P1-62）
 状態: 受入済み [Notion](https://www.notion.so/43ef8d3da25e81c6b109cd1833fd5587) ai-org-sync-P1-62-r42
 
@@ -41,13 +44,5 @@ P1-62 は9cbd9f0をローカルの v0.3.0-rc.19 に固定。Claude・Gemini が�
 更新: 2026-12-28 18:30（Claude Code ai-org f205217f k7m2q9xd P1-62 Chat Relay の移植）
 
 - P1-62：e88201a で旧画面 Chat Relay（hub/app.py）をGo版へ移植。入口は ai-org chat-relay。模擬中継、接続確認、条件変更での確認無効、停止、排他、記録を移し、実アプリは読取確認だけで送信は閉じたまま。送信文と上限、STOP・RUNNING.lock・ログの場所は旧版と同じ。異常終了で残ったロックは持ち主のプロセスがないときだけ片付ける。画面・中継・構造の試験と全体のvetが合格し、96・144 DPIで表示を確認。実アプリの読取、Python版との同時起動、全体の単独検証は未確認。次は別会話のClaudeとGeminiの審査（手引きは子 outputs/chatrelay-1822/review-guide.md）、その後に第3段の切替と夜間実績。未受入、使用版はrc.18。
-
-更新: 2026-12-28 18:14（Claude Code ai-org 8385a7b0 k7m3q9xa P2-40 単独検証の5分上限）
-
-- P2-40：全体の単独検証が cmd/ai-org の5分の上限で止まる問題を直した（ca2ed6f、試験のコードだけ、上限は5分のまま、使用版は未更新、push なし）。環境変数を使うため1件ずつ動いていた6件（TestRelayTurn、TestTickLog、TestTickLogContinues、TestRelayProgram、TestRelayCommit、TestStableClaudeGuard）を、それぞれ別プロセスで4件ずつ同時に動かす。試験や条件は減らしていない。
-- 確認：全体の単独検証（写し、2f37027 とこの変更、18:06〜18:13）は合格。38パッケージ、817件、不合格0、スキップ29（前と同数）。344a682 を含む。cmd/ai-org は300秒の停止から263秒。6件の合計は約64秒から23秒。別プロセス側の不合格・スキップ・途中終了・期待値の改変は、どれも親の不合格になった。
-- 余裕は約37秒と少ない。PCの負荷や試験の追加で再び超えうる。次に長いのは TestAutopilotDryRun 63秒と TestDevBranch 38秒。
-- Gemini の再確認は 17:59 に1回試み、利用者がアプリを使用中のため未送信（終了コード2、.sent なし）。
-- 残り：①outputs/gemini/spec-verified-2.txt の送信（出力 review-verified-2.txt）。②ca2ed6f の別の会話での Claude と Gemini のレビュー。③「ほぼ増えない」（0件 13ms、4,800件 45ms）の扱いの利用者の判断。未受入。
 
 過去の記録：docs/status/2026-12.md（必要なときだけ、語を検索して一部を読む）

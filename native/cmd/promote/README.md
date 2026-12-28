@@ -30,3 +30,14 @@ ai-org 本体で --project を明示した通常の finish 成功後だけ routi
 切り替え（apply と通常更新）には、全体停止の印 `autopilot/STOP` が必須。`ai-org.exe autopilot stop` で置き、予約（`autopilot/LOCK`・`LOCK-2`・`LOCK-3`）がなくなってから切り替え、確認の後に `resume` で戻す。利用者が置いた停止は戻さない。通常更新も、印がなければ反映を見送り、申請はそのまま残す。停止と予約は、全案件のロックを取った後と、`release-pending.json` を書いた後の2回確かめる。2回目で止まったときは、その記録を消し、使用版は変えない。
 
 自動運転は、予約を作った後に `ai-org-home.txt` の指す版の親フォルダーを見て、`release.lock` か `release-pending.json` があれば予約を返して始めない。使用版の記録がないデータでは調べない。Python の入口は、呼び出し元の tick が `release.lock` を持つため、`release-pending.json` だけを見る。固定した場所の古い実行物（`tools/`）にはこの確認がないため、停止の印で止める。
+
+## 消灯例外の運用（2026-12-28 利用者指定）
+
+利用者指定（2026-12-28）。本項は本書中の両モデル必須の例外。通常作業・使用版切替・正式完了の判定直前に、native/cmd/promote の review-display で確認する。off（本体とセッションの両方が消灯、ロック解除中）なら Gemini には依頼せず Claude の実レビューのみを必須とする。対象の版・時刻・消灯判定・Claude の結果・未解消の重大指摘ゼロを記録し、Gemini を合格扱いしない。on（減光を含む）は従来どおり両モデル必須。ロック・不明・不一致は省略不可、送信も保留。既出の重大指摘は解消と再確認を要する。送信済みの重複送信は禁止。試験・停止・保留・個別承認・独立レビューは維持する。
+
+親案件 outputs/run/review-promote.exe review-display を使う。自動レビューは呼出前に確認し、off なら送信予定を作らず Claude の確認へ進む。gemini-app.ps1 の終了コード5も同じ扱い。既存の送信記録、下書き、未確認の回答は消さず再送しない。送信保留時は判定を更新する。ロック中は旧記述より本項を優先する。切替と正式完了はそれぞれ直前に再測定し各記録を60秒以内に作成。復元に失敗したら停止して記録し、後続に進まない。
+
+開発リポジトリの native で go build -trimpath -o <作業先>/review-promote.exe ./cmd/promote 。review-display は通知の初期値を取得し、異常時は unknown となる。消灯例外の切替には今回の対応版を使う。従来の切替ツールに合格フラグを偽って渡さない。
+
+- 消灯時の manifest は Tests と Claude が true、Gemini が false。OffReview に {"ClaudeRevision":"対象40桁コミット","OpenMajor":0} を明示する。routine の外側は GeminiReviewed を空にし他の検証を維持。準備・切替直前・切替後に実測し、途中の点灯等を検出した場合は中止または復元。両モデルを確認済みの場合は OffReview なしで従来の形式を使う。
+- 履歴の集計は現在の画面状態とは独立。消灯例外では Work の Commit と OffReviewCommit に同じ完全な40桁を指定し、Gemini は false。Claude・試験以降の display-off 証跡（通常の証跡形式、Summary に実測・重大指摘なしと判断根拠）を残す。release と acceptance にそれぞれ DisplayOffAt を記録する。直前の証跡以降、各 Recorded まで60秒以内の時刻が必要。同一版の Gemini 証跡が既にある場合は例外扱いしない。ローカル記録は署名なしで、作成者の真正性は検証しない。

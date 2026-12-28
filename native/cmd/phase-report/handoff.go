@@ -87,6 +87,12 @@ func split(w autopilot.Work, a audit) []string {
 		name string
 		done bool
 	}{{"criteria", w.Criteria}, {"tests", w.Tests}, {"claude", w.Claude}, {"gemini", w.Gemini}} {
+		if x.name == "gemini" && w.HasOffReview() {
+			if slices.Contains(a.Missing, "display-off") {
+				result = append(result, "verify_display-off")
+			}
+			continue
+		}
 		if !x.done {
 			result = append(result, x.name)
 		} else if slices.Contains(a.Missing, x.name) {
