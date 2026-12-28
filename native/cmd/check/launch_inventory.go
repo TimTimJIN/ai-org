@@ -157,6 +157,8 @@ func auditLaunches(tools []string) error {
 		"cmd/forward/main_windows.go os/exec.Command dynamic",
 		"cmd/phase-report/installation.go os/exec.Command git",
 		"cmd/phase-report/main.go os/exec.Command git",
+		// Chat Relay reads UI Automation through its embedded script and the system PowerShell host.
+		"extensions/chatrelay/native_windows.go os/exec.CommandContext dynamic",
 		"extensions/dev/binding_windows.go os/exec.CommandContext git",
 		"extensions/dev/job_windows.go syscall.CreateProcess dynamic",
 		"extensions/dev/launch_windows.go os/exec.CommandContext git",
@@ -164,6 +166,6 @@ func auditLaunches(tools []string) error {
 	if !slices.Equal(got, want) {
 		return fmt.Errorf("review route launch sites: %v", got)
 	}
-	fmt.Printf("Route launch inventory: %d tools, %d local packages, %d references (4 Git, 1 dynamic job, 1 dynamic launcher, 1 guard, 1 finish, 1 routine, 1 browser, 1 screen)\n", len(tools), len(local), len(got))
+	fmt.Printf("Route launch inventory: %d tools, %d local packages, %d references (4 Git, 1 dynamic job, 1 dynamic launcher, 1 guard, 1 finish, 1 routine, 1 browser, 1 screen, 1 read-only chat probe)\n", len(tools), len(local), len(got))
 	return nil
 }

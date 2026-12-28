@@ -47,7 +47,10 @@ func (n native) Snapshot(ctx context.Context) (Snapshot, error) {
 	}
 	ctx, cancel := context.WithTimeout(ctx, 25*time.Second)
 	defer cancel()
-	shell := filepath.Join(os.Getenv("SYSTEMROOT"), "System32", "WindowsPowerShell", "v1.0", "powershell.exe")
+	shell, err := readHost()
+	if err != nil {
+		return Snapshot{}, err
+	}
 	cmd := exec.CommandContext(ctx, shell, "-NoProfile", "-STA", "-ExecutionPolicy", "Bypass", "-File", script)
 	cmd.Stdin = bytes.NewReader(input)
 	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: 0x08000000} // CREATE_NO_WINDOW
@@ -79,4 +82,12 @@ func parseRead(raw []byte) (Snapshot, error) {
 		s.Turns = append(s.Turns, Turn{t[0], t[1]})
 	}
 	return s, nil
+}
+
+func readHost() (string, error) {
+	shell := filepath.Join(os.Getenv("SYSTEMROOT"), "System32", "WindowsPowerShell", "v1.0", "powershell.exe")
+	if !filepath.IsAbs(shell) {
+		return "", errConnect
+	}
+	return shell, nil
 }

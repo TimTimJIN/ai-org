@@ -146,6 +146,19 @@ func TestLockRecovery(t *testing.T) {
 	}
 }
 
+func TestReadRequiresAbsoluteHost(t *testing.T) {
+	for _, root := range []string{"", "relative", "C:relative"} {
+		t.Setenv("SYSTEMROOT", root)
+		if path, err := readHost(); !errors.Is(err, errConnect) || path != "" {
+			t.Fatal(root, path, err)
+		}
+	}
+	t.Setenv("SYSTEMROOT", `C:\Windows`)
+	if path, err := readHost(); err != nil || path != `C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe` {
+		t.Fatal(path, err)
+	}
+}
+
 func TestReadOnlyScript(t *testing.T) {
 	text := string(readScript)
 	for _, bad := range []string{"SetValue", "Invoke", "SendKeys", "SetFocus", "Clipboard", "stop_file", "action"} {
