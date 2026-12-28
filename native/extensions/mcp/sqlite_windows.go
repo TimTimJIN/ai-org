@@ -3,6 +3,7 @@ package mcp
 import (
 	"os"
 	"path/filepath"
+	"sync"
 	"syscall"
 	"unsafe"
 )
@@ -32,6 +33,36 @@ type connection struct {
 	mark *journalMark // Set only by changeJournal.
 }
 
+// Keep a successful system DLL load for the process lifetime. The published
+// table is read-only. A failed load publishes nothing and can be retried.
+var sqliteAPI struct {
+	sync.Mutex
+	table map[string]*syscall.Proc
+}
+
+func sqliteProcedures() (map[string]*syscall.Proc, error) {
+	sqliteAPI.Lock()
+	defer sqliteAPI.Unlock()
+	if sqliteAPI.table != nil {
+		return sqliteAPI.table, nil
+	}
+	lib, e := sqliteLibrary()
+	if e != nil {
+		return nil, ErrStorage
+	}
+	proc := map[string]*syscall.Proc{}
+	for _, name := range []string{"open_v2", "close", "prepare_v2", "finalize", "bind_text", "step", "column_text", "column_bytes", "busy_timeout"} {
+		p, e := lib.FindProc("sqlite3_" + name)
+		if e != nil {
+			lib.Release()
+			return nil, ErrStorage
+		}
+		proc[name] = p
+	}
+	sqliteAPI.table = proc
+	return proc, nil
+}
+
 func withDB(path string, flags uintptr, fn func(connection) error) error {
 	if !filepath.IsAbs(path) || filepath.Base(path) != "state.sqlite3" {
 		return ErrStorage
@@ -40,18 +71,9 @@ func withDB(path string, flags uintptr, fn func(connection) error) error {
 	if e != nil || !info.Mode().IsRegular() {
 		return ErrStorage
 	}
-	lib, e := sqliteLibrary()
+	proc, e := sqliteProcedures()
 	if e != nil {
-		return ErrStorage
-	}
-	defer lib.Release()
-	proc := map[string]*syscall.Proc{}
-	for _, name := range []string{"open_v2", "close", "prepare_v2", "finalize", "bind_text", "step", "column_text", "column_bytes", "busy_timeout"} {
-		p, e := lib.FindProc("sqlite3_" + name)
-		if e != nil {
-			return ErrStorage
-		}
-		proc[name] = p
+		return e
 	}
 	var db uintptr
 	filename, e := syscall.BytePtrFromString(path)
