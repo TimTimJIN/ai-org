@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -32,7 +33,10 @@ func TestVerifyMissingTool(t *testing.T) {
 	must(t, os.WriteFile(file, nil, 0600))
 	all := map[string]string{"go": file, "java": file, "z3": file, "tla": file, "corpus": home}
 	run := func() string {
-		out, e := command(root, fullCheck[0], fullCheck[1:]...)
+		cmd := exec.CommandContext(t.Context(), fullCheck[0], fullCheck[1:]...)
+		cmd.Dir = root
+		data, e := cmd.CombinedOutput()
+		out := string(data)
 		if e == nil {
 			t.Fatal("passed: " + out)
 		}
@@ -50,7 +54,7 @@ func TestVerifyMissingTool(t *testing.T) {
 			b, e := json.Marshal(v)
 			must(t, e)
 			must(t, os.WriteFile(filepath.Join(home, ".ai-org", "verify.json"), b, 0600))
-			if out := run(); strings.Contains(out, "Standalone") {
+			if out := run(); strings.TrimSpace(out) != "verify: missing tool: "+name {
 				t.Fatal(name, bad, out)
 			}
 		}
