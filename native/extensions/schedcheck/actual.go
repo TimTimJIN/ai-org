@@ -18,29 +18,32 @@ type Actual struct {
 	Running                      bool // It may still show its outcome.
 }
 
+const (
+	gap  = `(?:[ \t]|\\\r?\n)+`
+	word = `(?:"(?:[^"$` + "`" + `\n]|\$\{[\w:]+\})+"|'[^'\n]+'|[\w:.~\\/-]+)`
+)
+
 var (
 	scheduled = regexp.MustCompile(`^<scheduled-task name="([a-z0-9-]+)"`)
-	beginCall = regexp.MustCompile(`(?s)turn\.(?:exe|py)["']?\s.*\bbegin\s`)
+	// The whole command must be one call of the turn command. Anything more, for
+	// example an echo or a pipe, may show something else than its answer.
+	beginCall = regexp.MustCompile(`^\s*(?:PYTHONUTF8=1` + gap + `)?(?:&` + gap + `)?(?:python(?:\.exe)?` + gap + `)?` +
+		`(?:"(?:[^"$` + "`" + `\n]*[\\/])?turn\.(?:exe|py)"|'(?:[^'\n]*[\\/])?turn\.(?:exe|py)'|(?:[\w:.~\\/-]*[\\/])?turn\.(?:exe|py))` +
+		`(?:` + gap + `--config` + gap + word + `)?` + gap + `begin` + gap + word + `(?:` + gap + `["']?([a-z0-9-]+)["']?)?\s*$`)
 	beginWord = regexp.MustCompile(`(?i)\bbegin\b`)
-	answer    = regexp.MustCompile(`(?m)^[ \t]*(?:GO|REST|WAIT|PAUSE)(?:\s|$)`)
+	turnWord  = regexp.MustCompile(`(?m)^[ \t]*(?:GO|REST|WAIT|PAUSE)(?:\s|$)`)
 )
 
 // eachLine fails on a line that is not JSON, because the record then proves
 // nothing. A last line without its end may still be being written.
 func eachLine(r io.Reader, use func([]byte) (more bool, err error)) error {
-	return lines(r, func(line []byte) (bool, error) {
-		if !json.Valid(line) {
-			return false, errRecord
-		}
-		return use(line)
-	})
-}
-
-func lines(r io.Reader, use func([]byte) (more bool, err error)) error {
 	br := bufio.NewReaderSize(r, 1<<16)
 	for {
 		line, err := br.ReadBytes('\n')
 		if len(bytes.TrimSpace(line)) > 0 {
+			if !json.Valid(line) {
+				return errRecord
+			}
 			if more, err := use(line); err != nil || !more {
 				return err
 			}
@@ -58,6 +61,7 @@ type block struct {
 	Type, Id, Name, Tool_use_id string
 	Text                        *string
 	Input, Content              json.RawMessage
+	Is_error                    bool
 }
 
 // parts reads a message, which is a text or a list of blocks. Any other form is
@@ -77,6 +81,9 @@ func parts(raw json.RawMessage) (all string, blocks []*block, err error) {
 			return "", nil, errRecord
 		}
 		if b.Text != nil {
+			if all != "" {
+				all += "\n" // Two blocks must not become one line.
+			}
 			all += *b.Text
 		}
 	}
@@ -102,9 +109,9 @@ func ofUser(all string, blocks []*block) bool {
 	return (all != "" || len(blocks) > 0) && !strings.HasPrefix(all, "<scheduled-task")
 }
 
-// begins tells whether a block calls the turn command to begin. A command that
-// may do so in a form unknown here is an error.
-func (b block) begins() (bool, error) {
+// begins tells whether a block calls the turn command to begin for a task. A
+// command that may do so in a form unknown here is an error.
+func (b block) begins(task string) (bool, error) {
 	if b.Id == "" || b.Name == "" {
 		return false, errRecord
 	}
@@ -120,7 +127,10 @@ func (b block) begins() (bool, error) {
 		}
 		return false, nil // Another tool may use the word for something else.
 	}
-	if beginCall.MatchString(*command) {
+	if m := beginCall.FindStringSubmatch(*command); m != nil && (b.Name == "Bash" || b.Name == "PowerShell") {
+		if m[1] != "" && m[1] != task {
+			return false, errRecord
+		}
 		return true, nil
 	}
 	if beginWord.MatchString(*command) {
@@ -129,20 +139,31 @@ func (b block) begins() (bool, error) {
 	return false, nil
 }
 
+// answer reads the result of a command. Only one text of a command that did not
+// fail shows an outcome. Turn tells whether any line looks like an answer.
+func (b block) answer() (kind, item string, turn bool, err error) {
+	if len(b.Content) == 0 {
+		return
+	}
+	all, blocks, err := parts(b.Content)
+	if err != nil {
+		return
+	}
+	turn = turnWord.MatchString(all)
+	if !b.Is_error && (len(blocks) == 0 || len(blocks) == 1 && blocks[0].Type == "text") {
+		kind, item = outcome(all)
+	}
+	return
+}
+
 // ClaudeRun reads the first turn command of a scheduled conversation. Its time
 // is the launch, because a check would have held that back. It returns false only
 // for what is surely another conversation, and keeps no text of it. Everything
 // that may hide a run is an error, because the run would fall out of the
-// comparison without a trace.
+// comparison without a trace. So it reads to the end, where a second run may be.
 func ClaudeRun(r io.Reader) (a Actual, ok bool, err error) {
-	call, began, side, done := "", time.Time{}, false, false
-	err = lines(r, func(line []byte) (bool, error) {
-		if done {
-			return true, startsAgain(line)
-		}
-		if !json.Valid(line) {
-			return false, errRecord
-		}
+	call, began, side, other, answered := "", time.Time{}, false, false, false
+	err = eachLine(r, func(line []byte) (bool, error) {
 		var kind struct {
 			Type, AgentId string
 			IsSidechain   bool
@@ -172,16 +193,22 @@ func ClaudeRun(r io.Reader) (a Actual, ok bool, err error) {
 		if err != nil {
 			return false, err
 		}
+		start := kind.Type == "user" && strings.HasPrefix(strings.TrimSpace(all), "<scheduled-task")
+		if other {
+			if start {
+				return false, errRecord
+			}
+			return true, nil
+		}
 		if !ok {
 			if kind.Type != "user" {
 				return false, errRecord
 			}
 			m := scheduled.FindStringSubmatch(all)
 			if m == nil {
-				if !ofUser(all, blocks) {
+				if other = ofUser(all, blocks); !other {
 					return false, errRecord
 				}
-				done = true
 				return true, nil
 			}
 			if o.SessionId == "" || o.Timestamp.IsZero() {
@@ -190,7 +217,7 @@ func ClaudeRun(r io.Reader) (a Actual, ok bool, err error) {
 			a, ok = Actual{Task: m[1], Session: o.SessionId, At: o.Timestamp}, true
 			return true, nil
 		}
-		if o.SessionId != a.Session || scheduled.MatchString(all) {
+		if o.SessionId != a.Session || start {
 			return false, errRecord
 		}
 		for _, b := range blocks {
@@ -202,7 +229,7 @@ func ClaudeRun(r io.Reader) (a Actual, ok bool, err error) {
 				if call != "" {
 					continue // The first begin counts.
 				}
-				begin, err := b.begins()
+				begin, err := b.begins(a.Task)
 				if err != nil {
 					return false, err
 				}
@@ -217,48 +244,35 @@ func ClaudeRun(r io.Reader) (a Actual, ok bool, err error) {
 				if b.Tool_use_id == "" || kind.Type != "user" {
 					return false, errRecord
 				}
-				if call != "" && b.Tool_use_id == call {
-					if o.Timestamp.Before(began) {
-						return false, errRecord
-					}
-					// A late answer does not show what was true at the launch.
-					if o.Timestamp.Sub(a.At) <= matchTime {
-						a.Outcome, a.Item = outcome(text(b.Content))
-					}
-					done = true
-					return true, nil
+				if call != "" && b.Tool_use_id != call {
+					continue
 				}
-				if call == "" && answer.MatchString(text(b.Content)) {
-					return false, errRecord // A turn began in a way that was not seen.
+				kind, item, turn, err := b.answer()
+				if err != nil {
+					return false, err
+				}
+				if call == "" {
+					if turn {
+						return false, errRecord // A turn began in a way that was not seen.
+					}
+					continue
+				}
+				if answered || o.Timestamp.Before(began) {
+					return false, errRecord
+				}
+				answered = true
+				// A late answer does not show what was true at the launch.
+				if o.Timestamp.Sub(a.At) <= matchTime {
+					a.Outcome, a.Item = kind, item
 				}
 			}
 		}
 		return true, nil
 	})
-	if err == nil && !ok && !side && !done {
+	if err == nil && !ok && !side && !other {
 		err = errRecord
 	}
 	return
-}
-
-// startsAgain fails on a scheduled start after the part that was read, because
-// that run would have no trace. Other lines are of no interest any more.
-func startsAgain(line []byte) error {
-	if !bytes.Contains(line, []byte("<scheduled-task name=")) {
-		return nil
-	}
-	var o struct {
-		Type        string
-		IsSidechain bool
-		Message     struct{ Content json.RawMessage }
-	}
-	if err := json.Unmarshal(line, &o); err != nil {
-		return err
-	}
-	if o.Type == "user" && !o.IsSidechain && scheduled.MatchString(strings.TrimSpace(text(o.Message.Content))) {
-		return errRecord
-	}
-	return nil
 }
 
 // outcome reads the whole answer of the turn command: lines of CRON, then one
@@ -319,7 +333,7 @@ func CodexRun(r io.Reader) (a Actual, by string, doubt time.Time, err error) {
 		}
 	}
 	err = eachLine(r, func(line []byte) (bool, error) {
-		if !bytes.Contains(line, []byte("session_meta")) && !bytes.Contains(line, []byte("task_started")) && !bytes.Contains(line, []byte("automation_run")) {
+		if !bytes.Contains(line, []byte("session_meta")) && !bytes.Contains(line, []byte("task_started")) && !bytes.Contains(line, []byte("automation_run")) && !bytes.Contains(line, []byte(`\u00`)) {
 			return true, nil
 		}
 		var o struct {

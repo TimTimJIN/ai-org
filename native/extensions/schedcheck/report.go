@@ -49,7 +49,7 @@ func (v Verdict) sound(at time.Time) bool {
 }
 
 func (r Record) sound(tasks []string, now time.Time) bool {
-	if r.Millis < 0 || r.Millis > longestCheck.Milliseconds() || r.At.IsZero() || r.done().After(now) || len(r.Verdicts) != len(tasks) {
+	if r.Millis < 0 || r.Millis > longestCheck.Milliseconds() || r.At.IsZero() || r.done().After(now.Add(time.Millisecond)) || len(r.Verdicts) != len(tasks) {
 		return false
 	}
 	for _, task := range tasks {

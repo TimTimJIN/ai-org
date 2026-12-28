@@ -328,7 +328,7 @@ func Check(c Config, now func() time.Time, geminiOpen func() (bool, error)) (r R
 		if p := recover(); p != nil {
 			r.Error, r.Verdicts = "panic", c.unknown()
 		}
-		r.Millis = now().Sub(start).Milliseconds()
+		r.Millis = int64((now().Sub(start) + time.Millisecond - 1) / time.Millisecond) // Rounded up: never before the end.
 	}()
 	s, err := c.Load(now, geminiOpen)
 	if err != nil {

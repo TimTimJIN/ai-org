@@ -111,6 +111,22 @@ func TestClaudeRunHidesNothing(t *testing.T) {
 		{"result without its time", head + begin + strings.Replace(found, `"timestamp":"2026-12-28T01:00:00Z",`, "", 1)},
 		{"result before its begin", head + begin + strings.Replace(found, "T01:00:00Z", "T00:59:00Z", 1)},
 		{"a turn after other lines", head + use(`"a"`, `"Bash"`, `{"command":"./next.sh"}`) + answer(`"a"`, "warning\nGO {}") + second},
+		{"the same result twice", head + begin + found + found},
+		{"the same result twice in one message", head + begin + line(user, "", `[{"type":"tool_result","tool_use_id":"a","content":"WAIT x"},{"type":"tool_result","tool_use_id":"a","content":"GO {\"item\":\"P1\"}"}]`)},
+		{"a second scheduled start with escapes", head + begin + found + strings.ReplaceAll(head, "<", `\u003c`) + second},
+		{"a scheduled start with escapes after the user", line(user, "", `"x"`) + strings.ReplaceAll(head, "<", `\u003c`) + begin + found},
+		{"a second scheduled start without a name", head + begin + found + line(user, "", `"<scheduled-task>"`)},
+		{"broken line after the outcome", head + begin + found + "{x\n"},
+		{"broken line after the user", line(user, "", `"x"`) + "{x\n"},
+		{"echo of a begin", head + use(`"a"`, `"Bash"`, `{"command":"echo 'turn.exe begin x'"}`) + answer(`"a"`, "WAIT x") + second},
+		{"begin inside a longer command", head + use(`"a"`, `"Bash"`, `{"command":"turn.exe begin x || true"}`) + found},
+		{"begin after another command", head + use(`"a"`, `"Bash"`, `{"command":"ls; turn.exe begin x"}`) + found},
+		{"begin with a changed output", head + use(`"a"`, `"Bash"`, `{"command":"turn.exe begin x | head"}`) + found},
+		{"begin in a substitution", head + use(`"a"`, `"Bash"`, `{"command":"turn.exe begin \"$(./next.sh)\""}`) + found},
+		{"begin of another program", head + use(`"a"`, `"Bash"`, `{"command":"./return.exe begin x"}`) + found},
+		{"begin of another schedule", head + use(`"a"`, `"Bash"`, `{"command":"turn.exe begin x ai-org-next-case-2"}`) + found},
+		{"begin as a comment", head + use(`"a"`, `"Bash"`, `{"command":"# turn.exe begin x"}`) + found},
+		{"unreadable result before a begin", head + use(`"a"`, `"Bash"`, `{"command":"ls"}`) + line(user, "", `[{"type":"tool_result","tool_use_id":"a","content":[null]}]`) + second},
 		{"a second scheduled start before the begin", head + head + begin + found},
 		{"a second scheduled start", head + begin + found + head + second},
 		{"a second scheduled start that is broken", head + begin + found + `{"type":"user","message":{"content":"<scheduled-task name=`},
@@ -127,15 +143,20 @@ func TestClaudeRunHidesNothing(t *testing.T) {
 	}{
 		{"the first begin counts", head + begin + found + second, Go, true},
 		{"no begin", head + use(`"a"`, `"Bash"`, `{"command":"ls"}`) + answer(`"a"`, "x"), "", true},
-		{"single quotes", head + use(`"a"`, `"PowerShell"`, `{"command":"& 'C:/t/turn.exe' --config c begin x first"}`) + found + second, Go, true},
-		{"several lines", head + use(`"a"`, `"Bash"`, `{"command":"C:/t/turn.exe --config c \\\n begin x first"}`) + found + second, Go, true},
+		{"single quotes", head + use(`"a"`, `"PowerShell"`, `{"command":"& 'C:/t/turn.exe' --config c begin x ai-org-next-case"}`) + found + second, Go, true},
+		{"several lines", head + use(`"a"`, `"Bash"`, `{"command":"C:/t/turn.exe --config c \\\n begin x ai-org-next-case"}`) + found + second, Go, true},
 		{"the first begin has no result", head + begin + second, "", true},
 		{"another tool with another command", head + use(`"c"`, `"x"`, `{"command":["y"]}`) + begin + found, Go, true},
 		{"text of the user", line(user, "", `"x"`) + begin + found, "", false},
 		{"picture of the user", line(user, "", `[{"type":"image"}]`) + begin + found, "", false},
 		{"late result", head + begin + strings.Replace(found, "T01:00:00Z", "T01:02:01Z", 1), "", true},
-		{"broken line after the outcome", head + begin + found + "{x\n", Go, true},
 		{"the schedule is only quoted later", head + begin + found + answer(`"z"`, "<scheduled-task name="), Go, true},
+		{"python", head + use(`"a"`, `"Bash"`, `{"command":"PYTHONUTF8=1 python \"C:/a b/turn.py\" begin k7m2q9xd"}`) + found, Go, true},
+		{"session from a variable", head + use(`"a"`, `"Bash"`, `{"command":"\"C:/t/turn.exe\" --config \"C:/t/config.json\" begin \"${CLAUDE_CODE_SESSION_ID:0:8}\" ai-org-next-case"}`) + found, Go, true},
+		{"two blocks as result", head + begin + line(user, "", `[{"type":"tool_result","tool_use_id":"a","content":[{"type":"text","text":"WAIT x"},{"type":"text","text":"GO {\"item\":\"P1\"}"}]}]`), "", true},
+		{"result with a picture", head + begin + line(user, "", `[{"type":"tool_result","tool_use_id":"a","content":[{"type":"text","text":"WAIT x"},{"type":"image"}]}]`), "", true},
+		{"block of an unknown kind as result", head + begin + line(user, "", `[{"type":"tool_result","tool_use_id":"a","content":[{"type":"x","text":"WAIT x"}]}]`), "", true},
+		{"failed command", head + begin + strings.Replace(found, `"tool_use_id"`, `"is_error":true,"tool_use_id"`, 1), "", true},
 		{"side conversation", line(user, `,"isSidechain":true,"agentId":"a"`, "null"), "", false},
 	} {
 		a, ok, err := ClaudeRun(strings.NewReader(x.log))
@@ -275,6 +296,15 @@ func TestCodexRunNamesOneAutomation(t *testing.T) {
 	}
 	if _, _, _, err := CodexRun(strings.NewReader(meta + codexStart(cron, "0001-01-01T00:00:00Z") + id)); err == nil {
 		t.Fatal("a start without its time")
+	}
+}
+
+// An escape in a name must not hide a start of an automation.
+func TestCodexRunReadsEscapes(t *testing.T) {
+	plain := codexLog("user", target)
+	log := plain + strings.ReplaceAll(codexStart("automation_cron_scheduled", "2026-12-28T02:00:00Z"), "task_started", `task\u005fstarted`)
+	if _, by, _, err := CodexRun(strings.NewReader(log)); err != nil || by != "?" {
+		t.Fatalf("%q %v", by, err)
 	}
 }
 
@@ -453,6 +483,25 @@ func TestPredictionAfterTheLaunch(t *testing.T) {
 		p[3].Millis = millis
 		if c := judge(p, a, now, 0); c.Passed {
 			t.Errorf("%d: %+v", millis, c)
+		}
+	}
+}
+
+// The time is cut nowhere, or a prediction could end after the launch unseen.
+func TestCheckEndsInTime(t *testing.T) {
+	for part, millis := range map[time.Duration]int64{0: 0, 1: 1, 800 * time.Microsecond: 1, time.Millisecond: 1, time.Millisecond + 1: 2} {
+		at, calls := time.Now(), 0
+		r := Check(Config{}, func() time.Time {
+			if calls++; calls == 1 {
+				return at
+			}
+			return at.Add(part)
+		}, closed)
+		if r.Millis != millis {
+			t.Errorf("%v: %d", part, r.Millis)
+		}
+		if !(Record{At: at, Millis: r.Millis}).sound(nil, at.Add(part)) {
+			t.Errorf("%v: a check that just ended is sound", part)
 		}
 	}
 }
