@@ -21,7 +21,8 @@ var errLegacy = errors.New("the old Python code changed: run python tools/check.
 // legacyDigest names the committed content of the old code. Object names do not
 // depend on line endings. Uncommitted changes there have no name and are refused.
 func legacyDigest(root string) (string, error) {
-	folders := []string{"--", "hub", "extensions", "tools"}
+	// The tests in hub also load legacy/forward.py.
+	folders := []string{"--", "hub", "extensions", "tools", "legacy"}
 	git := func(args ...string) ([]byte, error) {
 		cmd := exec.Command("git", append(args, folders...)...)
 		cmd.Dir = root

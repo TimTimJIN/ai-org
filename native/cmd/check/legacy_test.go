@@ -35,7 +35,7 @@ func TestLegacyPin(t *testing.T) {
 	if _, err := legacyDigest(root); err == nil {
 		t.Fatal("a checkout without the old code passed")
 	}
-	for _, name := range []string{"hub/a.py", "extensions/b.py", "tools/test_c.py"} {
+	for _, name := range []string{"hub/a.py", "extensions/b.py", "tools/test_c.py", "legacy/forward.py"} {
 		write(name, "one")
 	}
 	commit()
@@ -48,7 +48,7 @@ func TestLegacyPin(t *testing.T) {
 	if err := legacyUnchanged(root, pin); err != nil {
 		t.Fatal("other files count:", err)
 	}
-	for _, name := range []string{"hub/a.py", "extensions/b.py", "tools/test_c.py", "hub/new.py"} {
+	for _, name := range []string{"hub/a.py", "extensions/b.py", "tools/test_c.py", "legacy/forward.py", "hub/new.py"} {
 		write(name, "two")
 		if err := legacyUnchanged(root, pin); !errors.Is(err, errLegacy) {
 			t.Fatal("uncommitted", name, err)

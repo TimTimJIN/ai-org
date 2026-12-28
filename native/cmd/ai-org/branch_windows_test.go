@@ -412,6 +412,9 @@ func branchKilled(t *testing.T, f *branchRepo) {
 	// taskkill also fails when a child ended by itself in the meantime. What counts
 	// is the program: it cannot end before the hold is removed, except by this.
 	b, killed := exec.Command("taskkill", "/T", "/F", "/PID", strconv.Itoa(dying.Process.Pid)).CombinedOutput()
+	if killed != nil && dying.Process.Kill() == nil {
+		t.Fatal("taskkill left the program running", killed, string(b))
+	}
 	if dying.Wait() == nil {
 		t.Fatal("the program was not stopped", killed, string(b))
 	}
