@@ -79,6 +79,9 @@ func standalone() {
 		}
 	}
 	fmt.Println("Standalone PATH checked; Python launchers unavailable")
+	checkEmbeddedCheckout()
+	run("../turn", "", 0, "go", "vet", "./...")
+	fmt.Print("Turn module: ", run("../turn", "", 0, "go", "test", "-count=1", "./..."))
 	if err := legacyUnchanged("..", legacyPin); err != nil {
 		panic(err)
 	}

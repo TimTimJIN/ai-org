@@ -3,10 +3,12 @@
 package editing
 
 import (
+	"ai-org/native/internal/casestore"
 	"bufio"
 	"bytes"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -81,7 +83,7 @@ func compareCorpus(t *testing.T, parallel bool) {
 	if parallel {
 		observer = openCase(t, base)
 	}
-	readBusy, writeBusy := 0, 0
+
 	digest := sha256.New()
 	lines := bufio.NewScanner(io.TeeReader(stream, digest))
 	lines.Buffer(make([]byte, 65536), 4<<20)
@@ -133,13 +135,8 @@ func compareCorpus(t *testing.T, parallel bool) {
 			go func() { seenView <- invoke(observer, view) }()
 			outcome = invoke(m, q)
 			concurrent := <-seenView
-			if outcome["error"] == "busy" {
-				writeBusy++
-			}
-			if concurrent["error"] == "busy" {
-				readBusy++
-			} else if !reflect.DeepEqual(initial, concurrent) && !reflect.DeepEqual(invoke(observer, view), concurrent) {
-				t.Fatal("intermediate snapshot", id)
+			if issue := snapshotIssue(initial, concurrent, outcome, func() object { return invoke(observer, view) }); issue != "" {
+				t.Fatalf("%s: %s", id, issue)
 			}
 		} else {
 			outcome = invoke(m, q)
@@ -190,14 +187,12 @@ func compareCorpus(t *testing.T, parallel bool) {
 		}
 	}
 	must(lines.Err())
-	if parallel {
-		t.Logf("read busy=%d, write busy=%d", readBusy, writeBusy)
-	}
+
 	t.Logf("unique=%d mismatches=%d operations=%v", len(seen), n, ops)
 	if fmt.Sprintf("%X", digest.Sum(nil)) != "357723DE9ABF04C1F559A184F33FA3C0C699DD39BFD3AE0F81909E9CF4CC5C12" {
 		t.Fatal("corpus.jsonl differs from P1-31")
 	}
-	if readBusy+writeBusy != 0 || n != 0 || len(seen) != 4437 || len(ops) != 7 {
+	if n != 0 || len(seen) != 4437 || len(ops) != 7 {
 		t.Fail()
 	}
 }
@@ -294,10 +289,13 @@ func invoke(m *Manager, q operation) object {
 		panic("unexpected operation")
 	}
 	if e != nil {
+		if errors.Is(e, casestore.ErrBusy) {
+			return object{"error": "gate-timeout"}
+		}
 		if f, ok := e.(*failure); ok {
 			return object{"error": f.kind}
 		}
-		return object{"error": e.Error()}
+		return object{"error": "unexpected-store-error"}
 	}
 	var view any
 	if b != nil {
@@ -308,4 +306,63 @@ func invoke(m *Manager, q operation) object {
 		view = v
 	}
 	return object{"view": view, "token": token, "error": nil}
+}
+
+// Never include control, owner, token or a raw OS error in the diagnostic.
+func snapshotIssue(initial, concurrent, outcome object, after func() object) string {
+	failure := func(phase string, v object) string {
+		switch v["error"] {
+		case "gate-timeout", "busy":
+			return phase + " gate timeout"
+		case "unexpected-store-error":
+			return phase + " store error"
+		}
+		return ""
+	}
+	if why := failure("before", initial); why != "" {
+		return why
+	}
+	if why := failure("write", outcome); why != "" {
+		return why
+	}
+	if why := failure("read", concurrent); why != "" {
+		return why
+	}
+	if reflect.DeepEqual(initial, concurrent) {
+		return ""
+	}
+	final := after()
+	if why := failure("after", final); why != "" {
+		return why
+	}
+	if reflect.DeepEqual(final, concurrent) {
+		return ""
+	}
+	return "intermediate snapshot"
+}
+
+func TestSnapshotIssue(t *testing.T) {
+	m, base := fixture(t)
+	observer := openCase(t, base)
+	var blocked object
+	must(m.store.WithLock(func() error {
+		blocked = invoke(observer, operation{Op: "view"})
+		return nil
+	}))
+	old, next, mixed := object{"view": "old"}, object{"view": "next"}, object{"view": "private"}
+	for _, test := range []struct {
+		a, b, w, c object
+		want       string
+	}{
+		{old, old, nil, next, ""}, {old, next, nil, next, ""}, {old, mixed, nil, next, "intermediate snapshot"},
+		{blocked, old, nil, next, "before gate timeout"}, {old, blocked, nil, next, "read gate timeout"},
+		{old, old, blocked, next, "write gate timeout"}, {old, next, nil, blocked, "after gate timeout"},
+		{old, object{"error": "unexpected-store-error"}, nil, next, "read store error"},
+	} {
+		got := snapshotIssue(test.a, test.b, test.w, func() object { return test.c })
+		t.Logf("classification=%q", got)
+		if got != test.want {
+			t.Fatal(got, test.want)
+		}
+	}
 }

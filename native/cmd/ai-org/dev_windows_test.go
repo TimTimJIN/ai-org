@@ -51,7 +51,10 @@ func TestDevLifecycle(t *testing.T) {
 		check(t, os.WriteFile(filepath.Join(hooks, name), []byte(src), 0700))
 	}
 	git(true, "config", "--local", "core.hooksPath", hooks)
-	check(t, os.WriteFile("STATUS.md", []byte("更新: "+time.Now().Format("2006-01-02")), 0600))
+	const day = "2006-01-02"
+	// Start from the preceding day so the rollover path runs in every suite.
+	recorded := time.Now().AddDate(0, 0, -1).Format(day)
+	check(t, os.WriteFile("STATUS.md", []byte("更新: "+recorded), 0600))
 	git(true, "add", "STATUS.md")
 	// Run the real pre-push hook without configuring a remote or sending data.
 	prePush := func(want bool) {
@@ -116,7 +119,32 @@ func TestDevLifecycle(t *testing.T) {
 	dev(false, "finish", "--case-status-unchanged")
 	check(t, os.Remove("untracked"))
 	dev(false, "finish")
-	dev(true, "finish", "--case-status-unchanged")
+	finish := func() error {
+		return run([]string{"dev", "finish", "--case-status-unchanged"}, &bytes.Buffer{})
+	}
+	const stale = "STATUS.md の更新日を確認してください。"
+	if err := finish(); err == nil || err.Error() != stale {
+		t.Fatalf("expected stale date refusal, got %v", err)
+	}
+	command(t, "guard", id)
+	for attempt := 0; ; attempt++ {
+		started := time.Now()
+		recorded = started.Format(day)
+		check(t, os.WriteFile("STATUS.md", []byte("更新: "+recorded), 0600))
+		git(true, "add", "STATUS.md")
+		git(true, "commit", "-m", "refresh fixture date")
+		dev(false, "finish")
+		err := finish()
+		now := time.Now()
+		t.Logf("fixture start=%s end=%s retries=%d", started.Format(time.RFC3339Nano), now.Format(time.RFC3339Nano), attempt)
+		if err == nil {
+			break
+		}
+		if err.Error() != stale || !validRollover(started, now, attempt) {
+			t.Fatal(err)
+		}
+		command(t, "guard", id)
+	}
 	dev(false, "git-guard", "commit")
 	prePush(false)
 	if _, e := os.Stat(token); !os.IsNotExist(e) {
@@ -125,6 +153,26 @@ func TestDevLifecycle(t *testing.T) {
 	t.Run("StableFinish", func(t *testing.T) {
 		testStableFinish(t, exe, guardSource, id, token)
 	})
+}
+func validRollover(start, end time.Time, attempt int) bool {
+	elapsed := end.Sub(start)
+	wall := end.Round(0).Sub(start.Round(0))
+	return attempt == 0 && elapsed > 0 && elapsed < 5*time.Minute && (wall-elapsed).Abs() < time.Second && start.AddDate(0, 0, 1).Format(time.DateOnly) == end.Format(time.DateOnly)
+}
+
+func TestFixtureRollover(t *testing.T) {
+	start := time.Date(2026, 12, 31, 23, 59, 59, 0, time.FixedZone("JST", 9*3600))
+	for _, tc := range []struct {
+		delta   time.Duration
+		attempt int
+		want    bool
+	}{
+		{2 * time.Second, 0, true}, {time.Millisecond, 0, false}, {-time.Second, 0, false}, {24 * time.Hour, 0, false}, {2 * time.Second, 1, false},
+	} {
+		if validRollover(start, start.Add(tc.delta), tc.attempt) != tc.want {
+			t.Fatal(tc)
+		}
+	}
 }
 func TestClaudeGuard(t *testing.T) {
 	id, _ := setup(t)
