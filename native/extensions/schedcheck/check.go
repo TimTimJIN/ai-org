@@ -47,8 +47,10 @@ type State struct {
 	Turns        []Turn // Also those that ran out.
 	Queue        []Row
 	GeminiUsable bool
-	GeminiUntil  time.Time // Zero if no time is recorded.
-	EditHeld     string    // Who holds the parent case: Claude Code, Codex or other.
+	// GeminiUnchecked means that nobody can tell whether the app is open.
+	GeminiUnchecked bool
+	GeminiUntil     time.Time // Zero if no time is recorded.
+	EditHeld        string    // Who holds the parent case: Claude Code, Codex or other.
 }
 
 type Verdict struct {
@@ -77,7 +79,7 @@ func (s State) key(reason string) string {
 	for _, r := range s.Queue {
 		facts = append(facts, fmt.Sprint("row ", r.Item, r.Case, r.Area, r.Lead, r.State, r.Wait, r.Tries > 1, r.Held, r.Finished))
 	}
-	facts = append(facts, fmt.Sprint(s.Now.Before(s.Reset), s.Percent, s.GeminiUsable))
+	facts = append(facts, fmt.Sprint(s.Now.Before(s.Reset), s.Percent, s.GeminiUsable, s.GeminiUnchecked))
 	return fmt.Sprintf("%x", sha256.Sum256([]byte(strings.Join(facts, "\n"))))[:12]
 }
 
@@ -161,7 +163,11 @@ func (s State) Claude(task string, second bool) Verdict {
 		if r.Lead != "claude" || r.Held || busy(r) || r.State != "ready" && !(r.State == "autopilot" && r.Finished) {
 			continue
 		}
-		if r.State == "ready" && r.Wait == "gemini" && !s.GeminiUsable {
+		gemini := r.State == "ready" && r.Wait == "gemini"
+		if gemini && s.GeminiUnchecked {
+			return s.verdict(task, Unknown, "gemini_unchecked", "", time.Time{})
+		}
+		if gemini && !s.GeminiUsable {
 			hidden = true
 		} else if r.Tries >= 2 {
 			given[r.Item] = true

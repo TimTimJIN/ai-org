@@ -25,25 +25,44 @@ func TestClaudeRun(t *testing.T) {
 		{start, begin, `"ERROR x"`, "", ""},
 		{start, "ls", `"GO {}"`, "", ""},
 	} {
-		a, ok, err := ClaudeRun(strings.NewReader(conversation(x.first, x.command, x.result) + `{"half`))
+		a, ok, err := ClaudeRun(strings.NewReader(conversation(x.first, x.command, x.result)))
 		if err != nil || !ok || a.Task != one || a.Session != "s1" || a.Outcome != x.outcome || a.Item != x.item {
 			t.Fatalf("%+v: %+v %v %v", x, a, ok, err)
 		}
+	}
+	if _, _, err := ClaudeRun(strings.NewReader("{broken\n" + conversation(start, begin, `"GO {}"`))); err == nil {
+		t.Fatal("a broken line proves nothing")
 	}
 	if _, ok, _ := ClaudeRun(strings.NewReader(conversation("see "+start, begin, `"GO {}"`))); ok {
 		t.Fatal("a conversation of the user is no scheduled run")
 	}
 }
 
+const target = "a595a5a5-65d5-4170-a048-13020ede00d1"
+
+func codexLog(trigger, id string) string {
+	return fmt.Sprintf(`{"type":"session_meta","timestamp":"2026-12-28T01:00:00Z","payload":{"id":"c1"}}
+{"type":"event_msg","timestamp":"2026-12-28T01:00:01Z","payload":{"type":"task_started","turn_attribution":{"turn_trigger":%q}}}
+{"type":"response_item","timestamp":"2026-12-28T01:00:01Z","payload":{"type":"message","content":[{"text":"Automation ID: 00000000-0000-0000-0000-000000000000"}]}}
+{"type":"response_item","timestamp":"2026-12-28T01:00:01Z","payload":{"type":"function_call_output","name":"automation_run","namespace":"agent","output":%q}}
+`, trigger, id)
+}
+
 func TestCodexRun(t *testing.T) {
-	log := `{"type":"session_meta","timestamp":"2026-12-28T01:00:00Z","payload":{"id":"c1"}}
-{"type":"event_msg","timestamp":"2026-12-28T01:00:01Z","payload":{"type":"task_started","turn_attribution":{"turn_trigger":"%s"}}}
-`
-	if a, ok, err := CodexRun(strings.NewReader(fmt.Sprintf(log, "automation_cron_scheduled"))); err != nil || !ok || a.Session != "c1" || a.Task != CodexTask {
-		t.Fatal(a, ok, err)
+	for _, x := range []struct{ trigger, output, by string }{
+		{"automation_cron_scheduled", "Automation: x\nAutomation ID: " + target + "\nAutomation memory: y", target},
+		{"automation_cron_scheduled", "x", "?"},
+		{"composer", "Automation ID: " + target, ""},
+	} {
+		a, by, err := CodexRun(strings.NewReader(codexLog(x.trigger, x.output)))
+		if err != nil || by != x.by || a.Session != "c1" || a.Outcome != "" {
+			t.Fatal(x, a, by, err)
+		}
 	}
-	if _, ok, _ := CodexRun(strings.NewReader(fmt.Sprintf(log, "user"))); ok {
-		t.Fatal("not scheduled")
+	for _, bad := range []string{"", "{x\n"} {
+		if _, _, err := CodexRun(strings.NewReader(bad)); err == nil {
+			t.Fatal("no record")
+		}
 	}
 	work, err := Ledger(strings.NewReader(`{"item":"P2-1","model":"Codex","event":"start","at":"2026-12-28T10:00:00+09:00"}
 {"item":"P2-1","model":"Codex","event":"end","at":"2026-12-28T10:01:00+09:00"}
@@ -52,62 +71,181 @@ func TestCodexRun(t *testing.T) {
 	if err != nil || len(work) != 1 || work[0].Item != "P2-1" {
 		t.Fatal(work, err)
 	}
+	if _, err := Ledger(strings.NewReader("{x\n")); err == nil {
+		t.Fatal("broken ledger")
+	}
 }
 
-func shadow(gos, waits int, every time.Duration) (records []Record, runs []Actual) {
+func TestSettle(t *testing.T) {
+	at := time.Date(2026, 12, 28, 10, 0, 0, 0, time.UTC)
+	part := func(task string, from, to int) Session {
+		return Session{Actual: Actual{Task: task, At: at.Add(time.Duration(from) * time.Minute)}, End: at.Add(time.Duration(to) * time.Minute)}
+	}
+	all := []Session{part(CodexTask, 0, 5), part(CodexTask, 10, 15), part("", 12, 40), part("", 50, 55), part(CodexTask, 60, 65), part("", 70, 80), part(CodexTask, 75, 85), part(CodexTask, 78, 90)}
+	Settle(all, []Work{{"P1", at.Add(time.Minute)}, {"P2", at.Add(13 * time.Minute)}, {"P3", at.Add(52 * time.Minute)}, {"P4", at.Add(2 * time.Hour)}, {"P5", at.Add(76 * time.Minute)}, {"P6", at.Add(82 * time.Minute)}})
+	if all[0].Outcome != Go || all[0].Item != "P1" {
+		t.Fatal("the only conversation at that time")
+	}
+	for _, s := range all[1:] {
+		if s.Outcome != "" {
+			t.Fatalf("neither a shared time nor silence shows an outcome: %+v", s)
+		}
+	}
+}
+
+func said(kind string, at time.Time) Verdict {
+	v := Verdict{Task: one, Verdict: kind, Launch: kind == Go || kind == Unknown}
+	if kind == Wait {
+		until := at.Add(20 * time.Minute)
+		v.Until, v.Recheck = &until, &until
+	}
+	return v
+}
+
+// shadow makes runs with a right prediction each. The last one is just before now.
+func shadow(gos, waits int, every time.Duration) (records []Record, runs []Actual, now time.Time) {
 	at := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
 	for i := range gos + waits {
 		kind := Go
 		if i >= gos {
 			kind = Wait
 		}
-		records = append(records, Record{At: at, Verdicts: []Verdict{{Task: one, Verdict: kind}}})
-		runs = append(runs, Actual{Task: one, Outcome: kind, At: at.Add(10 * time.Second)})
+		records = append(records, Record{At: at, Verdicts: []Verdict{said(kind, at)}})
+		runs = append(runs, Actual{Task: one, Session: fmt.Sprint(i), Outcome: kind, At: at.Add(10 * time.Second)})
+		now = at.Add(time.Minute)
 		at = at.Add(every)
 	}
 	return
 }
 
+func judge(records []Record, runs []Actual, now time.Time, unreadable int) Compared {
+	good, h := Examine(records, 0, []string{one}, now)
+	return Compare(Evidence{Tasks: []string{one}, Records: good, Health: h, Runs: runs, Unreadable: map[string]int{one: unreadable}, Now: now})[0]
+}
+
 func TestCompare(t *testing.T) {
-	check := func(name string, want bool, change func([]Record, []Actual) ([]Record, []Actual)) {
-		t.Helper()
-		records, runs := change(shadow(40, 60, 2*time.Hour))
-		got := Compare(records, runs)
-		if len(got) != 1 || got[0].Passed != want {
-			t.Fatalf("%s: %+v", name, got)
+	type world struct {
+		p   []Record
+		a   []Actual
+		now time.Time
+		bad int
+	}
+	set := func(w *world, i int, kind string) { w.p[i].Verdicts[0] = said(kind, w.p[i].At) }
+	for _, x := range []struct {
+		name   string
+		pass   bool
+		open   string // The only thing that is open.
+		change func(*world)
+	}{
+		{"all met", true, "", func(w *world) {}},
+		{"5% unknown", true, "", func(w *world) {
+			for i := range 5 {
+				set(w, 50+i, Unknown)
+			}
+		}},
+		{"6% unknown", false, "不明が5%超", func(w *world) {
+			for i := range 6 {
+				set(w, 50+i, Unknown)
+			}
+		}},
+		{"39 with work", false, "実GO 39/40件", func(w *world) { w.p, w.a = w.p[1:], w.a[1:] }},
+		{"missed work", false, "見逃し1件", func(w *world) { set(w, 3, Wait) }},
+		{"hold instead of work", false, "見逃し1件", func(w *world) { set(w, 3, Hold) }},
+		{"work withheld from the second schedule", false, "起動見送り1件", func(w *world) {
+			w.p[3].Verdicts[0].Launch, w.p[3].Verdicts[0].Reason = false, "second_needs_two"
+		}},
+		{"waits said to be work", false, "待機検出が8割未満", func(w *world) {
+			for i := range 13 {
+				set(w, 50+i, Go)
+			}
+		}},
+		{"one run without a prediction", false, "予測のない回1件", func(w *world) { w.p = append(w.p[:50:50], w.p[51:]...) }},
+		{"prediction too old", false, "予測のない回1件", func(w *world) { w.a[50].At = w.a[50].At.Add(3 * time.Minute) }},
+		{"wait ended before the run", false, "予測のない回1件", func(w *world) {
+			end := w.p[50].At.Add(5 * time.Second)
+			w.p[50].Verdicts[0].Until, w.p[50].Verdicts[0].Recheck = &end, &end
+		}},
+		{"one prediction for two runs", false, "予測のない回1件", func(w *world) {
+			extra := w.a[50]
+			extra.Session, extra.At = "extra", extra.At.Add(time.Second)
+			w.a = append(w.a, extra)
+		}},
+		{"outcome not shown", false, "結果の分からない回1件", func(w *world) { w.a[70].Outcome = "" }},
+		{"still running", true, "", func(w *world) {
+			w.a = append(w.a, Actual{Task: one, Session: "now", Running: true, At: w.now})
+		}},
+		{"same conversation twice", false, "重複した実績1件", func(w *world) { w.a = append(w.a, w.a[60]) }},
+		{"unreadable run", false, "読めない実績1件", func(w *world) { w.bad = 1 }},
+		{"no run for a day", false, "最後の照合から24時間", func(w *world) {
+			w.now = w.now.Add(25 * time.Hour)
+			at := w.now.Add(-time.Minute)
+			w.p = append(w.p, Record{At: at, Verdicts: []Verdict{said(Go, at)}})
+		}},
+		{"check silent", false, "予測が1時間以上止まっている", func(w *world) { w.now = w.now.Add(2 * time.Hour) }},
+		{"invalid prediction", false, "無効な予測1件", func(w *world) {
+			at := w.p[50].At.Add(time.Minute)
+			w.p = append(w.p, Record{At: at, Verdicts: []Verdict{{Task: one, Verdict: Wait}}})
+		}},
+		{"prediction from the future", false, "無効な予測1件", func(w *world) {
+			at := w.now.Add(time.Hour)
+			w.p = append(w.p, Record{At: at, Verdicts: []Verdict{said(Go, at)}})
+		}},
+		{"same prediction twice", false, "重複した予測1件", func(w *world) { w.p = append(w.p, w.p[60]) }},
+	} {
+		w := world{}
+		w.p, w.a, w.now = shadow(40, 60, 2*time.Hour)
+		x.change(&w)
+		c := judge(w.p, w.a, w.now, w.bad)
+		if c.Passed != x.pass {
+			t.Fatalf("%s: %+v", x.name, c)
+		}
+		if !x.pass && !strings.Contains(strings.Join(c.Open, "\n"), x.open) {
+			t.Fatalf("%s: %v", x.name, c.Open)
 		}
 	}
-	check("all met", true, func(p []Record, a []Actual) ([]Record, []Actual) { return p, a })
-	check("39 with work", false, func(p []Record, a []Actual) ([]Record, []Actual) { return p[1:], a[1:] })
-	check("missed work", false, func(p []Record, a []Actual) ([]Record, []Actual) { p[3].Verdicts[0].Verdict = Wait; return p, a })
-	check("hold instead of work", false, func(p []Record, a []Actual) ([]Record, []Actual) { p[3].Verdicts[0].Verdict = Hold; return p, a })
-	check("5% unknown", true, func(p []Record, a []Actual) ([]Record, []Actual) {
-		for i := range 5 {
-			p[50+i].Verdicts[0].Verdict = Unknown
-		}
-		return p, a
-	})
-	check("6% unknown", false, func(p []Record, a []Actual) ([]Record, []Actual) {
-		for i := range 6 {
-			p[50+i].Verdicts[0].Verdict = Unknown
-		}
-		return p, a
-	})
-	// A check that stopped working shows as runs without a prediction.
-	check("check broken", false, func(p []Record, a []Actual) ([]Record, []Actual) { return p[:90], a })
-	check("waits said to be work", false, func(p []Record, a []Actual) ([]Record, []Actual) {
-		for i := range 13 {
-			p[50+i].Verdicts[0].Verdict = Go
-		}
-		return p, a
-	})
-	check("outcome not shown", false, func(p []Record, a []Actual) ([]Record, []Actual) { a[70].Outcome = ""; return p, a })
-	records, runs := shadow(40, 60, time.Hour)
-	if got := Compare(records, runs); got[0].Passed {
-		t.Fatal("less than 7 days")
+	if c := judge(shadowAll(40, 60, time.Hour)); c.Passed || c.Open[0] != "7日未満" {
+		t.Fatalf("%+v", c)
 	}
-	if Compare(nil, runs) != nil {
-		t.Fatal("no prediction, no result")
+	if c := judge(nil, nil, time.Now(), 0); c.Passed {
+		t.Fatal("no evidence")
+	}
+}
+
+func shadowAll(gos, waits int, every time.Duration) ([]Record, []Actual, time.Time, int) {
+	p, a, now := shadow(gos, waits, every)
+	return p, a, now, 0
+}
+
+// The first review of Codex: 200 hours in steps of 5, 40 runs with work that
+// were all held back, and one right wait.
+func TestWithheldWorkNeverPasses(t *testing.T) {
+	p, a, now := shadow(40, 1, 5*time.Hour)
+	if c := judge(p, a, now, 0); !c.Passed {
+		t.Fatalf("the same runs with launch must pass: %+v", c)
+	}
+	for i := range 40 {
+		p[i].Verdicts[0].Launch, p[i].Verdicts[0].Reason = false, "second_needs_two"
+	}
+	if c := judge(p, a, now, 0); c.Passed || c.Withheld != 40 || c.Missed != 0 {
+		t.Fatalf("%+v", c)
+	}
+}
+
+func TestExamineFailedChecks(t *testing.T) {
+	at := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	var p []Record
+	for i := range 3 {
+		if _, h := Examine(p, 0, []string{one}, at.Add(time.Hour)); i > 0 && !h.Working {
+			t.Fatalf("%d: %+v", i, h)
+		}
+		when := at.Add(time.Duration(i) * time.Minute)
+		p = append(p, Record{At: when, Error: "unreadable", Verdicts: []Verdict{said(Unknown, when)}})
+	}
+	if _, h := Examine(p, 0, []string{one}, at.Add(time.Hour)); h.Working || h.Errors != 3 {
+		t.Fatalf("%+v", h)
+	}
+	if _, h := Examine(p[:1], 1, []string{one}, at.Add(time.Hour)); h.Working {
+		t.Fatal("unreadable line")
 	}
 }
 
@@ -122,7 +260,7 @@ func TestSummarize(t *testing.T) {
 		run(CodexTask, Wait, "", 0, time.Minute, 5),
 	}, []Logged{{"P1", "失敗：x", at}, {"P1", "待ち：x", at}, {"P9", "失敗：x", at}}, time.UTC)
 	c := d.Days[0]
-	if len(d.Days) != 2 || c.Runs != 4 || c.Work != 2 || *c.WaitRate < 0.33 || *c.WaitRate > 0.34 || c.Tokens != (Tokens{22, 44, 66, 88}) || !c.Changed {
+	if len(d.Days) != 2 || c.Runs != 4 || c.Work != 2 || c.Unknown != 1 || *c.WaitLeast != 0.25 || *c.WaitMost != 0.5 || c.Tokens != (Tokens{22, 44, 66, 88}) || !c.Changed {
 		t.Fatalf("%+v", d.Days)
 	}
 	if x := d.Days[1]; x.PerWork != nil || x.Changed || x.Agent != "Codex" {

@@ -15,6 +15,7 @@ import (
 type Actual struct {
 	Task, Session, Outcome, Item string
 	At                           time.Time
+	Running                      bool // It may still show its outcome.
 }
 
 var (
@@ -22,13 +23,19 @@ var (
 	beginCall = regexp.MustCompile(`turn\.(?:exe|py)"?\s.*\bbegin\s`)
 )
 
-// eachLine skips what is not JSON, such as a line still being written.
+// eachLine fails on a line that is not JSON, because the record then proves
+// nothing. A last line without its end may still be being written.
 func eachLine(r io.Reader, use func([]byte) bool) error {
 	br := bufio.NewReaderSize(r, 1<<16)
 	for {
 		line, err := br.ReadBytes('\n')
-		if len(line) > 0 && !use(line) {
-			return nil
+		if len(bytes.TrimSpace(line)) > 0 {
+			if !json.Valid(line) {
+				return errRecord
+			}
+			if !use(line) {
+				return nil
+			}
 		}
 		if err == io.EOF {
 			return nil
@@ -116,9 +123,12 @@ func outcome(out string) (kind, item string) {
 	return "", ""
 }
 
-// CodexRun tells whether a conversation of Codex was started by its schedule.
-// Its start is the time of the first record. The outcome is not in the record.
-func CodexRun(r io.Reader) (a Actual, ok bool, err error) {
+var automation = regexp.MustCompile(`(?m)^Automation ID: ([0-9a-f-]{36})\r?$`)
+
+// CodexRun gives the start of any conversation of Codex, and which automation
+// started it. The name is empty for a conversation that no automation started,
+// and "?" if the record does not name the automation.
+func CodexRun(r io.Reader) (a Actual, by string, err error) {
 	n := 0
 	err = eachLine(r, func(line []byte) bool {
 		n++
@@ -126,22 +136,34 @@ func CodexRun(r io.Reader) (a Actual, ok bool, err error) {
 			Type      string
 			Timestamp time.Time
 			Payload   struct {
-				Id, Type         string
-				Turn_attribution struct{ Turn_trigger string }
+				Id, Type, Name, Namespace string
+				Turn_attribution          struct{ Turn_trigger string }
+				Output                    json.RawMessage
 			}
 		}
-		if len(line) > 1<<20 || !bytes.Contains(line, []byte(`"payload"`)) || json.Unmarshal(line, &o) != nil {
-			return n < 40
+		if json.Unmarshal(line, &o) != nil {
+			return n < 200
 		}
 		if o.Type == "session_meta" && a.Session == "" {
 			a = Actual{Task: CodexTask, Session: o.Payload.Id, At: o.Timestamp}
 		}
 		if o.Payload.Type == "task_started" {
-			ok = a.Session != "" && strings.HasPrefix(o.Payload.Turn_attribution.Turn_trigger, "automation")
+			if !strings.HasPrefix(o.Payload.Turn_attribution.Turn_trigger, "automation") {
+				return false
+			}
+			by = "?"
+		}
+		if by == "?" && o.Type == "response_item" && o.Payload.Type == "function_call_output" && o.Payload.Name == "automation_run" && o.Payload.Namespace == "agent" {
+			if m := automation.FindStringSubmatch(text(o.Payload.Output)); m != nil {
+				by = m[1]
+			}
 			return false
 		}
-		return n < 40
+		return n < 200
 	})
+	if err == nil && a.Session == "" {
+		err = errRecord
+	}
 	return
 }
 
@@ -163,4 +185,25 @@ func Ledger(r io.Reader) (out []Work, err error) {
 		return true
 	})
 	return
+}
+
+// Settle takes the outcome of the runs of Codex from the ledger, only if a
+// start fits one conversation of all of Codex and nothing else. The ledger does
+// not record a wait, so every other run keeps an unknown outcome.
+func Settle(all []Session, work []Work) {
+	for _, w := range work {
+		only := -1
+		for i, s := range all {
+			if !w.Start.Before(s.At) && !w.Start.After(s.End) {
+				if only >= 0 {
+					only = -2
+					break
+				}
+				only = i
+			}
+		}
+		if only >= 0 && all[only].Task == CodexTask {
+			all[only].Outcome, all[only].Item = Go, w.Item
+		}
+	}
 }

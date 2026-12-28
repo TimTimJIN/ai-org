@@ -1,0 +1,162 @@
+package main
+
+import (
+	"ai-org/native/extensions/schedcheck"
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+const (
+	id     = "case-00000000000000000000000000000000"
+	target = "a595a5a5-65d5-4170-a048-13020ede00d1"
+	other  = "11111111-65d5-4170-a048-13020ede00d1"
+)
+
+func put(t *testing.T, path, text string, at time.Time) {
+	t.Helper()
+	if err := errors.Join(os.MkdirAll(filepath.Dir(path), 0700), os.WriteFile(path, []byte(text), 0600), os.Chtimes(path, at, at)); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func claudeLog(session string, at time.Time, result string) string {
+	stamp := at.UTC().Format(time.RFC3339Nano)
+	return fmt.Sprintf(`{"type":"user","sessionId":%[1]q,"timestamp":%[2]q,"message":{"content":"<scheduled-task name=\"first\" file=\"x\">"}}
+{"type":"assistant","sessionId":%[1]q,"timestamp":%[2]q,"message":{"id":%[1]q,"model":"m","usage":{"input_tokens":1,"cache_read_input_tokens":2,"cache_creation_input_tokens":3,"output_tokens":4},"content":[{"type":"tool_use","id":"t","input":{"command":"turn.exe --config c begin x first"}}]}}
+{"type":"user","sessionId":%[1]q,"timestamp":%[2]q,"message":{"content":[{"type":"tool_result","tool_use_id":"t","content":%[3]q}]}}
+`, session, stamp, result)
+}
+
+func codexLog(session, automation string, at time.Time) string {
+	stamp := at.UTC().Format(time.RFC3339Nano)
+	return fmt.Sprintf(`{"type":"session_meta","timestamp":%[2]q,"payload":{"id":%[1]q}}
+{"type":"event_msg","timestamp":%[2]q,"payload":{"type":"task_started","turn_attribution":{"turn_trigger":"automation_cron_scheduled"}}}
+{"type":"response_item","timestamp":%[2]q,"payload":{"type":"function_call_output","name":"automation_run","namespace":"agent","output":"Automation ID: %[3]s"}}
+`, session, stamp, automation)
+}
+
+// world has nine days of a schedule that ran every two hours.
+func world(t *testing.T, now time.Time) (schedcheck.Config, options) {
+	t.Helper()
+	root := t.TempDir()
+	c := schedcheck.Config{Data: filepath.Join(root, "data"), Local: filepath.Join(root, "local"), RootCase: id, ChildCase: id}
+	if err := json.Unmarshal([]byte(`{"schedules":[{"name":"first"}]}`), &c); err != nil {
+		t.Fatal(err)
+	}
+	o := options{log: filepath.Join(root, "log.jsonl"), claude: filepath.Join(root, "claude"), codex: filepath.Join(root, "codex"), codexTask: target, days: 7, now: now}
+	var log bytes.Buffer
+	for i := range 108 {
+		at := now.Add(-time.Duration(i)*2*time.Hour - time.Minute)
+		v := schedcheck.Verdict{Task: "first", Verdict: schedcheck.Go, Launch: true}
+		result := `GO {"item":"P1"}`
+		if i%2 == 0 {
+			until := at.Add(20 * time.Minute)
+			v = schedcheck.Verdict{Task: "first", Verdict: schedcheck.Wait, Until: &until, Recheck: &until}
+			result = "REST x"
+		}
+		line, _ := json.Marshal(schedcheck.Record{At: at, Verdicts: []schedcheck.Verdict{v, {Task: schedcheck.CodexTask, Verdict: schedcheck.Unknown, Launch: true}}})
+		log.Write(append(line, '\n'))
+		name := fmt.Sprint("s", i)
+		put(t, filepath.Join(o.claude, name+".jsonl"), claudeLog(name, at.Add(10*time.Second), result), at.Add(10*time.Second))
+	}
+	put(t, o.log, log.String(), now)
+	put(t, filepath.Join(filepath.Dir(c.Folder()), "phase2-codex-runs.jsonl"), "", now)
+	if err := os.MkdirAll(filepath.Join(o.codex, "sessions"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	return c, o
+}
+
+func made(t *testing.T, c schedcheck.Config, o options) (r result) {
+	t.Helper()
+	var out bytes.Buffer
+	if err := errors.Join(report(c, o, &out), json.Unmarshal(out.Bytes(), &r)); err != nil {
+		t.Fatal(err)
+	}
+	return
+}
+
+func TestPeriodsAreSeparate(t *testing.T) {
+	now := time.Now()
+	c, o := world(t, now)
+	for _, days := range []int{1, 7} {
+		o.days = days
+		r := made(t, c, o)
+		if x := r.Compared[0]; !x.Passed || x.Runs != 108 || x.SpanHours < 200 {
+			t.Fatalf("days %d must not shorten the comparison: %+v", days, x)
+		}
+		if n := len(r.Daily.Days); n > days {
+			t.Fatalf("%d days in the totals of %d", n, days)
+		}
+	}
+	o.since = now.Add(-100 * time.Hour)
+	if x := made(t, c, o).Compared[0]; x.Passed || x.SpanHours > 100 {
+		t.Fatalf("%+v", x)
+	}
+}
+
+func TestLostEvidence(t *testing.T) {
+	now := time.Now()
+	c, o := world(t, now)
+	broken := filepath.Join(o.claude, "s50.jsonl")
+	put(t, broken, "{x\n", now.Add(-100*time.Hour))
+	if x := made(t, c, o).Compared[0]; x.Passed || x.Unreadable != 1 {
+		t.Fatalf("unreadable run: %+v", x)
+	}
+	put(t, broken, "", now)
+	raw, _ := os.ReadFile(o.log)
+	lines := bytes.SplitAfter(raw, []byte("\n"))
+	// The first lines are the latest ones: the check stopped two runs ago.
+	put(t, o.log, string(bytes.Join(lines[2:], nil)), now)
+	if r := made(t, c, o); r.Compared[0].Passed || r.Compared[0].Missing != 2 || r.Health.Working {
+		t.Fatalf("%+v %+v", r.Health, r.Compared[0])
+	}
+}
+
+func TestOnlyTheNamedAutomation(t *testing.T) {
+	now := time.Now()
+	c, o := world(t, now)
+	at := now.Add(-3 * time.Hour)
+	put(t, filepath.Join(o.codex, "sessions", "a.jsonl"), codexLog("a", target, at), at)
+	put(t, filepath.Join(o.codex, "sessions", "b.jsonl"), codexLog("b", other, at), at)
+	ledger := fmt.Sprintf("{\"item\":\"P1\",\"model\":\"Codex\",\"event\":\"start\",\"at\":%q}\n", at.Format(time.RFC3339Nano))
+	put(t, filepath.Join(filepath.Dir(c.Folder()), "phase2-codex-runs.jsonl"), ledger, now)
+	// Both ran at the start in the ledger, so it belongs to neither.
+	if x := made(t, c, o).Compared[1]; x.Runs != 1 || x.NotShown != 1 || x.GoRuns != 0 || x.Passed {
+		t.Fatalf("%+v", x)
+	}
+	put(t, filepath.Join(o.codex, "sessions", "c.jsonl"), codexLog("c", "?", at), at)
+	if x := made(t, c, o).Compared[1]; x.Unreadable != 1 {
+		t.Fatalf("an unnamed automation may be the one: %+v", x)
+	}
+}
+
+func TestHealthAndArguments(t *testing.T) {
+	root := t.TempDir()
+	config, log := filepath.Join(root, "c.json"), filepath.Join(root, "log.jsonl")
+	raw, _ := json.Marshal(map[string]any{"data": root, "local": root, "root_case": id, "child_case": id, "codex_hold": "x", "schedules": []any{map[string]any{"name": "first"}}})
+	put(t, config, string(raw), time.Now())
+	var out bytes.Buffer
+	if run([]string{"health", "-config", config, "-log", log}, &out) == nil || !strings.Contains(out.String(), `"working":false`) {
+		t.Fatal("no prediction yet")
+	}
+	if err := run([]string{"check", "-config", config, "-log", log, "-quiet"}, &out); err != nil {
+		t.Fatal(err)
+	}
+	out.Reset()
+	if err := run([]string{"health", "-config", config, "-log", log}, &out); err != nil {
+		t.Fatal(err, out.String())
+	}
+	for _, bad := range [][]string{nil, {"x", "-config", config}, {"report", "-config", config, "-codex", root}, {"report", "-config", config, "-codex", root, "-codex-task", "x"}, {"report", "-config", config, "-days", "0"}, {"report", "-config", config, "-since", "x"}} {
+		if run(bad, &out) == nil {
+			t.Fatal(bad)
+		}
+	}
+}

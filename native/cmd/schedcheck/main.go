@@ -17,6 +17,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
+	"slices"
 	"strings"
 	"time"
 )
@@ -30,7 +32,7 @@ func main() {
 
 func run(args []string, out io.Writer) error {
 	if len(args) == 0 {
-		return errors.New("check or report is needed")
+		return errors.New("check, health or report is needed")
 	}
 	f := flag.NewFlagSet(args[0], flag.ContinueOnError)
 	f.SetOutput(io.Discard)
@@ -39,12 +41,24 @@ func run(args []string, out io.Writer) error {
 	quiet := f.Bool("quiet", false, "print nothing, for a hook")
 	claude := f.String("claude", "", "folder of conversations of Claude Code")
 	codex := f.String("codex", "", "home of Codex")
-	days := f.Int("days", 7, "days to report")
+	codexTask := f.String("codex-task", "", "ID of the automation of Codex to compare")
+	days := f.Int("days", 7, "days of the daily totals")
+	since := f.String("since", "", "start of the comparison (RFC 3339), else the first prediction")
 	if err := f.Parse(args[1:]); err != nil {
 		return err
 	}
 	if f.NArg() != 0 || *days < 1 || *days > 60 {
 		return errors.New("invalid arguments")
+	}
+	o := options{log: *log, claude: *claude, codex: *codex, codexTask: *codexTask, days: *days, now: time.Now()}
+	if (o.codex == "") != (o.codexTask == "") || o.codexTask != "" && !uuid.MatchString(o.codexTask) {
+		return errors.New("-codex and the ID in -codex-task go together")
+	}
+	if *since != "" {
+		var err error
+		if o.since, err = time.Parse(time.RFC3339, *since); err != nil {
+			return err
+		}
 	}
 	c, err := schedcheck.ReadConfig(*config)
 	if err != nil {
@@ -67,11 +81,31 @@ func run(args []string, out io.Writer) error {
 			return add(*log, line)
 		}
 		return nil
+	case "health":
+		_, h, err := predictions(c, o)
+		if err != nil {
+			return err
+		}
+		if err = json.NewEncoder(out).Encode(h); err == nil && !h.Working {
+			err = errors.New("the check does not work")
+		}
+		return err
 	case "report":
-		return report(c, *log, *claude, *codex, *days, out)
+		return report(c, o, out)
 	}
-	return errors.New("check or report is needed")
+	return errors.New("check, health or report is needed")
 }
+
+var uuid = regexp.MustCompile(`^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$`)
+
+type options struct {
+	log, claude, codex, codexTask string
+	days                          int
+	since, now                    time.Time
+}
+
+// quietTime is how long a conversation is silent before it counts as over.
+const quietTime = 10 * time.Minute
 
 // add writes one line at once, so lines of several conversations stay whole.
 func add(path string, line []byte) error {
@@ -91,66 +125,68 @@ func geminiOpen() (bool, error) {
 }
 
 type result struct {
+	Since    *time.Time            `json:"compared_since"`
+	Health   schedcheck.Health     `json:"health"`
 	Compared []schedcheck.Compared `json:"compared"`
 	Daily    schedcheck.Daily      `json:"daily"`
-	// Unread counts files and lines that could not be used.
-	Unread int `json:"unread"`
+	// SkippedLines had no usable count of tokens. They change only the totals.
+	SkippedLines int `json:"skipped_token_lines"`
+	SkippedLog   int `json:"skipped_run_log_lines"`
 }
 
-func report(c schedcheck.Config, log, claude, codex string, days int, out io.Writer) error {
-	now := time.Now()
-	y, m, d := now.Date()
-	from := time.Date(y, m, d-days+1, 0, 0, 0, 0, time.Local)
-	var r result
+func tasks(c schedcheck.Config) (out []string) {
+	for _, s := range c.Schedules {
+		out = append(out, s.Name)
+	}
+	return append(out, schedcheck.CodexTask)
+}
+
+func predictions(c schedcheck.Config, o options) ([]schedcheck.Record, schedcheck.Health, error) {
 	var records []schedcheck.Record
-	if log != "" {
-		raw, err := os.ReadFile(log)
+	bad := 0
+	if o.log != "" {
+		raw, err := os.ReadFile(o.log)
 		if err != nil && !errors.Is(err, fs.ErrNotExist) {
-			return err
+			return nil, schedcheck.Health{}, err
 		}
 		for line := range bytes.Lines(raw) {
 			var p schedcheck.Record
-			if json.Unmarshal(line, &p) != nil || p.At.IsZero() {
-				r.Unread++
-				continue
+			if json.Unmarshal(line, &p) != nil {
+				bad++
+			} else if !p.At.Before(o.since) {
+				records = append(records, p)
 			}
-			records = append(records, p)
 		}
 	}
-	names := map[string]bool{}
-	for _, s := range c.Schedules {
-		names[s.Name] = true
-	}
-	var sessions []schedcheck.Session
-	collect := func(root string, claudeLog bool) error {
-		if root == "" {
-			return nil
-		}
-		return filepath.WalkDir(root, func(path string, e fs.DirEntry, err error) error {
-			if err != nil {
-				return err
-			}
-			if e.IsDir() || !strings.HasSuffix(path, ".jsonl") {
-				return nil
-			}
-			if info, err := e.Info(); err != nil || info.ModTime().Before(from) {
-				return nil
-			}
-			s, ok, bad := session(path, claudeLog)
-			r.Unread += bad
-			if ok && !s.At.Before(from) && (!claudeLog || names[s.Task]) {
-				sessions = append(sessions, s)
-			}
-			return nil
-		})
-	}
-	if err := collect(claude, true); err != nil {
+	good, h := schedcheck.Examine(records, bad, tasks(c), o.now)
+	return good, h, nil
+}
+
+// report keeps two periods apart: the comparison runs from the first
+// prediction, or from -since, and the daily totals cover the last days.
+func report(c schedcheck.Config, o options, out io.Writer) error {
+	y, m, d := o.now.Date()
+	daily := time.Date(y, m, d-o.days+1, 0, 0, 0, 0, time.Local)
+	from := daily
+	var r result
+	records, health, err := predictions(c, o)
+	if err != nil {
 		return err
 	}
-	if codex != "" {
-		if err := collect(filepath.Join(codex, "sessions"), false); err != nil {
-			return err
+	r.Health = health
+	if len(records) > 0 {
+		r.Since = &records[0].At
+		if records[0].At.Before(from) {
+			from = records[0].At
 		}
+	}
+	unreadable := map[string]int{}
+	names := tasks(c)
+	claude, codex, err := r.collect(o, from, names, unreadable)
+	if err != nil {
+		return err
+	}
+	if o.codex != "" {
 		raw, err := os.ReadFile(filepath.Join(filepath.Dir(c.Folder()), "phase2-codex-runs.jsonl"))
 		if err != nil {
 			return err
@@ -159,55 +195,132 @@ func report(c schedcheck.Config, log, claude, codex string, days int, out io.Wri
 		if err != nil {
 			return err
 		}
-		for i := range sessions {
-			if s := &sessions[i]; s.Task == schedcheck.CodexTask {
-				settle(s, work, now)
-			}
+		schedcheck.Settle(codex, work)
+	}
+	sessions := claude
+	for _, s := range codex {
+		if s.Task == schedcheck.CodexTask {
+			sessions = append(sessions, s)
 		}
 	}
-	var runs []schedcheck.Actual
+	e := schedcheck.Evidence{Tasks: names, Records: records, Health: health, Unreadable: unreadable, Now: o.now}
+	var recent []schedcheck.Session
 	for _, s := range sessions {
-		runs = append(runs, s.Actual)
+		e.Runs = append(e.Runs, s.Actual)
+		if !s.At.Before(daily) {
+			recent = append(recent, s)
+		}
 	}
 	logged, bad, err := runLog(filepath.Join(c.Folder(), "runlog.jsonl"))
 	if err != nil {
 		return err
 	}
-	r.Unread += bad
-	r.Compared = schedcheck.Compare(records, runs)
-	r.Daily = schedcheck.Summarize(sessions, logged, time.Local)
-	e := json.NewEncoder(out)
-	e.SetIndent("", " ")
-	return e.Encode(r)
+	r.SkippedLog = bad
+	r.Compared = schedcheck.Compare(e)
+	r.Daily = schedcheck.Summarize(recent, logged, time.Local)
+	enc := json.NewEncoder(out)
+	enc.SetIndent("", " ")
+	return enc.Encode(r)
 }
 
-func session(path string, claude bool) (s schedcheck.Session, ok bool, bad int) {
+// collect reads the conversations. Those of Codex include every conversation,
+// so that a start in the ledger is not given to the wrong one.
+func (r *result) collect(o options, from time.Time, names []string, unreadable map[string]int) (claude, codex []schedcheck.Session, err error) {
+	walk := func(root string, use func(string, fs.FileInfo)) error {
+		return filepath.WalkDir(root, func(path string, e fs.DirEntry, err error) error {
+			if err != nil {
+				return err
+			}
+			if e.IsDir() || !strings.HasSuffix(path, ".jsonl") {
+				return nil
+			}
+			// The folder entry may be late while a tool keeps the file open.
+			info, err := os.Stat(path)
+			if err != nil {
+				return err
+			}
+			if !info.ModTime().Before(from) {
+				use(path, info)
+			}
+			return nil
+		})
+	}
+	lost := func(info fs.FileInfo, tasks ...string) {
+		if o.now.Sub(info.ModTime()) < quietTime {
+			return // Its next line may still be being written.
+		}
+		for _, t := range tasks {
+			unreadable[t]++
+		}
+	}
+	if o.claude != "" {
+		if err = walk(o.claude, func(path string, info fs.FileInfo) {
+			var s schedcheck.Session
+			var ok bool
+			skipped, err := session(path, progress.ReadClaude, &s, func(h io.Reader) (err error) {
+				s.Actual, ok, err = schedcheck.ClaudeRun(h)
+				return
+			})
+			if err != nil {
+				lost(info, names[:len(names)-1]...) // It may be a run of any schedule.
+			} else if ok && !s.At.Before(from) && slices.Contains(names[:len(names)-1], s.Task) {
+				r.SkippedLines += skipped
+				s.Running = o.now.Sub(info.ModTime()) < quietTime
+				claude = append(claude, s)
+			}
+		}); err != nil {
+			return
+		}
+	}
+	if o.codex == "" {
+		return
+	}
+	for _, folder := range []string{"sessions", "archived_sessions"} {
+		root := filepath.Join(o.codex, folder)
+		if _, e := os.Stat(root); errors.Is(e, fs.ErrNotExist) && folder != "sessions" {
+			continue
+		}
+		if err = walk(root, func(path string, info fs.FileInfo) {
+			var s schedcheck.Session
+			by := ""
+			skipped, err := session(path, progress.ReadCodex, &s, func(h io.Reader) (err error) {
+				s.Actual, by, err = schedcheck.CodexRun(h)
+				return
+			})
+			if err != nil || by == "?" {
+				lost(info, schedcheck.CodexTask)
+			}
+			if err != nil {
+				return
+			}
+			s.Task = ""
+			if by == o.codexTask && !s.At.Before(from) {
+				r.SkippedLines += skipped
+				s.Task, s.Running = schedcheck.CodexTask, o.now.Sub(info.ModTime()) < quietTime
+			}
+			codex = append(codex, s)
+		}); err != nil {
+			return
+		}
+	}
+	return
+}
+
+func session(path string, read func(io.Reader) ([]progress.Call, int, error), s *schedcheck.Session, first func(io.Reader) error) (skipped int, err error) {
 	h, err := os.Open(path)
 	if err != nil {
-		return s, false, 1
+		return 0, err
 	}
 	defer h.Close()
-	if claude {
-		s.Actual, ok, err = schedcheck.ClaudeRun(h)
-	} else {
-		s.Actual, ok, err = schedcheck.CodexRun(h)
-	}
-	if err != nil || !ok {
-		if err != nil {
-			bad = 1
-		}
-		return s, false, bad
+	if err = first(h); err != nil {
+		return 0, err
 	}
 	if _, err = h.Seek(0, io.SeekStart); err != nil {
-		return s, false, 1
-	}
-	read := progress.ReadCodex
-	if claude {
-		read = progress.ReadClaude
+		return 0, err
 	}
 	calls, skipped, err := read(bufio.NewReader(h))
 	if err != nil {
-		return s, false, 1
+		return 0, err
 	}
 	s.End = s.At
 	for _, c := range calls {
@@ -216,21 +329,7 @@ func session(path string, claude bool) (s schedcheck.Session, ok bool, bad int) 
 			s.End = c.At
 		}
 	}
-	return s, true, skipped
-}
-
-// settle takes the outcome of Codex from its ledger by time, which is an
-// estimate. A run that may still be going on is left open.
-func settle(s *schedcheck.Session, work []schedcheck.Work, now time.Time) {
-	for _, w := range work {
-		if !w.Start.Before(s.At) && !w.Start.After(s.End) {
-			s.Outcome, s.Item = schedcheck.Go, w.Item
-			return
-		}
-	}
-	if now.Sub(s.End) > 10*time.Minute {
-		s.Outcome = schedcheck.Wait
-	}
+	return
 }
 
 func runLog(path string) (out []schedcheck.Logged, bad int, err error) {

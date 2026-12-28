@@ -114,6 +114,13 @@ func TestVerdicts(t *testing.T) {
 		{"for codex", object{"queue.json": []object{order(1, "ready", "lead", "codex")}}, Hold, Hold, Go, "no_candidate", false, false},
 		{"empty list", object{"queue.json": []object{}}, Hold, Hold, Unknown, "no_candidate", false, false},
 		{"no list", object{}, Unknown, Unknown, Unknown, "check_failed", true, true},
+		{"null list", object{"queue.json": "null"}, Unknown, Unknown, Unknown, "check_failed", true, true},
+		{"null row", object{"queue.json": "[null]"}, Unknown, Unknown, Unknown, "check_failed", true, true},
+		{"null area", object{"queue.json": []object{order(1, "ready", "area", nil)}}, Unknown, Unknown, Unknown, "check_failed", true, true},
+		{"null turns", object{"queue.json": ready, "turn.json": "null"}, Unknown, Unknown, Unknown, "check_failed", true, true},
+		{"null usage", object{"queue.json": ready, "usage.json": " null\n"}, Unknown, Unknown, Unknown, "check_failed", true, true},
+		{"null failures", object{"queue.json": ready, "fails.json": "null"}, Unknown, Unknown, Unknown, "check_failed", true, true},
+		{"failures without a list", object{"queue.json": ready, "fails.json": "{}"}, Unknown, Unknown, Unknown, "check_failed", true, true},
 		{"broken list", object{"queue.json": "[{"}, Unknown, Unknown, Unknown, "check_failed", true, true},
 		{"broken usage", object{"queue.json": ready, "usage.json": "x"}, Unknown, Unknown, Unknown, "check_failed", true, true},
 		{"foreign case name", object{"queue.json": []object{order(1, "ready", "case", "../x")}}, Unknown, Unknown, Unknown, "check_failed", true, true},
@@ -152,6 +159,25 @@ func TestCheckFailsOpen(t *testing.T) {
 	})
 	if r.Error != "changing" || n != 4 || r.Verdicts[0].Verdict != Unknown {
 		t.Fatalf("%+v %d", r, n)
+	}
+}
+
+func TestGeminiUnchecked(t *testing.T) {
+	failed := func() (bool, error) { return true, errors.New("x") }
+	waits := order(1, "ready", "wait", "gemini")
+	for _, x := range []struct {
+		files  object
+		reason string
+	}{
+		{object{"queue.json": []object{waits}}, "gemini_unchecked"},
+		{object{"queue.json": []object{order(2, "ready"), waits}}, "gemini_unchecked"},
+		{object{"queue.json": []object{waits}, "data/autopilot/STOP": ""}, "stop"},
+	} {
+		c, _ := board(t, x.files)
+		v := Check(c, time.Now, failed).Verdicts[0]
+		if v.Reason != x.reason || (v.Verdict == Unknown) != (x.reason == "gemini_unchecked") || v.Launch != (v.Verdict == Unknown) {
+			t.Fatalf("%+v", v)
+		}
 	}
 }
 

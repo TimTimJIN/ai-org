@@ -8,22 +8,113 @@ import (
 	"time"
 )
 
-// Limits before any run may be held back. The user set them.
+// Limits before any run may be held back. The user set the first four.
 const (
-	needSpan   = 7 * 24 * time.Hour
-	needGo     = 40
-	mostWrong  = 0.05 // UNKNOWN, or no prediction at all.
-	leastFound = 0.80
-	matchTime  = 2 * time.Minute
+	needSpan     = 7 * 24 * time.Hour
+	needGo       = 40
+	mostUnknown  = 0.05
+	leastFound   = 0.80
+	matchTime    = 2 * time.Minute
+	staleRecord  = time.Hour      // The runs start every 5 minutes.
+	staleRun     = 24 * time.Hour // Of one schedule.
+	brokenChecks = 3              // Failed checks in a row.
 )
+
+// Health tells whether the check itself works. It needs no record of a run.
+type Health struct {
+	Records    int        `json:"records"`
+	Last       *time.Time `json:"last"`
+	Unreadable int        `json:"unreadable"` // Lines of the log.
+	Invalid    int        `json:"invalid"`
+	Duplicates int        `json:"duplicates"`
+	Errors     int        `json:"errors"`
+	Working    bool       `json:"working"`
+	Problems   []string   `json:"problems"`
+}
+
+// sound refuses a verdict that contradicts itself.
+func (v Verdict) sound(at time.Time) bool {
+	switch v.Verdict {
+	case Go:
+		return v.Launch != (v.Reason == "second_needs_two")
+	case Unknown:
+		return v.Launch
+	case Hold:
+		return !v.Launch
+	case Wait:
+		return !v.Launch && v.Until != nil && v.Recheck != nil && v.Until.After(at) && v.Recheck.After(at) && !v.Recheck.After(*v.Until)
+	}
+	return false
+}
+
+func (r Record) sound(tasks []string, now time.Time) bool {
+	if r.At.IsZero() || r.At.After(now) || len(r.Verdicts) != len(tasks) {
+		return false
+	}
+	for _, task := range tasks {
+		i := slices.IndexFunc(r.Verdicts, func(v Verdict) bool { return v.Task == task })
+		if i < 0 || !r.Verdicts[i].sound(r.At) || r.Error != "" && r.Verdicts[i].Verdict != Unknown {
+			return false
+		}
+	}
+	return true
+}
+
+// Examine gives the usable records in order and the health of the check.
+func Examine(records []Record, unreadable int, tasks []string, now time.Time) ([]Record, Health) {
+	h := Health{Unreadable: unreadable, Problems: []string{}}
+	records = slices.Clone(records)
+	slices.SortStableFunc(records, func(a, b Record) int { return a.At.Compare(b.At) })
+	var good []Record
+	failing := 0
+	for _, r := range records {
+		h.Records++
+		if !r.sound(tasks, now) {
+			h.Invalid++
+			continue
+		}
+		if len(good) > 0 && good[len(good)-1].At.Equal(r.At) {
+			h.Duplicates++
+			continue
+		}
+		failing++
+		if r.Error == "" {
+			failing = 0
+		} else {
+			h.Errors++
+		}
+		good = append(good, r)
+	}
+	if len(good) > 0 {
+		h.Last = &good[len(good)-1].At
+	}
+	problem := func(bad bool, what string) {
+		if bad {
+			h.Problems = append(h.Problems, what)
+		}
+	}
+	problem(h.Last == nil, "使える予測がない")
+	problem(h.Last != nil && now.Sub(*h.Last) > staleRecord, "予測が1時間以上止まっている")
+	problem(failing >= brokenChecks, fmt.Sprintf("判定の失敗が%d回続いている", failing))
+	problem(h.Unreadable > 0, fmt.Sprintf("読めない予測%d行", h.Unreadable))
+	problem(h.Invalid > 0, fmt.Sprintf("無効な予測%d件", h.Invalid))
+	problem(h.Duplicates > 0, fmt.Sprintf("重複した予測%d件", h.Duplicates))
+	h.Working = len(h.Problems) == 0
+	return good, h
+}
 
 type Compared struct {
 	Task string `json:"task"`
 	Runs int    `json:"runs"`
-	// Pairs counts "prediction>outcome".
+	// Pairs counts "prediction>outcome". NONE is a run without a prediction.
 	Pairs       map[string]int `json:"pairs"`
-	Missed      int            `json:"missed"` // WAIT or HOLD although the run found work.
+	Missed      int            `json:"missed"`   // WAIT or HOLD although the run found work.
+	Withheld    int            `json:"withheld"` // Launch false although the run found work, for any reason.
+	Missing     int            `json:"missing"`  // Runs without a prediction that still held.
 	NotShown    int            `json:"outcome_not_shown"`
+	Repeated    int            `json:"repeated"` // Records of the same conversation.
+	Running     int            `json:"running"`  // Not judged yet.
+	Unreadable  int            `json:"unreadable"`
 	GoRuns      int            `json:"go_runs"`
 	SpanHours   float64        `json:"span_hours"`
 	UnknownRate *float64       `json:"unknown_rate"`
@@ -40,85 +131,124 @@ func rate(n, all int) *float64 {
 	return &v
 }
 
-// Compare pairs each run with the last prediction before it. Runs from before
-// the first prediction are left out, later runs without one count as unknown.
-func Compare(records []Record, runs []Actual) (out []Compared) {
-	records = slices.Clone(records)
-	slices.SortStableFunc(records, func(a, b Record) int { return a.At.Compare(b.At) })
-	if len(records) == 0 {
-		return
+// Evidence is everything a comparison rests on. Records come from Examine.
+type Evidence struct {
+	Tasks   []string
+	Records []Record
+	Health  Health
+	Runs    []Actual
+	// Unreadable counts records of runs that nobody could read, by task.
+	Unreadable map[string]int
+	Now        time.Time
+}
+
+// Compare pairs each run with the last prediction before it, from the first
+// prediction on. Missing evidence never passes. Work that a withheld run found
+// counts against it even if another run might have done it, because no record
+// proves that.
+func Compare(e Evidence) []Compared {
+	out := []Compared{}
+	for _, task := range e.Tasks {
+		out = append(out, e.compare(task))
 	}
-	by := map[string][]Actual{}
+	return out
+}
+
+func (e Evidence) compare(task string) Compared {
+	c := Compared{Task: task, Pairs: map[string]int{}, Open: []string{}, Unreadable: e.Unreadable[task]}
+	var runs []Actual
+	seen := map[string]bool{}
+	for _, r := range e.Runs {
+		if r.Task != task || len(e.Records) == 0 || r.At.Before(e.Records[0].At) {
+			continue
+		}
+		if seen[r.Session] {
+			c.Repeated++
+			continue
+		}
+		seen[r.Session] = true
+		runs = append(runs, r)
+	}
+	slices.SortFunc(runs, func(a, b Actual) int { return a.At.Compare(b.At) })
+	shown, unknown, waits, found, used := 0, 0, 0, 0, -1
+	var first, last time.Time
 	for _, r := range runs {
-		if !r.At.Before(records[0].At) {
-			by[r.Task] = append(by[r.Task], r)
-		}
-	}
-	for task, list := range by {
-		c := Compared{Task: task, Pairs: map[string]int{}, Open: []string{}}
-		slices.SortFunc(list, func(a, b Actual) int { return a.At.Compare(b.At) })
-		shown, unknown, waits, found := 0, 0, 0, 0
-		var first, last time.Time
-		for _, r := range list {
-			c.Runs++
-			if r.Outcome == "" {
+		c.Runs++
+		if r.Outcome == "" {
+			if r.Running {
+				c.Running++
+			} else {
 				c.NotShown++
-				continue
 			}
-			shown++
-			said := "NONE"
-			i, _ := slices.BinarySearchFunc(records, r.At, func(p Record, at time.Time) int {
-				if p.At.After(at) {
-					return 1
-				}
-				return -1
-			})
-			if i > 0 && r.At.Sub(records[i-1].At) <= matchTime {
-				for _, v := range records[i-1].Verdicts {
-					if v.Task == task {
-						said = v.Verdict
-					}
-				}
-				if first.IsZero() {
-					first = r.At
-				}
-				last = r.At
-			}
-			c.Pairs[said+">"+r.Outcome]++
-			if said == Unknown || said == "NONE" {
-				unknown++
-			}
-			switch r.Outcome {
-			case Go:
-				c.GoRuns++
-				if said == Wait || said == Hold {
-					c.Missed++
-				}
-			case Wait:
-				waits++
-				if said == Wait {
-					found++
-				}
+			continue
+		}
+		shown++
+		i := -1
+		for j, p := range e.Records {
+			if !p.At.After(r.At) {
+				i = j
 			}
 		}
-		c.SpanHours = last.Sub(first).Hours()
-		c.UnknownRate, c.FoundRate = rate(unknown, shown), rate(found, waits)
-		need := func(ok bool, what string) {
-			if !ok {
-				c.Open = append(c.Open, what)
+		// Each run needs its own prediction, which still holds at that time.
+		var v Verdict
+		if i >= 0 && i != used && r.At.Sub(e.Records[i].At) <= matchTime {
+			p := e.Records[i].Verdicts
+			v = p[slices.IndexFunc(p, func(v Verdict) bool { return v.Task == task })]
+			if v.Recheck != nil && !v.Recheck.After(r.At) {
+				v = Verdict{}
+			}
+			used = i
+		}
+		if v.Verdict == "" {
+			c.Missing++
+			c.Pairs["NONE>"+r.Outcome]++
+			continue
+		}
+		c.Pairs[v.Verdict+">"+r.Outcome]++
+		if first.IsZero() {
+			first = r.At
+		}
+		last = r.At
+		if v.Verdict == Unknown {
+			unknown++
+		}
+		switch r.Outcome {
+		case Go:
+			c.GoRuns++
+			if v.Verdict == Wait || v.Verdict == Hold {
+				c.Missed++
+			}
+			if !v.Launch {
+				c.Withheld++
+			}
+		case Wait:
+			waits++
+			if v.Verdict == Wait {
+				found++
 			}
 		}
-		need(last.Sub(first) >= needSpan, "7日未満")
-		need(c.GoRuns >= needGo, fmt.Sprintf("実GO %d/%d件", c.GoRuns, needGo))
-		need(c.Missed == 0, fmt.Sprintf("見逃し%d件", c.Missed))
-		need(c.UnknownRate != nil && *c.UnknownRate <= mostWrong, "不明が5%超")
-		need(c.FoundRate != nil && *c.FoundRate >= leastFound, "待機検出が8割未満か実績なし")
-		need(c.NotShown == 0, fmt.Sprintf("実績の読めない回%d件", c.NotShown))
-		c.Passed = len(c.Open) == 0
-		out = append(out, c)
 	}
-	slices.SortFunc(out, func(a, b Compared) int { return cmp.Compare(a.Task, b.Task) })
-	return
+	c.SpanHours = last.Sub(first).Hours()
+	c.UnknownRate, c.FoundRate = rate(unknown, shown), rate(found, waits)
+	need := func(ok bool, what string) {
+		if !ok {
+			c.Open = append(c.Open, what)
+		}
+	}
+	need(e.Health.Working, "判定器の異常: "+strings.Join(e.Health.Problems, "、"))
+	need(last.Sub(first) >= needSpan, "7日未満")
+	need(!last.IsZero() && e.Now.Sub(last) <= staleRun, "最後の照合から24時間を超えたか、照合がない")
+	need(c.GoRuns >= needGo, fmt.Sprintf("実GO %d/%d件", c.GoRuns, needGo))
+	need(c.Missed == 0, fmt.Sprintf("見逃し%d件", c.Missed))
+	need(c.Withheld == 0, fmt.Sprintf("進められた回の起動見送り%d件（ほかの担当での代替は証明できない）", c.Withheld))
+	need(c.Missing == 0, fmt.Sprintf("予測のない回%d件", c.Missing))
+	need(c.UnknownRate != nil && *c.UnknownRate <= mostUnknown, "不明が5%超か実績なし")
+	need(c.FoundRate != nil && *c.FoundRate >= leastFound, "待機検出が8割未満か実績なし")
+	need(c.NotShown == 0, fmt.Sprintf("結果の分からない回%d件", c.NotShown))
+	need(c.Unreadable == 0, fmt.Sprintf("読めない実績%d件", c.Unreadable))
+	need(c.Repeated == 0, fmt.Sprintf("重複した実績%d件", c.Repeated))
+	c.Passed = len(c.Open) == 0
+	return c
 }
 
 // Tokens keeps the four kinds apart, because they cost differently.
@@ -162,15 +292,18 @@ type Group struct {
 }
 
 type DayTotal struct {
-	Day      string   `json:"day"`
-	Agent    string   `json:"agent"`
-	Runs     int      `json:"runs"`
-	Work     int      `json:"work"`
-	WaitRate *float64 `json:"wait_rate"` // Of the runs with a known outcome.
-	Tokens   Tokens   `json:"tokens"`
-	Weighted float64  `json:"weighted"`
-	PerWork  *float64 `json:"weighted_per_work"`
-	Changed  bool     `json:"changed"` // Worth a mutual review.
+	Day     string `json:"day"`
+	Agent   string `json:"agent"`
+	Runs    int    `json:"runs"`
+	Work    int    `json:"work"`
+	Unknown int    `json:"unknown"` // Outcome not shown. Never counted as a wait.
+	// The share of waits is between these two, as far as outcomes are unknown.
+	WaitLeast *float64 `json:"wait_rate_least"`
+	WaitMost  *float64 `json:"wait_rate_most"`
+	Tokens    Tokens   `json:"tokens"`
+	Weighted  float64  `json:"weighted"`
+	PerWork   *float64 `json:"weighted_per_work"`
+	Changed   bool     `json:"changed"` // Worth a mutual review.
 }
 
 type Daily struct {
@@ -196,7 +329,7 @@ func Summarize(sessions []Session, log []Logged, zone *time.Location) Daily {
 	sessions = slices.Clone(sessions)
 	slices.SortStableFunc(sessions, func(a, b Session) int { return a.At.Compare(b.At) })
 
-	totals, known := map[key]*DayTotal{}, map[key]int{}
+	totals := map[key]*DayTotal{}
 	outcomes, items := map[key]*Group{}, map[key]*Group{}
 	add := func(m map[key]*Group, k key, s Session) *Group {
 		if m[k] == nil {
@@ -221,8 +354,7 @@ func Summarize(sessions []Session, log []Logged, zone *time.Location) Daily {
 		name := s.Outcome
 		if name == "" {
 			name = "不明"
-		} else {
-			known[k]++
+			t.Unknown++
 		}
 		add(outcomes, key{k.day, k.agent, name}, s)
 		if s.Outcome != Go {
@@ -250,8 +382,8 @@ func Summarize(sessions []Session, log []Logged, zone *time.Location) Daily {
 		}
 	}
 	d := Daily{Days: []DayTotal{}, Outcomes: groups(outcomes), Items: groups(items)}
-	for k, t := range totals {
-		t.WaitRate = rate(known[k]-t.Work, known[k])
+	for _, t := range totals {
+		t.WaitLeast, t.WaitMost = rate(t.Runs-t.Work-t.Unknown, t.Runs), rate(t.Runs-t.Work, t.Runs)
 		t.Weighted = t.Tokens.Weighted()
 		if t.Work > 0 {
 			v := t.Weighted / float64(t.Work)
@@ -263,8 +395,8 @@ func Summarize(sessions []Session, log []Logged, zone *time.Location) Daily {
 	for i := range d.Days {
 		t := &d.Days[i]
 		t.Changed = t.Work > 0
-		if i > 0 && d.Days[i-1].Agent == t.Agent && t.WaitRate != nil && d.Days[i-1].WaitRate != nil {
-			gap := *t.WaitRate - *d.Days[i-1].WaitRate
+		if i > 0 && d.Days[i-1].Agent == t.Agent {
+			gap := *t.WaitLeast - *d.Days[i-1].WaitLeast
 			t.Changed = t.Changed || max(gap, -gap) >= 0.05
 		}
 	}

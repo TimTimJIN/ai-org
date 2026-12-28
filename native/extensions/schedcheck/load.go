@@ -93,7 +93,30 @@ func read(path string, into any, needed bool) error {
 	if err != nil {
 		return err
 	}
+	if bytes.Equal(bytes.TrimSpace(raw), []byte("null")) {
+		return errRecord
+	}
 	return json.Unmarshal(raw, into)
+}
+
+// whole refuses rows with a null in one of the fields, or in any if none is
+// named. A null is not the same as a field that is not there.
+func whole(path string, fields ...string) error {
+	var rows []map[string]json.RawMessage
+	if err := read(path, &rows, false); err != nil {
+		return err
+	}
+	for _, r := range rows {
+		if r == nil {
+			return errRecord
+		}
+		for k, v := range r {
+			if string(v) == "null" && (len(fields) == 0 || slices.Contains(fields, strings.ToLower(k))) {
+				return errRecord
+			}
+		}
+	}
+	return nil
 }
 
 func unix(at float64) time.Time { return time.UnixMicro(int64(at * 1e6)) }
@@ -119,6 +142,9 @@ func (c Config) load(now time.Time, geminiOpen func() (bool, error)) (State, err
 	}
 	// Without the list nothing can be told, although the turn command takes it as empty.
 	if err := read(filepath.Join(dir, "queue.json"), &queue, true); err != nil {
+		return s, err
+	}
+	if err := errors.Join(whole(filepath.Join(dir, "queue.json")), whole(filepath.Join(dir, "turn.json"), "area", "task", "at", "session", "item", "case")); err != nil {
 		return s, err
 	}
 	gemini := false
@@ -168,16 +194,25 @@ func (c Config) load(now time.Time, geminiOpen func() (bool, error)) (State, err
 		Stop   string
 		Paused []string
 	}
-	if err := read(filepath.Join(dir, "fails.json"), &f, false); err != nil {
+	fails := filepath.Join(dir, "fails.json")
+	if err := read(fails, &f, false); err != nil {
 		return s, err
+	}
+	if present(fails) && (f.Runs == nil || f.Paused == nil) {
+		return s, errRecord
 	}
 	s.Runs, s.FailStop, s.Paused = f.Runs, f.Stop, f.Paused
 	if gemini {
 		s.GeminiUsable = false
-		if info, err := os.Lstat(filepath.Join(dir, "gemini.skip")); err == nil && now.Sub(info.ModTime()) >= 0 && now.Sub(info.ModTime()) < 25*time.Minute {
+		info, err := os.Lstat(filepath.Join(dir, "gemini.skip"))
+		if err != nil && !errors.Is(err, fs.ErrNotExist) {
+			s.GeminiUnchecked = true
+		} else if err == nil && now.Sub(info.ModTime()) >= 0 && now.Sub(info.ModTime()) < 25*time.Minute {
 			s.GeminiUntil = info.ModTime().Add(25 * time.Minute)
-		} else if open, err := geminiOpen(); err != nil || open {
-			s.GeminiUsable = true
+		} else if open, err := geminiOpen(); err != nil {
+			s.GeminiUnchecked = true
+		} else {
+			s.GeminiUsable = open
 		}
 	}
 	return s, c.owner(&s)
