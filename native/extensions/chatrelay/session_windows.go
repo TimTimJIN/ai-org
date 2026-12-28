@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -53,11 +54,38 @@ func (r Runner) stopPath() string { return filepath.Join(r.Data, "STOP") }
 
 // Stop asks a running relay to stop before its next step.
 func (r Runner) Stop() error {
-	f, err := os.OpenFile(r.stopPath(), os.O_CREATE|os.O_WRONLY, 0600)
-	if err != nil {
-		return err
+	for i := 0; ; i++ {
+		f, err := os.OpenFile(r.stopPath(), os.O_CREATE|os.O_WRONLY, 0600)
+		if err == nil {
+			return f.Close()
+		}
+		// A competing Begin may still hold the previous marker for deletion.
+		if i >= 50 || (!errors.Is(err, syscall.Errno(32)) && !errors.Is(err, syscall.ERROR_ACCESS_DENIED)) {
+			return err
+		}
+		time.Sleep(5 * time.Millisecond)
 	}
-	return f.Close()
+}
+
+// Pin only the marker that predates acquisition. A stop created while
+// taking the lock must survive, and a rejected start must remove nothing.
+func (r Runner) acquire(take func(string) (*lock, error)) (*lock, error) {
+	old, err := open(r.stopPath(), accessDelete, 0, syscall.OPEN_EXISTING, openReparse)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return nil, errLock
+	}
+	if old != nil {
+		defer old.Close()
+	}
+	l, err := take(filepath.Join(r.Data, "RUNNING.lock"))
+	if err != nil {
+		return nil, err
+	}
+	if old != nil && !dispose(old) {
+		l.release()
+		return nil, errLock
+	}
+	return l, nil
 }
 
 func (r Runner) stopped() bool {
@@ -92,13 +120,9 @@ func (r Runner) Begin(c Config, topic string, rounds int) (*Session, error) {
 	if err = os.MkdirAll(logs, 0700); err != nil {
 		return nil, errors.New("保存先を用意できません。保存先の権限を確認してください。")
 	}
-	l, err := takeLock(filepath.Join(r.Data, "RUNNING.lock"))
+	l, err := r.acquire(takeLock)
 	if err != nil {
 		return nil, err
-	}
-	if err = os.Remove(r.stopPath()); err != nil && !errors.Is(err, os.ErrNotExist) {
-		l.release()
-		return nil, errors.New("前回の停止の記録を片付けられません。保存先の権限を確認してください。")
 	}
 	name := strings.Replace(time.Now().Format("20060102-150405.000000"), ".", "-", 1) + ".jsonl"
 	return &Session{runner: r, peers: peers, topic: topic, rounds: rounds, lock: l, Log: filepath.Join(logs, name)}, nil

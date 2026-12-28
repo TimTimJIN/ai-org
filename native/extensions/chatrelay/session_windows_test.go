@@ -130,7 +130,7 @@ func TestLockRecovery(t *testing.T) {
 
 	// What the Python window leaves: a closed file with its process number.
 	dead := strconv.Itoa(cmd.Process.Pid)
-	for text, ok := range map[string]bool{dead: true, strconv.Itoa(os.Getpid()): false, "": false, "x": false, "0": false, "-1": false} {
+	for text, ok := range map[string]bool{dead: true, strconv.Itoa(os.Getpid()): false, "": false, "x": false, "0": false, "-1": false, "000000000000000012": false} {
 		if err = os.WriteFile(path, []byte(text), 0600); err != nil {
 			t.Fatal(err)
 		}
@@ -147,14 +147,15 @@ func TestLockRecovery(t *testing.T) {
 }
 
 func TestReadRequiresAbsoluteHost(t *testing.T) {
-	for _, root := range []string{"", "relative", "C:relative"} {
+	system := os.Getenv("SYSTEMROOT")
+	for _, root := range []string{"", "relative", "C:relative", t.TempDir()} {
 		t.Setenv("SYSTEMROOT", root)
 		if path, err := readHost(); !errors.Is(err, errConnect) || path != "" {
 			t.Fatal(root, path, err)
 		}
 	}
-	t.Setenv("SYSTEMROOT", `C:\Windows`)
-	if path, err := readHost(); err != nil || path != `C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe` {
+	t.Setenv("SYSTEMROOT", system)
+	if path, err := readHost(); err != nil || !strings.EqualFold(path, filepath.Join(system, "System32", "WindowsPowerShell", "v1.0", "powershell.exe")) {
 		t.Fatal(path, err)
 	}
 }
@@ -189,6 +190,35 @@ func TestParseRead(t *testing.T) {
 	for _, code := range []string{"window", "chat", "editor", "content"} {
 		if !strings.Contains(string(readScript), "throw '"+code+"'") || readErrors[code] == nil {
 			t.Fatal(code)
+		}
+	}
+}
+
+func TestStopDuringAcquire(t *testing.T) {
+	for _, previous := range []bool{false, true} {
+		r := Runner{Data: t.TempDir()}
+		if previous {
+			if err := r.Stop(); err != nil {
+				t.Fatal(err)
+			}
+		}
+		done := make(chan error, 1)
+		l, err := r.acquire(func(path string) (*lock, error) {
+			l, e := takeLock(path)
+			if previous {
+				go func() { done <- r.Stop() }()
+				time.Sleep(20 * time.Millisecond)
+			} else {
+				done <- r.Stop()
+			}
+			return l, e
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer l.release()
+		if err := <-done; err != nil || !r.stopped() {
+			t.Fatal(previous, err)
 		}
 	}
 }

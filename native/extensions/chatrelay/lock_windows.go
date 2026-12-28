@@ -67,11 +67,15 @@ func clearDead(path string) bool {
 	}
 	defer f.Close()
 	var b [16]byte
-	n, _ := f.Read(b[:])
+	n, readErr := f.Read(b[:])
 	pid, err := strconv.ParseUint(string(b[:n]), 10, 32)
-	if err != nil || pid == 0 || running(uint32(pid)) {
+	if readErr != nil || n > 10 || err != nil || pid == 0 || running(uint32(pid)) {
 		return false
 	}
+	return dispose(f)
+}
+
+func dispose(f *os.File) bool {
 	remove := byte(1)
 	ok, _, _ := setInformation.Call(f.Fd(), 4, uintptr(unsafe.Pointer(&remove)), 1) // FileDispositionInfo
 	return ok != 0

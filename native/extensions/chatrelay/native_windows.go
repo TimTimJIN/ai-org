@@ -9,8 +9,10 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"time"
+	"unsafe"
 )
 
 // The reading half of hub/uia.ps1. It has no code that writes or presses.
@@ -86,8 +88,14 @@ func parseRead(raw []byte) (Snapshot, error) {
 
 func readHost() (string, error) {
 	shell := filepath.Join(os.Getenv("SYSTEMROOT"), "System32", "WindowsPowerShell", "v1.0", "powershell.exe")
-	if !filepath.IsAbs(shell) {
+	var buf [syscall.MAX_PATH]uint16
+	n, _, _ := kernel.NewProc("GetSystemDirectoryW").Call(uintptr(unsafe.Pointer(&buf[0])), uintptr(len(buf)))
+	if n == 0 || n >= uintptr(len(buf)) {
 		return "", errConnect
 	}
-	return shell, nil
+	trusted := filepath.Join(syscall.UTF16ToString(buf[:n]), "WindowsPowerShell", "v1.0", "powershell.exe")
+	if !filepath.IsAbs(trusted) || !strings.EqualFold(shell, trusted) {
+		return "", errConnect
+	}
+	return trusted, nil
 }
