@@ -10,7 +10,7 @@ import (
 func conversation(first, command, result string) string {
 	return fmt.Sprintf(`{"type":"mode"}
 {"type":"user","sessionId":"s1","timestamp":"2026-12-28T01:00:00Z","message":{"content":%q}}
-{"type":"assistant","sessionId":"s1","timestamp":"2026-12-28T01:00:05Z","message":{"content":[{"type":"tool_use","id":"t1","input":{"command":%q}}]}}
+{"type":"assistant","sessionId":"s1","timestamp":"2026-12-28T01:00:05Z","message":{"content":[{"type":"tool_use","id":"t1","name":"Bash","input":{"command":%q}}]}}
 {"type":"user","sessionId":"s1","timestamp":"2026-12-28T01:00:06Z","message":{"content":[{"type":"tool_result","tool_use_id":"t0","content":"GO {}"},{"type":"tool_result","tool_use_id":"t1","content":%s}]}}
 `, first, command, result)
 }
@@ -50,6 +50,67 @@ func TestClaudeRun(t *testing.T) {
 	}
 	if _, ok, _ := ClaudeRun(strings.NewReader(conversation("see "+start, begin, `"GO {}"`))); ok {
 		t.Fatal("a conversation of the user is no scheduled run")
+	}
+}
+
+// Whatever is not surely another conversation must be an error, not a silence.
+func TestClaudeRunHidesNothing(t *testing.T) {
+	line := func(kind, more, content string) string {
+		return fmt.Sprintf(`{"type":%s,"sessionId":"s1","timestamp":"2026-12-28T01:00:00Z"%s,"message":{"content":%s}}`+"\n", kind, more, content)
+	}
+	user, assistant := `"user"`, `"assistant"`
+	head := line(user, "", `"<scheduled-task name=\"ai-org-next-case\" file=\"x\">"`)
+	use := func(id, name, input string) string {
+		return line(assistant, "", fmt.Sprintf(`[{"type":"tool_use","id":%s,"name":%s,"input":%s}]`, id, name, input))
+	}
+	answer := func(id, text string) string {
+		return line(user, "", fmt.Sprintf(`[{"type":"tool_result","tool_use_id":%s,"content":%q}]`, id, text))
+	}
+	const command = `{"command":"turn.exe begin x ai-org-next-case"}`
+	begin, found := use(`"a"`, `"Bash"`, command), answer(`"a"`, `GO {"item":"P1"}`)
+	second := use(`"b"`, `"Bash"`, command) + answer(`"b"`, "REST x")
+	for _, x := range []struct{ name, log string }{
+		{"empty file", ""},
+		{"no message", `{"type":"mode"}` + "\n"},
+		{"null start", line(user, "", "null") + begin + found},
+		{"start without its content", `{"type":"user","sessionId":"s1","timestamp":"2026-12-28T01:00:00Z"}` + "\n" + begin + found},
+		{"number as start", line(user, "", "5") + begin + found},
+		{"empty start", line(user, "", `""`) + begin + found},
+		{"empty blocks", line(user, "", "[]") + begin + found},
+		{"null block", line(user, "", "[null]") + begin + found},
+		{"null text", line(user, "", `[{"type":"text","text":null}]`) + begin + found},
+		{"block without its kind", line(user, "", `[{"text":"x"}]`) + begin + found},
+		{"start is lost", begin + found},
+		{"start of an unknown kind", line("null", "", `"x"`) + begin + found},
+		{"schedule without a name", line(user, "", `"<scheduled-task file=\"x\">"`) + begin + found},
+		{"begin without its ID", head + use("null", `"Bash"`, command) + found + second},
+		{"begin without its tool", head + use(`"a"`, "null", command) + found + second},
+		{"begin without its command", head + use(`"a"`, `"Bash"`, `{"command":null}`) + found + second},
+		{"begin without its input", head + use(`"a"`, `"PowerShell"`, "null") + found + second},
+		{"null content before a begin", head + line(assistant, "", "null") + second},
+		{"null block before a begin", head + line(assistant, "", "[null]") + second},
+		{"line without its kind before a begin", head + line("null", "", "[]") + second},
+		{"result without its ID", head + begin + answer("null", `GO {}`) + second},
+	} {
+		if a, ok, err := ClaudeRun(strings.NewReader(x.log)); err == nil {
+			t.Errorf("%s: %+v %v", x.name, a, ok)
+		}
+	}
+	for _, x := range []struct {
+		name, log, outcome string
+		ok                 bool
+	}{
+		{"the first begin counts", head + begin + found + second, Go, true},
+		{"the first begin has no result", head + begin + second, "", true},
+		{"another tool with another command", head + use(`"c"`, `"x"`, `{"command":["y"]}`) + begin + found, Go, true},
+		{"text of the user", line(user, "", `"x"`) + begin + found, "", false},
+		{"picture of the user", line(user, "", `[{"type":"image"}]`) + begin + found, "", false},
+		{"side conversation", line(user, `,"isSidechain":true`, "null"), "", false},
+	} {
+		a, ok, err := ClaudeRun(strings.NewReader(x.log))
+		if err != nil || ok != x.ok || a.Outcome != x.outcome {
+			t.Errorf("%s: %+v %v %v", x.name, a, ok, err)
+		}
 	}
 }
 
@@ -113,14 +174,14 @@ func codexStart(trigger, stamp string) string {
 	return fmt.Sprintf(`{"type":"event_msg","timestamp":%q,"payload":{"type":"task_started","turn_attribution":{"turn_trigger":%q}}}`+"\n", stamp, trigger)
 }
 
-func codexOutput(text string) string {
-	return fmt.Sprintf(`{"type":"response_item","timestamp":"2026-12-28T01:00:02Z","payload":{"type":"function_call_output","name":"automation_run","namespace":"agent","output":%q}}`+"\n", text)
+func codexOutput(text string, stamp ...string) string {
+	return fmt.Sprintf(`{"type":"response_item","timestamp":%q,"payload":{"type":"function_call_output","name":"automation_run","namespace":"agent","output":%q}}`+"\n", append(stamp, "2026-12-28T01:00:02Z")[0], text)
 }
 
 // Only the exact form of a scheduled conversation names its automation.
 func TestCodexRunNamesOneAutomation(t *testing.T) {
 	const meta, cron = `{"type":"session_meta","timestamp":"2026-12-28T01:00:00Z","payload":{"id":"c1"}}` + "\n", "automation_cron_scheduled"
-	const early, late = "2026-12-28T01:00:01Z", "2026-12-29T01:00:00Z"
+	const early, late, named = "2026-12-28T01:00:01Z", "2026-12-29T01:00:00Z", "2026-12-28T01:00:02Z"
 	id, foreign := codexOutput("Automation ID: "+target), codexOutput("Automation ID: 00000000-0000-0000-0000-000000000000")
 	filler := strings.Repeat(`{"type":"response_item","payload":{"type":"message"}}`+"\n", 300)
 	start := codexStart(cron, early)
@@ -130,22 +191,27 @@ func TestCodexRunNamesOneAutomation(t *testing.T) {
 		{"user", codexStart("composer", early), "", ""},
 		{"heartbeat in a conversation of the user", codexStart("composer", early) + codexStart("automation_heartbeat_scheduled", late) + codexOutput("x"), "", ""},
 		{"no start", "", "?", "2026-12-28T01:00:00Z"},
-		{"start without its kind", codexStart("", early) + id, "?", early},
+		{"start without its kind", codexStart("", early) + id, "?", named},
 		{"no start but a name", id, "?", "2026-12-28T01:00:02Z"},
 		{"no name", start, "?", early},
-		{"two names on two lines", start + id + foreign, "?", early},
-		{"two names, far apart", start + id + filler + foreign, "?", early},
+		{"two names on two lines", start + id + foreign, "?", named},
+		{"two names, far apart", start + id + filler + foreign, "?", named},
+		{"names in a conversation of the user, the last one late", codexStart("composer", early) + id + codexOutput("Automation ID: 00000000-0000-0000-0000-000000000000", late), "?", late},
+		{"output of an unknown kind", start + strings.Replace(id, `"function_call_output"`, "null", 1) + id, "?", named},
 		{"a later start without its kind", start + id + filler + codexStart("", late), "?", late},
-		{"the same automation twice", start + id + codexStart(cron, late) + id, "?", late},
-		{"scheduled inside a conversation of the user", codexStart("composer", early) + codexStart(cron, late) + id, "?", late},
+		{"the same automation twice", start + id + codexStart(cron, late) + codexOutput("Automation ID: "+target, late), "?", late},
+		{"scheduled inside a conversation of the user", codexStart("composer", early) + codexStart(cron, late) + codexOutput("Automation ID: "+target, late), "?", late},
 		{"a name in a conversation of the user", codexStart("composer", early) + id, "?", "2026-12-28T01:00:02Z"},
-		{"second output without a name", start + id + codexOutput("x"), "?", early},
+		{"second output without a name", start + id + codexOutput("x"), "?", named},
 	} {
 		a, by, doubt, err := CodexRun(strings.NewReader(meta + x.log))
 		want, _ := time.Parse(time.RFC3339, x.doubt)
 		if err != nil || by != x.by || !doubt.Equal(want) || a.At.Format(time.RFC3339) != "2026-12-28T01:00:00Z" {
 			t.Errorf("%s: %q %v %+v %v", x.name, by, doubt, a, err)
 		}
+	}
+	if _, _, _, err := CodexRun(strings.NewReader(meta + start + codexOutput("x", "0001-01-01T00:00:00Z"))); err == nil {
+		t.Fatal("an output without its time")
 	}
 	if _, _, _, err := CodexRun(strings.NewReader(meta + codexStart(cron, "0001-01-01T00:00:00Z") + id)); err == nil {
 		t.Fatal("a start without its time")

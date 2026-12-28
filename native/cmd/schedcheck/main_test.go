@@ -29,7 +29,7 @@ func put(t *testing.T, path, text string, at time.Time) {
 func claudeLog(session string, at time.Time, result string) string {
 	stamp := at.UTC().Format(time.RFC3339Nano)
 	return fmt.Sprintf(`{"type":"user","sessionId":%[1]q,"timestamp":%[2]q,"message":{"content":"<scheduled-task name=\"first\" file=\"x\">"}}
-{"type":"assistant","sessionId":%[1]q,"timestamp":%[2]q,"message":{"id":%[1]q,"model":"m","usage":{"input_tokens":1,"cache_read_input_tokens":2,"cache_creation_input_tokens":3,"output_tokens":4},"content":[{"type":"tool_use","id":"t","input":{"command":"turn.exe --config c begin x first"}}]}}
+{"type":"assistant","sessionId":%[1]q,"timestamp":%[2]q,"message":{"id":%[1]q,"model":"m","usage":{"input_tokens":1,"cache_read_input_tokens":2,"cache_creation_input_tokens":3,"output_tokens":4},"content":[{"type":"tool_use","id":"t","name":"Bash","input":{"command":"turn.exe --config c begin x first"}}]}}
 {"type":"user","sessionId":%[1]q,"timestamp":%[2]q,"message":{"content":[{"type":"tool_result","tool_use_id":"t","content":%[3]q}]}}
 `, session, stamp, result)
 }
@@ -150,6 +150,24 @@ func TestRunWithoutTime(t *testing.T) {
 	lines := strings.SplitAfter(text, "\n")
 	lines[1] = strings.Replace(lines[1], `"timestamp"`, `"was"`, 1)
 	put(t, filepath.Join(o.claude, "lost.jsonl"), strings.Join(lines, ""), at)
+	if x := made(t, c, o).Compared[0]; x.Passed || x.Unreadable != 1 {
+		t.Fatalf("%+v", x)
+	}
+}
+
+// A wait was predicted for this run, but it found work.
+func TestRunWithoutStartIsNotDropped(t *testing.T) {
+	now := time.Now()
+	c, o := world(t, now)
+	at := now.Add(-100 * time.Hour)
+	text := claudeLog("s50", at, `GO {"item":"P1"}`)
+	put(t, filepath.Join(o.claude, "s50.jsonl"), text, at)
+	if x := made(t, c, o).Compared[0]; x.Passed || x.Missed != 1 {
+		t.Fatalf("%+v", x)
+	}
+	lines := strings.SplitAfter(text, "\n")
+	lines[0] = lines[0][:strings.Index(lines[0], `"message"`)] + `"message":{"content":null}}` + "\n"
+	put(t, filepath.Join(o.claude, "s50.jsonl"), strings.Join(lines, ""), at)
 	if x := made(t, c, o).Compared[0]; x.Passed || x.Unreadable != 1 {
 		t.Fatalf("%+v", x)
 	}

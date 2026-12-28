@@ -46,25 +46,68 @@ func eachLine(r io.Reader, use func([]byte) (more bool, err error)) error {
 	}
 }
 
+type block struct {
+	Type, Id, Name, Tool_use_id string
+	Text                        *string
+	Input, Content              json.RawMessage
+}
+
+// parts reads a message, which is a text or a list of blocks. Any other form is
+// an error, because nobody can tell what it held.
+func parts(raw json.RawMessage) (all string, blocks []*block, err error) {
+	if len(raw) == 0 || string(raw) == "null" {
+		return "", nil, errRecord
+	}
+	if json.Unmarshal(raw, &all) == nil {
+		return
+	}
+	if err = json.Unmarshal(raw, &blocks); err != nil {
+		return
+	}
+	for _, b := range blocks {
+		if b == nil || b.Type == "" || b.Type == "text" && b.Text == nil {
+			return "", nil, errRecord
+		}
+		if b.Text != nil {
+			all += *b.Text
+		}
+	}
+	return
+}
+
+// text is empty for a form that cannot be read. Use it only where that already
+// leaves the outcome unknown.
 func text(raw json.RawMessage) string {
-	var s string
-	if json.Unmarshal(raw, &s) == nil {
-		return s
-	}
-	var parts []struct{ Text string }
-	json.Unmarshal(raw, &parts)
-	for _, p := range parts {
-		s += p.Text
-	}
+	s, _, _ := parts(raw)
 	return s
 }
 
+// begins tells whether a block calls the turn command to begin.
+func (b block) begins() (bool, error) {
+	if b.Id == "" || b.Name == "" {
+		return false, errRecord
+	}
+	var input struct{ Command json.RawMessage }
+	var command *string
+	err := json.Unmarshal(b.Input, &input)
+	if err == nil && len(input.Command) > 0 {
+		err = json.Unmarshal(input.Command, &command)
+	}
+	if err != nil || command == nil {
+		if b.Name == "Bash" || b.Name == "PowerShell" {
+			return false, errRecord
+		}
+		return false, nil // Another tool may use the word for something else.
+	}
+	return beginCall.MatchString(*command), nil
+}
+
 // ClaudeRun reads the first turn command of a scheduled conversation. It
-// returns false for every other conversation and keeps no text of it. A run
-// without a usable time or name is an error, because it would fall out of the
-// comparison without a trace.
+// returns false only for what is surely another conversation, and keeps no text
+// of it. Everything that may hide a run is an error, because the run would
+// fall out of the comparison without a trace.
 func ClaudeRun(r io.Reader) (a Actual, ok bool, err error) {
-	call := ""
+	call, side, other := "", false, false
 	err = eachLine(r, func(line []byte) (bool, error) {
 		var kind struct {
 			Type        string
@@ -73,7 +116,14 @@ func ClaudeRun(r io.Reader) (a Actual, ok bool, err error) {
 		if err := json.Unmarshal(line, &kind); err != nil {
 			return false, err
 		}
-		if kind.IsSidechain || kind.Type != "user" && kind.Type != "assistant" {
+		if kind.Type == "" {
+			return false, errRecord
+		}
+		if kind.Type != "user" && kind.Type != "assistant" {
+			return true, nil
+		}
+		if kind.IsSidechain {
+			side = true
 			return true, nil
 		}
 		var o struct {
@@ -84,9 +134,17 @@ func ClaudeRun(r io.Reader) (a Actual, ok bool, err error) {
 		if err := json.Unmarshal(line, &o); err != nil {
 			return false, err
 		}
+		all, blocks, err := parts(o.Message.Content)
+		if err != nil {
+			return false, err
+		}
 		if !ok {
-			m := scheduled.FindStringSubmatch(text(o.Message.Content))
+			m := scheduled.FindStringSubmatch(all)
 			if m == nil {
+				if kind.Type != "user" || all == "" && len(blocks) == 0 || strings.HasPrefix(all, "<scheduled-task") {
+					return false, errRecord
+				}
+				other = true
 				return false, nil
 			}
 			if o.SessionId == "" || o.Timestamp.IsZero() {
@@ -95,28 +153,35 @@ func ClaudeRun(r io.Reader) (a Actual, ok bool, err error) {
 			a, ok = Actual{Task: m[1], Session: o.SessionId, At: o.Timestamp}, true
 			return true, nil
 		}
-		var blocks []struct {
-			Type, Id, Tool_use_id string
-			Input                 struct{ Command string }
-			Content               json.RawMessage
-		}
-		if json.Unmarshal(o.Message.Content, &blocks) != nil {
-			return true, nil
-		}
 		for _, b := range blocks {
-			if b.Type == "tool_use" && call == "" && beginCall.MatchString(b.Input.Command) {
+			switch b.Type {
+			case "tool_use":
+				begin, err := b.begins()
+				if err != nil {
+					return false, err
+				}
+				if !begin || call != "" {
+					continue
+				}
 				if o.Timestamp.Before(a.At.Add(-time.Minute)) { // Also if it is missing.
 					return false, errRecord
 				}
 				call, a.At = b.Id, o.Timestamp
-			}
-			if b.Type == "tool_result" && call != "" && b.Tool_use_id == call {
-				a.Outcome, a.Item = outcome(text(b.Content))
-				return false, nil
+			case "tool_result":
+				if b.Tool_use_id == "" {
+					return false, errRecord
+				}
+				if call != "" && b.Tool_use_id == call {
+					a.Outcome, a.Item = outcome(text(b.Content))
+					return false, nil
+				}
 			}
 		}
 		return true, nil
 	})
+	if err == nil && !ok && !side && !other {
+		err = errRecord
+	}
 	return
 }
 
@@ -146,7 +211,7 @@ var automation = regexp.MustCompile(`(?m)^Automation ID: ([0-9a-f]{8}(?:-[0-9a-f
 // started it. The name is empty for a conversation without a scheduled start,
 // where a heartbeat may still have written. It is "?" for every form other than
 // one scheduled start, at the beginning, with one output that names one
-// automation. Doubt is then the last start that may have been a run.
+// automation. Doubt is then the last time that may belong to a run.
 func CodexRun(r io.Reader) (a Actual, by string, doubt time.Time, err error) {
 	starts, runs, outputs, strange := 0, 0, 0, false
 	names := map[string]bool{}
@@ -187,13 +252,17 @@ func CodexRun(r io.Reader) (a Actual, by string, doubt time.Time, err error) {
 				doubt = o.Timestamp
 			}
 		}
-		if o.Type == "response_item" && o.Payload.Type == "function_call_output" && o.Payload.Name == "automation_run" {
+		if o.Payload.Name == "automation_run" && o.Payload.Type != "function_call" {
+			if o.Timestamp.IsZero() {
+				return false, errRecord
+			}
 			outputs++
-			for _, m := range automation.FindAllStringSubmatch(text(o.Payload.Output), -1) {
+			found := automation.FindAllStringSubmatch(text(o.Payload.Output), -1)
+			for _, m := range found {
 				names[m[1]] = true
-				if doubt.IsZero() {
-					doubt = o.Timestamp
-				}
+			}
+			if len(found) > 0 || runs > 0 {
+				doubt = o.Timestamp
 			}
 		}
 		return true, nil
