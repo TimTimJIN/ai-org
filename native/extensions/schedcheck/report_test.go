@@ -23,7 +23,6 @@ func TestClaudeRun(t *testing.T) {
 		{start, begin, `"WAIT x"`, Wait, ""},
 		{start, begin, `"PAUSE x"`, Hold, ""},
 		{start, begin, `"ERROR x"`, "", ""},
-		{start, "ls", `"GO {}"`, "", ""},
 	} {
 		a, ok, err := ClaudeRun(strings.NewReader(conversation(x.first, x.command, x.result)))
 		if err != nil || !ok || a.Task != one || a.Session != "s1" || a.Outcome != x.outcome || a.Item != x.item {
@@ -79,6 +78,14 @@ func TestClaudeRunHidesNothing(t *testing.T) {
 		{"empty blocks", line(user, "", "[]") + begin + found},
 		{"null block", line(user, "", "[null]") + begin + found},
 		{"null text", line(user, "", `[{"type":"text","text":null}]`) + begin + found},
+		{"empty text", line(user, "", `[{"type":"text","text":""}]`) + begin + found},
+		{"blank text", line(user, "", `" \n"`) + begin + found},
+		{"empty text with a picture", line(user, "", `[{"type":"text","text":""},{"type":"image"}]`) + begin + found},
+		{"schedule after a space", line(user, "", `" <scheduled-task name=\"ai-org-next-case\">"`) + begin + found},
+		{"empty command", head + use(`"a"`, `"Bash"`, `{"command":""}`) + found + second},
+		{"blank command with another result", head + use(`"a"`, `"Bash"`, `{"command":" "}`) + answer(`"a"`, "x") + second},
+		{"begin in a form that nobody knows", head + use(`"a"`, `"PowerShell"`, `{"command":"& $t --config c begin x first"}`) + answer(`"a"`, "x") + second},
+		{"another command gave a turn", head + use(`"a"`, `"Bash"`, `{"command":"./next.sh"}`) + answer(`"a"`, "CRON x\nGO {}") + second},
 		{"block without its kind", line(user, "", `[{"text":"x"}]`) + begin + found},
 		{"start is lost", begin + found},
 		{"start of an unknown kind", line("null", "", `"x"`) + begin + found},
@@ -101,6 +108,9 @@ func TestClaudeRunHidesNothing(t *testing.T) {
 		ok                 bool
 	}{
 		{"the first begin counts", head + begin + found + second, Go, true},
+		{"no begin", head + use(`"a"`, `"Bash"`, `{"command":"ls"}`) + answer(`"a"`, "x"), "", true},
+		{"single quotes", head + use(`"a"`, `"PowerShell"`, `{"command":"& 'C:/t/turn.exe' --config c begin x first"}`) + found + second, Go, true},
+		{"several lines", head + use(`"a"`, `"Bash"`, `{"command":"C:/t/turn.exe --config c \\\n begin x first"}`) + found + second, Go, true},
 		{"the first begin has no result", head + begin + second, "", true},
 		{"another tool with another command", head + use(`"c"`, `"x"`, `{"command":["y"]}`) + begin + found, Go, true},
 		{"text of the user", line(user, "", `"x"`) + begin + found, "", false},
@@ -197,6 +207,8 @@ func TestCodexRunNamesOneAutomation(t *testing.T) {
 		{"two names on two lines", start + id + foreign, "?", named},
 		{"two names, far apart", start + id + filler + foreign, "?", named},
 		{"names in a conversation of the user, the last one late", codexStart("composer", early) + id + codexOutput("Automation ID: 00000000-0000-0000-0000-000000000000", late), "?", late},
+		{"times out of order", codexStart("composer", early) + codexOutput("Automation ID: "+target, late) + foreign, "?", late},
+		{"starts out of order", codexStart(cron, late) + codexStart("", early), "?", late},
 		{"output of an unknown kind", start + strings.Replace(id, `"function_call_output"`, "null", 1) + id, "?", named},
 		{"a later start without its kind", start + id + filler + codexStart("", late), "?", late},
 		{"the same automation twice", start + id + codexStart(cron, late) + codexOutput("Automation ID: "+target, late), "?", late},

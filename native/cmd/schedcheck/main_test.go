@@ -173,6 +173,32 @@ func TestRunWithoutStartIsNotDropped(t *testing.T) {
 	}
 }
 
+// The check began to work only after a run of the demanded period.
+func TestRunBeforeTheFirstPrediction(t *testing.T) {
+	now := time.Now()
+	c, o := world(t, now)
+	at := now.Add(-220 * time.Hour)
+	put(t, filepath.Join(o.claude, "early.jsonl"), claudeLog("early", at, `GO {"item":"P1"}`), at)
+	if x := made(t, c, o).Compared[0]; !x.Passed {
+		t.Fatalf("without -since the first prediction is the start: %+v", x)
+	}
+	o.since = now.Add(-230 * time.Hour)
+	for _, days := range []int{1, 30} {
+		o.days = days
+		if x := made(t, c, o).Compared[0]; x.Passed || x.Missing != 1 || x.Runs != 109 {
+			t.Fatalf("days %d: %+v", days, x)
+		}
+	}
+	put(t, filepath.Join(o.claude, "early.jsonl"), "{x\n", at)
+	if x := made(t, c, o).Compared[0]; x.Passed || x.Unreadable != 1 {
+		t.Fatalf("%+v", x)
+	}
+	put(t, o.log, "", now)
+	if x := made(t, c, o).Compared[0]; x.Passed || x.Missing != 108 {
+		t.Fatalf("no prediction at all: %+v", x)
+	}
+}
+
 func TestPredictionWithoutTime(t *testing.T) {
 	now := time.Now()
 	c, o := world(t, now)

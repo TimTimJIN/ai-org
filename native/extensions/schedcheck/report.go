@@ -139,11 +139,12 @@ type Evidence struct {
 	Runs    []Actual
 	// Unreadable counts records of runs that nobody could read, by task.
 	Unreadable map[string]int
-	Now        time.Time
+	// Since is the start of the comparison. Zero means the first prediction.
+	Since, Now time.Time
 }
 
-// Compare pairs each run with the last prediction before it, from the first
-// prediction on. Missing evidence never passes. Work that a withheld run found
+// Compare pairs each run with the last prediction before it, from the start of
+// the comparison on. Missing evidence never passes. Work that a withheld run found
 // counts against it even if another run might have done it, because no record
 // proves that.
 func Compare(e Evidence) []Compared {
@@ -156,6 +157,9 @@ func Compare(e Evidence) []Compared {
 
 func (e Evidence) compare(task string) Compared {
 	c := Compared{Task: task, Pairs: map[string]int{}, Open: []string{}, Unreadable: e.Unreadable[task]}
+	if e.Since.IsZero() && len(e.Records) > 0 {
+		e.Since = e.Records[0].At
+	}
 	var runs []Actual
 	seen := map[string]bool{}
 	for _, r := range e.Runs {
@@ -163,7 +167,7 @@ func (e Evidence) compare(task string) Compared {
 			c.Unreadable++ // Nobody can tell whether it belongs to the comparison.
 			continue
 		}
-		if r.Task != task || len(e.Records) == 0 || r.At.Before(e.Records[0].At) {
+		if r.Task != task || e.Since.IsZero() || r.At.Before(e.Since) {
 			continue
 		}
 		if seen[r.Session] {

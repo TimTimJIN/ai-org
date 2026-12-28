@@ -20,7 +20,8 @@ type Actual struct {
 
 var (
 	scheduled = regexp.MustCompile(`^<scheduled-task name="([a-z0-9-]+)"`)
-	beginCall = regexp.MustCompile(`turn\.(?:exe|py)"?\s.*\bbegin\s`)
+	beginCall = regexp.MustCompile(`(?s)turn\.(?:exe|py)["']?\s.*\bbegin\s`)
+	beginWord = regexp.MustCompile(`(?i)\bbegin\b`)
 )
 
 // eachLine fails on a line that is not JSON, because the record then proves
@@ -82,7 +83,19 @@ func text(raw json.RawMessage) string {
 	return s
 }
 
-// begins tells whether a block calls the turn command to begin.
+// ofUser tells whether a first message is surely one of the user.
+func ofUser(all string, blocks []*block) bool {
+	for _, b := range blocks {
+		if b.Text != nil && strings.TrimSpace(*b.Text) == "" {
+			return false
+		}
+	}
+	all = strings.TrimSpace(all)
+	return (all != "" || len(blocks) > 0) && !strings.HasPrefix(all, "<scheduled-task")
+}
+
+// begins tells whether a block calls the turn command to begin. A command that
+// may do so in a form unknown here is an error.
 func (b block) begins() (bool, error) {
 	if b.Id == "" || b.Name == "" {
 		return false, errRecord
@@ -93,13 +106,19 @@ func (b block) begins() (bool, error) {
 	if err == nil && len(input.Command) > 0 {
 		err = json.Unmarshal(input.Command, &command)
 	}
-	if err != nil || command == nil {
+	if err != nil || command == nil || strings.TrimSpace(*command) == "" {
 		if b.Name == "Bash" || b.Name == "PowerShell" {
 			return false, errRecord
 		}
 		return false, nil // Another tool may use the word for something else.
 	}
-	return beginCall.MatchString(*command), nil
+	if beginCall.MatchString(*command) {
+		return true, nil
+	}
+	if beginWord.MatchString(*command) {
+		return false, errRecord
+	}
+	return false, nil
 }
 
 // ClaudeRun reads the first turn command of a scheduled conversation. It
@@ -141,7 +160,7 @@ func ClaudeRun(r io.Reader) (a Actual, ok bool, err error) {
 		if !ok {
 			m := scheduled.FindStringSubmatch(all)
 			if m == nil {
-				if kind.Type != "user" || all == "" && len(blocks) == 0 || strings.HasPrefix(all, "<scheduled-task") {
+				if kind.Type != "user" || !ofUser(all, blocks) {
 					return false, errRecord
 				}
 				other = true
@@ -156,11 +175,14 @@ func ClaudeRun(r io.Reader) (a Actual, ok bool, err error) {
 		for _, b := range blocks {
 			switch b.Type {
 			case "tool_use":
+				if call != "" {
+					continue // The first begin counts.
+				}
 				begin, err := b.begins()
 				if err != nil {
 					return false, err
 				}
-				if !begin || call != "" {
+				if !begin {
 					continue
 				}
 				if o.Timestamp.Before(a.At.Add(-time.Minute)) { // Also if it is missing.
@@ -174,6 +196,9 @@ func ClaudeRun(r io.Reader) (a Actual, ok bool, err error) {
 				if call != "" && b.Tool_use_id == call {
 					a.Outcome, a.Item = outcome(text(b.Content))
 					return false, nil
+				}
+				if kind, _ := outcome(text(b.Content)); kind != "" && call == "" {
+					return false, errRecord // A turn began in a way that was not seen.
 				}
 			}
 		}
@@ -215,6 +240,11 @@ var automation = regexp.MustCompile(`(?m)^Automation ID: ([0-9a-f]{8}(?:-[0-9a-f
 func CodexRun(r io.Reader) (a Actual, by string, doubt time.Time, err error) {
 	starts, runs, outputs, strange := 0, 0, 0, false
 	names := map[string]bool{}
+	mayBe := func(at time.Time) { // The lines need not be in the order of time.
+		if at.After(doubt) {
+			doubt = at
+		}
+	}
 	err = eachLine(r, func(line []byte) (bool, error) {
 		if !bytes.Contains(line, []byte("session_meta")) && !bytes.Contains(line, []byte("task_started")) && !bytes.Contains(line, []byte("automation_run")) {
 			return true, nil
@@ -249,7 +279,7 @@ func CodexRun(r io.Reader) (a Actual, by string, doubt time.Time, err error) {
 			}
 			strange = strange || by == "" || scheduled && starts > 1
 			if by == "" || scheduled {
-				doubt = o.Timestamp
+				mayBe(o.Timestamp)
 			}
 		}
 		if o.Payload.Name == "automation_run" && o.Payload.Type != "function_call" {
@@ -262,7 +292,7 @@ func CodexRun(r io.Reader) (a Actual, by string, doubt time.Time, err error) {
 				names[m[1]] = true
 			}
 			if len(found) > 0 || runs > 0 {
-				doubt = o.Timestamp
+				mayBe(o.Timestamp)
 			}
 		}
 		return true, nil

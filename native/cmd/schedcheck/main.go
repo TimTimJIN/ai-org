@@ -177,9 +177,12 @@ func report(c schedcheck.Config, o options, out io.Writer) error {
 		return err
 	}
 	r.Health = health
-	if len(records) > 0 {
-		r.Since = &records[0].At
-		compared = records[0].At
+	start := o.since
+	if start.IsZero() && len(records) > 0 {
+		start = records[0].At
+	}
+	if !start.IsZero() {
+		r.Since, compared = &start, start
 		if compared.Before(from) {
 			from = compared
 		}
@@ -215,7 +218,7 @@ func report(c schedcheck.Config, o options, out io.Writer) error {
 			sessions = append(sessions, s)
 		}
 	}
-	e := schedcheck.Evidence{Tasks: names, Records: records, Health: health, Unreadable: unreadable, Now: o.now}
+	e := schedcheck.Evidence{Tasks: names, Records: records, Health: health, Unreadable: unreadable, Since: start, Now: o.now}
 	var recent []schedcheck.Session
 	for _, s := range sessions {
 		e.Runs = append(e.Runs, s.Actual)
