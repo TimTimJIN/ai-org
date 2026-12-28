@@ -309,14 +309,14 @@ func (s *Source) Read() (Report, error) {
 	}
 	var unread bool
 	if in.Claims, unread = s.claims(board, parent, r.Tokens.Sessions); unread {
-		miss("一部の編集権")
+		miss("一部の編集中の記録")
 	}
 	// A session with a turn may also hold the right of the parent case.
 	in.Claims = slices.DeleteFunc(in.Claims, func(c Claim) bool {
 		return slices.ContainsFunc(names, func(name string) bool { return slices.Contains(strings.Fields(c.Agent), name) })
 	})
 	if r.View, err = Build(in); err != nil {
-		miss("順番表の内容")
+		miss("作業予定の内容")
 		// Still show the work in progress and every hold, by case.
 		in.Rows = heldRows(in, r.Titles)
 		if r.View, err = Build(in); err != nil {
@@ -627,10 +627,10 @@ func readTurns(folder string, in *Input, miss func(string)) ([]order, []logged, 
 	var log []logged
 	var names []string // Sessions with a turn.
 	if folder == "" {
-		miss("順番表")
+		miss("作業予定")
 	} else {
 		if readJSON(filepath.Join(folder, "queue.json"), &queue) != nil {
-			miss("順番表")
+			miss("作業予定")
 		}
 		var turns []struct {
 			At                         float64

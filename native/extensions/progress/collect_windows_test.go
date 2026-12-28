@@ -157,13 +157,13 @@ func TestReadShowsDamageAndExpiry(t *testing.T) {
 		t.Fatal(err)
 	}
 	text := r.Text(false)
-	for _, part := range []string{"【停止中】", "Claude　不明", "読めなかった記録：順番表の内容", "【要確認】30分以上"} {
+	for _, part := range []string{"【停止中】", "Claude　不明", "読めなかった記録：作業予定の内容", "【要確認】30分以上"} {
 		if !strings.Contains(text, part) {
 			t.Error("missing", part, text)
 		}
 	}
 	os.Remove(filepath.Join(run, "queue.json"))
-	if r, err = w.s.Read(); err != nil || !strings.Contains(r.Text(false), "読めなかった記録：順番表") {
+	if r, err = w.s.Read(); err != nil || !strings.Contains(r.Text(false), "読めなかった記録：作業予定") {
 		t.Fatal(err)
 	}
 }
@@ -256,7 +256,7 @@ func TestReadShowsEditRights(t *testing.T) {
 		t.Fatalf("edit right not shown: %+v", r.View.Working)
 		return Work{}
 	}
-	if x := find(); x.Listed || !x.Late || !x.Last.IsZero() || !strings.Contains(r.Text(false), "最後の連絡は不明") || !strings.Contains(r.Text(false), "順番表を通さない作業") {
+	if x := find(); x.Listed || !x.Late || !x.Last.IsZero() || !strings.Contains(r.Text(false), "最後の連絡は不明") || !strings.Contains(r.Text(false), "定期実行の予定にない作業") {
 		t.Fatalf("%+v", x)
 	}
 	put(t, filepath.Join(logs, "own.jsonl"), claudeLine("0a1b2c3d-1", "z2", real.Add(48*time.Minute), w.root, 1))
@@ -406,7 +406,7 @@ func TestStopStillShowsRightsAndUnreadableRecords(t *testing.T) {
 		t.Fatal(err)
 	}
 	text := r.Text(false)
-	for _, part := range []string{"【停止中】", "Codex 0a1b2c3d", "順番表を通さない作業", "読めなかった記録：一部の編集権"} {
+	for _, part := range []string{"【停止中】", "Codex 0a1b2c3d", "定期実行の予定にない作業", "読めなかった記録：一部の編集中の記録"} {
 		if !strings.Contains(text, part) {
 			t.Error("missing", part)
 		}
