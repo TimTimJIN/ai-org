@@ -1,5 +1,9 @@
 # ai-org 開発状況
 
+更新: 2026-12-30 03:41（Codex ai-org P2-42 異常終了0341）
+
+P2-42（S・未受入）e6ca66e。子 outputs/gate.ps1 -Native <repo>\native で先行診断の異常終了（予約作成直後に模擬プロセスが終了コード42で退出）を検証。Claude側・Codex側とも3/3で別プロセスの再取得拒否、模擬呼出し0、同一ロック・予約維持（crash.txt）。03:41 review-display off、Gemini未依頼、Claude未審査。本体未統合。次は診断中にロックが別所有者のものに置換された場合の誤削除を隔離試験する。
+
 更新: 2026-12-30 03:26（Codex ai-org P2-42 同時診断0325）
 
 P2-42（S・未受入）ddd33f7。子 outputs/gate.ps1 -Native <repo>\native で診断共通ロックの隔離試作を検証。先行診断の両段階で別プロセスの模擬呼び出し各0、同じロックを維持。正常終了後は別プロセスで2呼び出し、残存0。停止未確認後の遮断を含め各3/3合格（process.txt）。03:26 review-display off、Gemini未依頼、Claude未審査。本体未統合。次は先行プロセスの異常終了を模擬し、残ったロックで再取得を拒否できるか検証。
@@ -27,7 +31,3 @@ P2-42（S・未受入）120ddbd と子 outputs/pause_windows_test.go。issuePaus
 更新: 2026-12-30 01:57（Codex ai-org P2-42 別担当0156）
 
 P2-42（S・未受入）3689d6c と子 outputs/pause_windows_test.go。模擬復旧後の停止・再開（issuePause、during）後に後任が編集権を取得。旧要求の再試行と旧対象への再承認を各3/3拒否し、後任の編集権を維持。後任返却後も再試行拒否、復旧記録1件不変・許可発行0。子 pause.ps1 20試験各3回合格。01:56 review-display off、Gemini未依頼、Claude未審査。本体未統合・実復旧なし。次は後任の取得で発生する拒否と旧対象の不一致による拒否を区別し、正しい後任の要求が通る対照を確認。
-
-更新: 2026-12-30 01:42（Codex ai-org P2-42 発行前0140）
-
-P2-42（S・未受入）a3811ed と子 outputs/pause_windows_test.go。模擬復旧後、許可発行前に停止する issuePause と停止・再開する during で各3/3発行拒否。停止中・再開後の再試行と再開後の再承認でも旧編集権の再復旧なし、復旧記録1件の内容不変、券消費0。子 pause.ps1 20試験各3回合格。01:42 review-display off、Gemini未依頼、Claude未審査。本体未統合・実復旧なし。次は再開後に別担当が取得した編集権を旧要求の再試行が損なわないか確認。
