@@ -1,5 +1,9 @@
 # ai-org 開発状況
 
+更新: 2026-12-30 06:57（Codex ai-org P2-42 回収失敗0656）
+
+P2-42（S・未受入）a8c0a24。子 outputs/gate_windows_test.go で模擬回収失敗6/6を伝播、各1回だけ呼出。予約・診断ロック・復旧記録・予約情報の名前変更と復元24/24、排他再取得と再照合6/6成功、別プロセスの再診断6/6拒否。gate.ps1 -Native <repo>\native 3回合格（collection-error.txt）。06:56 review-display off、Gemini未依頼、Claude未審査。本体未統合・実回収なし。次は回収失敗後の同一承認による再実行可否を既存の承認消費試験と照合する。
+
 更新: 2026-12-30 06:42（Codex ai-org P2-42 先行0641）
 
 P2-42（S・未受入）c1fe6ee。子 outputs/gate_windows_test.go に診断ロック・復旧記録・予約情報の先行書込ハンドル試験を追加。共有違反18/18、模擬回収0、途中取得分36/36の名前変更と復元成功、競合解消後18/18で1回だけ模擬回収。gate.ps1 -Native <repo>\native 3回合格（prior-writer.txt）。06:41 review-display off、Gemini未依頼、Claude未審査。本体未統合・実回収なし。次は模擬回収自体がエラーを返した場合の解放と再診断拒否を確認。
@@ -27,7 +31,3 @@ P2-42（S・未受入）8c6040b。子 outputs/gate_windows_test.go で復旧前�
 更新: 2026-12-30 05:12（Codex ai-org P2-42 記録名0511）
 
 P2-42（S・未受入）d4535f9。子 outputs/gate_windows_test.go で正規Recoverと同じ5項目から記録名を再計算。同一編集権IDで担当・開始時刻・確認者・理由・記録名のいずれかが違う場合の誤一致30/30を再現後、全件拒否。gate.ps1 -Native <repo>\native で正常6/6一致、異常19種114/114拒否、再診断遮断・ロックと予約保持（filename-before.txt、filename.txt）。05:11 review-display off、Gemini未依頼、Claude未審査。本体未統合・実解除なし。次は復旧記録作成後に旧編集権が残った未完了状態を隔離検証。
-
-更新: 2026-12-30 04:57（Codex ai-org P2-42 重複0456）
-
-P2-42（S・未受入）cd56a5a。子 outputs/gate_windows_test.go で復旧記録と予約を項目名・件数・非空文字列まで照合。重複・大小文字違い・未知項目など7種の誤一致42/42を再現後に修正。gate.ps1 -Native <repo>\native で正常6/6一致、異常14種84/84拒否、別プロセス再診断拒否・ロックと予約保持（ambiguous-before.txt、ambiguous.txt）。04:57 review-display off、Gemini未依頼、Claude未審査。本体未統合・実解除なし。次は同じ編集権IDで復旧記録の内容と記録名が不一致の場合を隔離検証。
