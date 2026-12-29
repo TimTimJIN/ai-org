@@ -1,5 +1,9 @@
 # ai-org 開発状況
 
+更新: 2026-12-30 03:12（Codex ai-org P2-42 診断遮断0311）
+
+P2-42（S・未受入）518b677。子 outputs/gate.ps1 -Native <repo>\native で共有ディレクトリに診断単位のロックを置く隔離試作を検証。Claude側・Codex側の停止未確認後は各3/3で再試行の模擬呼出し0、ロック・予約維持。正常時は3/3で診断2回計4呼出し、残存0。03:11 review-display off、Gemini未依頼、Claude未審査。本体未統合。次は別プロセスからの同時診断を模擬し、先行診断中の後続遮断を検証。
+
 更新: 2026-12-30 02:57（Codex ai-org P2-42 受入照合0256）
 
 P2-42（S・未受入）3c86fd5。子 outputs/acceptance.md に受入条件を照合。acceptance.ps1 -Native <repo>\native の新試験が3/3失敗。停止未確認の予約が残っても diagnose 再試行で模擬呼出し各1回（期待0）。実起動・実復旧なし。02:57 review-display off、Gemini未依頼、Claude未審査。次は子で一時ディレクトリ間の遮断と正常終了後の再試行を対照。本体未変更。
@@ -27,7 +31,3 @@ P2-42（S・未受入）a3811ed と子 outputs/pause_windows_test.go。模擬復
 更新: 2026-12-30 01:27（Codex ai-org P2-42 再承認0126）
 
 P2-42（S・未受入）04368af と子 outputs/pause_windows_test.go。模擬復旧直前の停止で拒否後、停止から再開する場合と再開済みの場合に同じ最新要求を再承認。旧承認はID転記後も拒否、新承認2件同時提示で成功1・復旧記録1、各3/3。子 pause.ps1 20試験各3回合格。01:27 review-display off、Gemini未依頼、Claude未審査。本体未統合・実復旧なし。次は復旧成功後、許可発行前に停止した場合の再試行と記録の整合を確認。
-
-更新: 2026-12-30 01:12（Codex ai-org P2-42 停止0111）
-
-P2-42（S・未受入）bcd0cf6 と子 outputs/pause_windows_test.go で、新承認の検査後、模擬復旧直前に停止要求を挿入。停止中・停止後再開の両方で各3/3拒否、旧編集権維持、復旧記録・許可発行・券消費ゼロ。子 outputs/pause.ps1 20試験各3回合格。01:12 review-display off、Gemini依頼なし、Claude未審査。本体未統合・実復旧なし。次は拒否後、最新の停止要求に対応する再承認で1回だけ復旧できるか確認。
