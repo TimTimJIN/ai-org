@@ -1,5 +1,9 @@
 # ai-org 開発状況
 
+更新: 2026-12-30 07:57（Codex ai-org P2-42 履歴0756）
+
+P2-42（S・未受入）ab30a1f。子 outputs/gate_windows_test.go で同名後任の取得・返却前後のView一致、旧・後任トークン無効、旧復旧記録による後任予約の照合拒否、元予約の照合成立を各6/6確認。Releaseはowner.jsonを削除し、照合では後任の介在を識別できない。旧記録は元予約の対応確認に限定し、単独で回収を許可しない。gate.ps1 -Native <repo>\native 3回合格（ownership-history.txt）。07:56 review-display off、Gemini未依頼、Claude未審査。本体未統合・実回収なし。次は別承認の対象と予約を結び、他の予約への承認流用を拒否できるか確認。
+
 更新: 2026-12-30 07:42（Codex ai-org P2-42 後任0741）
 
 P2-42（S・未受入）4c7dfd0。子 outputs/gate_windows_test.go で模擬回収失敗後、別承認前に後任が取得。回収拒否・承認再使用拒否・消費済みB・後任の編集権保持を各6/6確認。後任解放後は別承認で成功。gate.ps1 -Native <repo>\native 3回合格（collection-successor.txt）。07:41 review-display off、Gemini未依頼、Claude未審査。本体未統合・実回収なし。次は後任解放後に旧復旧記録を再利用してよいか、所有権の履歴と受入条件を照合する。
@@ -27,7 +31,3 @@ P2-42（S・未受入）f11365e。子 outputs/gate_windows_test.go で照合後�
 更新: 2026-12-30 06:12（Codex ai-org P2-42 置換0611）
 
 P2-42（S・未受入）e92dd2b。子 outputs/gate_windows_test.go で予約ディレクトリと診断ロックの同内容置換を各6/6誤受入。WithLock 内で Lstat と SameFile により種類と同一性を確認し12/12拒否。gate.ps1 -Native <repo>\native 全3回成功、再読24/24合格（identity-before.txt、identity.txt）。06:12 review-display off、Gemini未依頼、Claude未審査。本体未統合・実回収なし。次は同一性確認後から模擬回収までの置換を隔離検証。
-
-更新: 2026-12-30 05:57（Codex ai-org P2-42 再照合0556）
-
-P2-42（S・未受入）ec063a9。子 outputs/gate_windows_test.go で復旧記録・予約情報の差替と欠落による旧情報の誤受入を24/24再現。WithLock内で両ファイルを読み直し、元の内容と一致しなければ模擬回収を拒否。gate.ps1 -Native <repo>\native 全3回成功、24/24拒否、後任競合6/6成功（reload-before.txt、reload.txt）。05:56 review-display off、Gemini未依頼、Claude未審査。本体未統合・実回収なし。次は内容が同一の別の予約ディレクトリへの置換を隔離検証。
