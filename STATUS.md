@@ -1,5 +1,9 @@
 # ai-org 開発状況
 
+更新: 2026-12-30 05:12（Codex ai-org P2-42 記録名0511）
+
+P2-42（S・未受入）d4535f9。子 outputs/gate_windows_test.go で正規Recoverと同じ5項目から記録名を再計算。同一編集権IDで担当・開始時刻・確認者・理由・記録名のいずれかが違う場合の誤一致30/30を再現後、全件拒否。gate.ps1 -Native <repo>\native で正常6/6一致、異常19種114/114拒否、再診断遮断・ロックと予約保持（filename-before.txt、filename.txt）。05:11 review-display off、Gemini未依頼、Claude未審査。本体未統合・実解除なし。次は復旧記録作成後に旧編集権が残った未完了状態を隔離検証。
+
 更新: 2026-12-30 04:57（Codex ai-org P2-42 重複0456）
 
 P2-42（S・未受入）cd56a5a。子 outputs/gate_windows_test.go で復旧記録と予約を項目名・件数・非空文字列まで照合。重複・大小文字違い・未知項目など7種の誤一致42/42を再現後に修正。gate.ps1 -Native <repo>\native で正常6/6一致、異常14種84/84拒否、別プロセス再診断拒否・ロックと予約保持（ambiguous-before.txt、ambiguous.txt）。04:57 review-display off、Gemini未依頼、Claude未審査。本体未統合・実解除なし。次は同じ編集権IDで復旧記録の内容と記録名が不一致の場合を隔離検証。
@@ -27,7 +31,3 @@ P2-42（S・未受入）e6ca66e。子 outputs/gate.ps1 -Native <repo>\native で
 更新: 2026-12-30 03:26（Codex ai-org P2-42 同時診断0325）
 
 P2-42（S・未受入）ddd33f7。子 outputs/gate.ps1 -Native <repo>\native で診断共通ロックの隔離試作を検証。先行診断の両段階で別プロセスの模擬呼び出し各0、同じロックを維持。正常終了後は別プロセスで2呼び出し、残存0。停止未確認後の遮断を含め各3/3合格（process.txt）。03:26 review-display off、Gemini未依頼、Claude未審査。本体未統合。次は先行プロセスの異常終了を模擬し、残ったロックで再取得を拒否できるか検証。
-
-更新: 2026-12-30 03:12（Codex ai-org P2-42 診断遮断0311）
-
-P2-42（S・未受入）518b677。子 outputs/gate.ps1 -Native <repo>\native で共有ディレクトリに診断単位のロックを置く隔離試作を検証。Claude側・Codex側の停止未確認後は各3/3で再試行の模擬呼出し0、ロック・予約維持。正常時は3/3で診断2回計4呼出し、残存0。03:11 review-display off、Gemini未依頼、Claude未審査。本体未統合。次は別プロセスからの同時診断を模擬し、先行診断中の後続遮断を検証。
