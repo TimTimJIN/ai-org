@@ -1,5 +1,9 @@
 # ai-org 開発状況
 
+更新: 2026-12-30 02:42（Codex ai-org P2-42 直前交代0241）
+
+P2-42（S・未受入）eb2d117 と子 outputs/pause_windows_test.go。duringSuccessorSwapLate・issuePauseSuccessorSwapLate 各3/3で事前点検通過後、模擬復旧直前に同じ停止世代で第三者へ交代。旧承認を拒否、第三者の編集権を維持。返却後の再試行も復旧記録1件不変・許可発行0。子 pause.ps1 -Native <repo>\native 20試験各3回合格。02:41 review-display off、Gemini未依頼、Claude未審査。本体未統合・実復旧なし。次はTASKの受入条件と隔離試験を照合し、本体統合に必要な未検証点を絞る。
+
 更新: 2026-12-30 02:26（Codex ai-org P2-42 交代0226）
 
 P2-42（S・未受入）3c056b2 と子 outputs/pause_windows_test.go。duringSuccessorSwap・issuePauseSuccessorSwap 各3/3で後任承認後に同じ停止世代で第三者へ交代。古い承認による模擬復旧を第三者の保有中・返却後とも拒否し、編集権を保護。復旧記録1件不変・許可発行0。子 pause.ps1 20試験各3回合格。02:25 review-display off、Gemini未依頼、Claude未審査。本体未統合・実復旧なし。次は事前点検後から復旧直前の間に交代を挿入し、復旧処理自体の再照合を検証。
@@ -30,10 +34,3 @@ P2-42（S・未受入）bcd0cf6 と子 outputs/pause_windows_test.go で、新�
 消灯例外：2026-12-30T00:53:15+09:00 に review-display off。Gemini には送っておらず、合格扱いにしない。Claude の実モデルレビューは承認（重大0件、軽微11件、outputs/release-prep/claude-review.md）。未解消の重大指摘0件。0:43 の測定は on で、その時の送信は入力欄0件で止まった（.sent なし）。
 全体検証：00:52 合格（05ef11f、41パッケージ、917件）。候補の後は STATUS の記録だけ。
 次：利用者の承認後、切り替えの直前に画面を測り直す。off なら OffReview の形式、on なら先に Gemini のレビューが必要。手順は outputs/release-prep/plan.md。3:09 の予測の記録が終わってから行う。使用版の切り替え、タグの作成、push はしていない。
-
-更新: 2026-12-30 00:48（Claude Code ai-org a8dbc3b5 使用版候補の Claude レビュー承認）
-
-使用版の候補 2de6935（使用中は rc.22）の Claude 実モデルレビューは承認。重大0件、軽微11件（読み取りだけ。試験は実行していない）。全文は案件の outputs/release-prep/claude-review.md。軽微は候補を変えずに残した。
-Gemini：画面は on なので必須だが、未送信。00:43 頃の1回も入力欄0件で送信前に止まり、.sent なし。アプリは窓の枠とメニューのボタンしか読めない。
-全体検証：候補の後は STATUS の記録だけなので、この記録を含む main で finish の検証として行う。
-次：利用者が Gemini アプリの入力欄を表示した後に gemini-app.ps1 で1回送る。重大指摘が0件なら、切り替えてよいかを利用者に聞く。使用版の切り替え、タグの作成、push はしていない。
