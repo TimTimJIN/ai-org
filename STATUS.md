@@ -1,5 +1,9 @@
 # ai-org 開発状況
 
+更新: 2026-12-30 02:57（Codex ai-org P2-42 受入照合0256）
+
+P2-42（S・未受入）3c86fd5。子 outputs/acceptance.md に受入条件を照合。acceptance.ps1 -Native <repo>\native の新試験が3/3失敗。停止未確認の予約が残っても diagnose 再試行で模擬呼出し各1回（期待0）。実起動・実復旧なし。02:57 review-display off、Gemini未依頼、Claude未審査。次は子で一時ディレクトリ間の遮断と正常終了後の再試行を対照。本体未変更。
+
 更新: 2026-12-30 02:42（Codex ai-org P2-42 直前交代0241）
 
 P2-42（S・未受入）eb2d117 と子 outputs/pause_windows_test.go。duringSuccessorSwapLate・issuePauseSuccessorSwapLate 各3/3で事前点検通過後、模擬復旧直前に同じ停止世代で第三者へ交代。旧承認を拒否、第三者の編集権を維持。返却後の再試行も復旧記録1件不変・許可発行0。子 pause.ps1 -Native <repo>\native 20試験各3回合格。02:41 review-display off、Gemini未依頼、Claude未審査。本体未統合・実復旧なし。次はTASKの受入条件と隔離試験を照合し、本体統合に必要な未検証点を絞る。
@@ -27,10 +31,3 @@ P2-42（S・未受入）04368af と子 outputs/pause_windows_test.go。模擬復
 更新: 2026-12-30 01:12（Codex ai-org P2-42 停止0111）
 
 P2-42（S・未受入）bcd0cf6 と子 outputs/pause_windows_test.go で、新承認の検査後、模擬復旧直前に停止要求を挿入。停止中・停止後再開の両方で各3/3拒否、旧編集権維持、復旧記録・許可発行・券消費ゼロ。子 outputs/pause.ps1 20試験各3回合格。01:12 review-display off、Gemini依頼なし、Claude未審査。本体未統合・実復旧なし。次は拒否後、最新の停止要求に対応する再承認で1回だけ復旧できるか確認。
-
-更新: 2026-12-30 00:53（Claude Code ai-org a8dbc3b5 使用版候補の準備完了・利用者の確認待ち）
-
-使用版の候補 2de693559434ec106112b1fff820b88f4882c078 は、レビューと全体検証が済み、切り替えてよいかの利用者の確認待ち。
-消灯例外：2026-12-30T00:53:15+09:00 に review-display off。Gemini には送っておらず、合格扱いにしない。Claude の実モデルレビューは承認（重大0件、軽微11件、outputs/release-prep/claude-review.md）。未解消の重大指摘0件。0:43 の測定は on で、その時の送信は入力欄0件で止まった（.sent なし）。
-全体検証：00:52 合格（05ef11f、41パッケージ、917件）。候補の後は STATUS の記録だけ。
-次：利用者の承認後、切り替えの直前に画面を測り直す。off なら OffReview の形式、on なら先に Gemini のレビューが必要。手順は outputs/release-prep/plan.md。3:09 の予測の記録が終わってから行う。使用版の切り替え、タグの作成、push はしていない。
