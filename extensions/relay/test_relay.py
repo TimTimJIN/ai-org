@@ -86,6 +86,7 @@ class RelayTests(unittest.TestCase):
 
     # レビューから始める ------------------------------------------------------
     def review_first(self, claude, codex, **options):
+        options.setdefault("check_base", lambda: None)  # start1 は実在しない。
         run = self.relay(claude, codex, review_from="start1", report="元の報告", **options)
         out = io.StringIO()
         try:
@@ -227,6 +228,37 @@ class RelayTests(unittest.TestCase):
             self.review_first(FakeAI(CLAUDE, []), codex)
         self.assertEqual(len(codex.received), 1)
 
+    def test_review_first_checks_the_changes_before_every_review(self):
+        changes, ready, question = f"b\nRELAY: {CHANGES}", f"取り消した\nRELAY: {READY}", "質問\nRELAY: CONSULT"
+        for claude, codex, fine in (([], [], 0), ([ready], [changes], 1), ([], [question], 1)):
+            claude, codex, results = FakeAI(CLAUDE, claude), FakeAI(CODEX, codex), [None] * fine
+
+            def check():
+                if not results:
+                    raise RelayStopped("変更がありません。")
+                results.pop()
+            with self.assertRaisesRegex(RelayStopped, "変更がありません"):
+                self.review_first(claude, codex, check_base=check, keep_roles=True)
+            self.assertEqual((claude.replies, codex.replies, len(codex.received)), ([], [], fine))
+
+    def test_review_first_never_passes_on_an_empty_reply(self):
+        marks = "指摘の件数: 2\n"
+        for mark in (f"RELAY: {CHANGES}", f"\n \n**RELAY: {CHANGES}**", f"{marks}RELAY: {CHANGES}", f"{marks}\n`RELAY: {CHANGES}`",
+                     f"```\nrelay-id: x\n```\n---\nRELAY: {CHANGES}"):
+            claude, codex = FakeAI(CLAUDE, []), FakeAI(CODEX, [mark])
+            with self.assertRaisesRegex(RelayStopped, "Codex の返答に指摘の本文がない"):
+                self.review_first(claude, codex)
+            self.assertEqual((claude.received, codex.replies), ([], []), mark)
+        for mark in (f"RELAY: {READY}", f"\n**RELAY: {READY}**"):
+            claude, codex = FakeAI(CLAUDE, [mark]), FakeAI(CODEX, [f"b\nRELAY: {CHANGES}"])
+            with self.assertRaisesRegex(RelayStopped, "Claude Code の返答に報告の本文がない"):
+                self.review_first(claude, codex)
+            self.assertEqual((claude.replies, len(codex.received)), ([], 1), mark)
+        # 短くても、中身があれば渡す。
+        claude, codex = FakeAI(CLAUDE, [f"済\nRELAY: {READY}"]), FakeAI(CODEX, [f"a.py:3\nRELAY: {CHANGES}", f"RELAY: {APPROVED}"])
+        self.review_first(claude, codex, keep_roles=True)
+        self.assertEqual((len(claude.received), len(codex.received)), (1, 2))
+
     def test_requests_name_commands_that_exist(self):
         def commands(side):
             run = self.relay(FakeAI(CLAUDE, []), FakeAI(CODEX, []))
@@ -282,10 +314,10 @@ class RelayTests(unittest.TestCase):
         empty = self.root / "empty.md"
         empty.write_text("\n", encoding="utf-8")
 
-        def call(*extra, reply=f"長い本文\n指摘の件数: 1\nRELAY: {CHANGES}"):
+        def call(*extra, reply=f"長い本文\n指摘の件数: 1\nRELAY: {CHANGES}", fixes=(), on_fix=None):
             codex, out, err = FakeAI(CODEX, [reply]), Screen(), Screen()
             codex.check = lambda: None
-            claude = FakeAI(CLAUDE, [])
+            claude = FakeAI(CLAUDE, fixes, on_send=on_fix)
             claude.check = lambda: None
             with mock.patch("workspace_hub.CaseStore", return_value=self.store), redirect_stdout(out), redirect_stderr(err), \
                     mock.patch.object(relay, "build_adapters", return_value={CLAUDE: claude, CODEX: codex}):
@@ -312,6 +344,15 @@ class RelayTests(unittest.TestCase):
             code, out, err, received = call(*args)
             self.assertEqual((code, received), (1, []), args)
             self.assertIn(text, err, args)
+        # 修正担当が変更を取り消したら、再レビューに送らない（HEAD~1 は固定した起点で見る）。
+        kept = git("rev-parse", "HEAD")
+
+        def undo(_ai):
+            git("revert", "--no-edit", "HEAD")
+        code, out, err, received = call(*good, fixes=[f"取り消した\nRELAY: {READY}"], on_fix=undo)
+        self.assertEqual((code, len(received)), (1, 1))
+        self.assertIn("変更がありません", err)
+        git("reset", "-q", "--hard", kept)
         git("commit", "-q", "--allow-empty", "-m", "empty")
         code, out, err, received = call(*good)
         self.assertEqual((code, received), (1, []))

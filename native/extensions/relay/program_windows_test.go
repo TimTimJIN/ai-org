@@ -70,7 +70,7 @@ func newRelay(t *testing.T, claude, codex []string) *fakeRelay {
 	}
 	f.Program = &Program{Cases: cases, Case: relayCase, Project: sides[claudeSide].Project, Sides: sides, Rounds: 1, MaxReviews: 4, MaxInputChars: 50000,
 		Limit: time.Hour, Turn: time.Minute, Head: func() string { return "base123" }, Out: io.Discard, poll: 20 * time.Millisecond,
-		Tool: func(string) string { return "ai-org" }, Finish: func(string) string { return "ai-org finish" }}
+		Changed: func() error { return nil }, Tool: func(string) string { return "ai-org" }, Finish: func(string) string { return "ai-org finish" }}
 	return f
 }
 
@@ -247,6 +247,7 @@ func TestProgramReviewFirst(t *testing.T) {
 	}
 	for i, set := range []func(*Program){
 		func(p *Program) { p.Base = "" }, func(p *Program) { p.Report = " " }, func(p *Program) { p.Report = "\xff" }, func(p *Program) { p.Rounds = 2 },
+		func(p *Program) { p.Changed = nil },
 	} {
 		f, _ := begin(nil, nil)
 		set(f.Program)
@@ -321,6 +322,64 @@ func TestProgramReviewFirstClaims(t *testing.T) {
 		return nil
 	}
 	if err := f.Run(t.Context(), ""); err != nil || len(f.prompts) != 4 {
+		t.Error(err, len(f.prompts))
+	}
+}
+
+// Every review is of a change, also after a fix that undid it.
+func TestProgramReviewFirstChecksEveryReview(t *testing.T) {
+	const changes, ready = "b\nRELAY: CHANGES_REQUESTED {id}", "取り消した\nRELAY: READY_FOR_REVIEW {id}"
+	for name, x := range map[string]struct {
+		claude, codex []string
+		fine, sent    int
+	}{
+		"first":    {nil, nil, 0, 0},
+		"undone":   {[]string{ready}, []string{changes}, 1, 2},
+		"declined": {nil, []string{"質問\nRELAY: CONSULT {id}"}, 1, 1},
+	} {
+		f := newRelay(t, x.claude, x.codex)
+		f.Base, f.Report = "start1", "元の報告"
+		f.Changed = func() error {
+			if x.fine == 0 {
+				return errors.New("変更がありません。")
+			}
+			x.fine--
+			return nil
+		}
+		// Codex names its conversation, so the declined question can go on.
+		send := f.Sides[codexSide].Run
+		f.Sides[codexSide].Run = func(ctx context.Context, dir string, argv, env []string, input string, out, problems io.Writer) error {
+			io.WriteString(out, `{"type":"thread.started","thread_id":"c"}`+"\n")
+			return send(ctx, dir, argv, env, input, out, problems)
+		}
+		if err := f.Run(t.Context(), ""); err == nil || !strings.Contains(err.Error(), "変更がありません") || len(f.prompts) != x.sent || f.implementer() != "Claude Code" {
+			t.Error(name, err, len(f.prompts))
+		}
+	}
+}
+
+// Without findings the fixer would get an ordinary task, without a report the
+// reviewer nothing to go by.
+func TestProgramReviewFirstPassesOnNothingEmpty(t *testing.T) {
+	const changes, ready = "RELAY: CHANGES_REQUESTED {id}", "RELAY: READY_FOR_REVIEW {id}"
+	for _, reply := range []string{changes, "\n \n**" + changes + "**", "指摘の件数: 2\n" + changes, "指摘の件数: ２\r\n\r\n`" + changes + "`",
+		"```\nrelay-id: {id}\n```\n---\n" + changes} {
+		f := newRelay(t, nil, []string{reply})
+		f.Base, f.Report = "start1", "元の報告"
+		if err := f.Run(t.Context(), ""); err == nil || !strings.Contains(err.Error(), "Codex の返答に指摘の本文がない") || len(f.prompts) != 1 {
+			t.Errorf("%q %v %d", reply, err, len(f.prompts))
+		}
+	}
+	for _, reply := range []string{ready, "\n**" + ready + "**"} {
+		f := newRelay(t, []string{reply}, []string{"b\n" + changes})
+		f.Base, f.Report = "start1", "元の報告"
+		if err := f.Run(t.Context(), ""); err == nil || !strings.Contains(err.Error(), "Claude Code の返答に報告の本文がない") || len(f.prompts) != 2 {
+			t.Errorf("%q %v %d", reply, err, len(f.prompts))
+		}
+	}
+	f := newRelay(t, []string{"済\n" + ready}, []string{"a.py:3\n" + changes, "RELAY: APPROVED {id}"})
+	f.Base, f.Report = "start1", "元の報告"
+	if err := f.Run(t.Context(), ""); err != nil || len(f.prompts) != 3 {
 		t.Error(err, len(f.prompts))
 	}
 }

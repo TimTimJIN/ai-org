@@ -134,6 +134,7 @@ func relayProgram(ctx context.Context, args []string, out io.Writer) error {
 		p := &relay.Program{Cases: cases, Case: *id, Project: folder, Sides: sides, Rounds: *rounds, MaxReviews: *reviews, MaxInputChars: *chars,
 			Limit: time.Duration(*minutes) * time.Minute, Turn: time.Duration(*turn) * time.Minute, Tool: tool, Out: out,
 			Base: base, Report: done, KeepRoles: *keep,
+			Changed: func() error { _, err := dev.ReviewBase(folder, base); return err },
 			Finish: func(agent string) string {
 				if _, err := os.Stat(filepath.Join(folder, ".ai-org.json")); err == nil {
 					return tool(agent) + ` dev finish --project "` + folder + `"`

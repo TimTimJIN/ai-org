@@ -16,6 +16,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
 )
 
@@ -41,7 +42,10 @@ type Program struct {
 	// Base and Report, when set, begin with the review of what was committed
 	// after Base. Report is what its implementer says. Run then takes no task.
 	Base, Report string
-	KeepRoles    bool // An approval does not swap the two.
+	// Changed fails unless files differ between Base and HEAD. It is asked before
+	// every review, since a fix can undo everything.
+	Changed   func() error
+	KeepRoles bool // An approval does not swap the two.
 	// Codex, when set, holds the claim for Codex and commits its changes. Its
 	// sandbox cannot write to .git, and runs as a user whose token file the
 	// relay cannot read. Without it Codex does both, like Claude Code.
@@ -83,7 +87,7 @@ func (p *Program) Run(ctx context.Context, task string) (err error) {
 		p.Rounds < 1 || p.Rounds > 20 || p.MaxReviews < 1 || p.MaxReviews > 10 || p.MaxInputChars < 1 || p.Limit <= 0 || p.Turn <= 0 || !utf8.ValidString(task) {
 		return errors.New("中継の設定が不正です。")
 	}
-	if (p.Base == "") != (strings.TrimSpace(p.Report) == "") || !utf8.ValidString(p.Base+p.Report) || p.Base != "" && (p.Rounds != 1 || task != "") {
+	if (p.Base == "") != (strings.TrimSpace(p.Report) == "") || !utf8.ValidString(p.Base+p.Report) || p.Base != "" && (p.Rounds != 1 || task != "" || p.Changed == nil) {
 		return errors.New("レビューから始める中継の設定が不正です。")
 	}
 	if p.Base != "" {
@@ -281,6 +285,11 @@ func (p *Program) round(ctx context.Context, n int, task, previous string) (plan
 				}
 			}
 		}
+		// Nothing empty is passed on: a fixer without findings would get an ordinary task.
+		if p.Base != "" && (marker == "CHANGES_REQUESTED" || marker == "READY_FOR_REVIEW") && !hasBody(reply) {
+			return plan, errors.New(agentNames[target.Endpoint] + " の返答に" + map[string]string{"review": "指摘", "implement": "報告"}[target.Step] +
+				"の本文がないので、次の依頼を送らずに止めました。記録を確認してください。")
+		}
 		next := r.next(target, marker)
 		why = r.why(target, marker, next)
 		renewed = next != target // A declined question goes on in its conversation.
@@ -332,7 +341,7 @@ func (p *Program) route(t Target, why string) {
 }
 
 // ready makes sure that the next request of a relay that begins with the review
-// leaves no claim behind.
+// leaves no claim behind, and that a review has something to look at.
 func (p *Program) ready(t Target, renewed bool) error {
 	if err := p.stop(false); err != nil {
 		return err
@@ -344,7 +353,10 @@ func (p *Program) ready(t Target, renewed bool) error {
 	if !renewed && t.Step == "implement" {
 		return nil // Its question was declined, so it may still hold the claim.
 	}
-	return p.unclaimed("%s が編集権を持ったままなので、次の依頼を送らずに止めました。編集権を返してから、レビューから始め直してください。")
+	if err := p.unclaimed("%s が編集権を持ったままなので、次の依頼を送らずに止めました。編集権を返してから、レビューから始め直してください。"); err != nil || t.Step != "review" {
+		return err
+	}
+	return p.Changed()
 }
 
 // unclaimed fails, naming the holder, while anybody holds the claim.
@@ -372,6 +384,18 @@ func findings(reply string) any {
 		n = n*10 + int(d-'0')
 	}
 	return n
+}
+
+var idLine = regexp.MustCompile("(?m)^[ \\t>*`]*relay-id:.*$")
+
+// hasBody reports whether a reply says anything beside the lines the relay
+// itself asks for: the mark, the number of findings and the relay-id.
+func hasBody(reply string) bool {
+	reply = strings.ReplaceAll(reply, "\r\n", "\n")
+	for _, line := range []*regexp.Regexp{closingMark, findingsLine, idLine} {
+		reply = line.ReplaceAllString(reply, "")
+	}
+	return strings.ContainsFunc(reply, func(r rune) bool { return unicode.IsLetter(r) || unicode.IsNumber(r) })
 }
 
 // tell shows the mark and the number of findings. The rest is in the record.

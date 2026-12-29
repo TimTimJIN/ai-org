@@ -55,6 +55,11 @@ func fakeAI(dir string, args []string) error {
 	if held, _ := os.ReadFile(filepath.Join(dir, "blocked")); len(held) != 0 && strings.Contains(prompt, string(held)) {
 		marker = "BLOCKED"
 	}
+	_, err = os.Stat(filepath.Join(dir, "undo")) // The review objects, and the fix takes the change back.
+	undo := err == nil
+	if undo && marker == "APPROVED" {
+		marker = "CHANGES_REQUESTED"
+	}
 	shell := func(line string) error {
 		cmd := exec.Command("powershell.exe", "-NoProfile", "-NonInteractive", "-Command", line+"; exit $LASTEXITCODE")
 		if claude {
@@ -91,6 +96,12 @@ func fakeAI(dir string, args []string) error {
 		project := regexp.MustCompile(`作業フォルダー: (.+)`).FindStringSubmatch(prompt)[1]
 		if err = os.WriteFile(filepath.Join(strings.TrimSpace(project), "made.txt"), []byte(id), 0600); err != nil {
 			return err
+		}
+	}
+	if undo && marker == "READY_FOR_REVIEW" {
+		project := strings.TrimSpace(regexp.MustCompile(`作業フォルダー: (.+)`).FindStringSubmatch(prompt)[1])
+		if out, err := exec.Command("git", "-C", project, "revert", "--no-edit", "HEAD").CombinedOutput(); err != nil {
+			return fmt.Errorf("%w: %s", err, out)
 		}
 	}
 	if err = os.WriteFile(filepath.Join(dir, id+".prompt"), []byte(prompt), 0600); err != nil {
@@ -222,6 +233,24 @@ func TestRelayProgram(t *testing.T) {
 	tokens, _ := filepath.Glob(filepath.Join(os.Getenv("TEMP"), "ai-org", "*"))
 	if more, _ := filepath.Glob(filepath.Join(os.Getenv("TEMP"), "claude", "ai-org-relay", "*")); len(tokens)+len(more) != 0 {
 		t.Fatal("tokens left", tokens, more)
+	}
+}
+
+// The command itself looks at the project again before the second review.
+func TestRelayProgramStopsWhenTheFixUndoesTheChange(t *testing.T) {
+	if apart(t) {
+		return
+	}
+	id, _, cases, folder := scheduledFixture(t)
+	dir, _, _ := relayFixture(t, id, cases, folder)
+	putFile(t, filepath.Join(dir, "undo"), "")
+	report := filepath.Join(t.TempDir(), "report.md")
+	putFile(t, report, "実装した")
+	var out bytes.Buffer
+	err := relayProgram(t.Context(), []string{"run", "--case", id, "--project", projectOf(t, folder), "--review-from", "HEAD~1", "--report-file", report, "--keep-roles"}, &out)
+	prompts, _ := filepath.Glob(filepath.Join(dir, "*.prompt"))
+	if err == nil || !strings.Contains(err.Error(), "変更がありません") || len(prompts) != 2 {
+		t.Fatal(err, len(prompts), out.String())
 	}
 }
 

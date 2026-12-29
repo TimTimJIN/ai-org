@@ -64,6 +64,7 @@ REVIEW_ALL = ("【1回で出し切る】見つけた時点で止めず、対象�
 COUNT_RULE = "返答の最後の行（RELAY: の行）の直前に、`指摘の件数: <数>` とだけ書いた行を置く（直してほしい指摘の数。なければ 0）。"
 RECHECK = "前回の指摘が解消したかを1件ずつ判定し、そのうえで変更の全体も確かめる。"
 FINDINGS = re.compile(r"^[ \t>*`]*指摘の件数[:：][ \t]*([0-9０-９]{1,6})[ \t]*件?[ \t*`]*$", re.M)
+RELAY_ID = re.compile(r"^[ \t>*`]*relay-id:.*$", re.M)
 READY, BLOCKED, APPROVED, CHANGES = "READY_FOR_REVIEW", "BLOCKED", "APPROVED", "CHANGES_REQUESTED"
 PLANNED, ANSWERED, ASK, REPLAN = "PLANNED", "ANSWERED", "CONSULT", "REPLAN"
 KNOWN = {READY, BLOCKED, APPROVED, CHANGES, PLANNED, ANSWERED, ASK, REPLAN}
@@ -131,6 +132,14 @@ def findings(text):
     """レビュー担当が書いた指摘の件数。書かれていなければ None。"""
     found = FINDINGS.findall(text or "")
     return int(found[-1]) if found else None
+
+
+def has_body(text):
+    """中継が決めた行（印、指摘の件数、relay-id）のほかに、読める中身があるか。"""
+    text = (text or "").replace("\r\n", "\n")
+    for line in (MARKER, FINDINGS, RELAY_ID):
+        text = line.sub("", text)
+    return any(char.isalnum() for char in text)
 
 
 def review_base(project, commit):
@@ -620,7 +629,7 @@ class AppAdapter:
 class Relay:
     def __init__(self, store, case_id, project, adapters, *, max_reviews=4, max_minutes=180,
                  clock=time.monotonic, home=HOME, data=None, stamp=None, head=None, plan_first=True, max_input_chars=50000,
-                 review_from=None, report=None, keep_roles=False):
+                 review_from=None, report=None, keep_roles=False, check_base=None):
         from case_editing import CaseEditing
 
         self.store, self.case_id, self.project = store, case_id, Path(project)
@@ -642,6 +651,8 @@ class Relay:
         if bool(review_from) != bool((report or "").strip()):
             raise RelayStopped("レビューから始めるときは、起点のコミットと実装の報告の両方が必要です。")
         self.review_from, self.report, self.keep_roles = review_from, report, keep_roles
+        # 起点から HEAD までに変更があることの確認。修正が変更を取り消すこともあるので、レビューのたびに呼ぶ。
+        self.check_base = check_base or (lambda: review_base(self.project, self.review_from))
         self.input_chars = 0
         self.count = 0
         # 会話ごとに最後に送った relay-id を、実行をまたいで覚える（サイドバーに同じ題名が複数あるとき、開いた会話を確かめる）。
@@ -915,7 +926,7 @@ class Relay:
         return result.stdout.strip() or "HEAD"
 
     def ready_to_send(self, endpoint, step, renewed):
-        """レビューから始める中継：1通ごとに、編集権が取り残されないことを確かめてから送る。"""
+        """レビューから始める中継：1通ごとに、編集権が取り残されないこと、レビューする変更があることを確かめてから送る。"""
         self.should_stop()
         if not renewed and getattr(self.adapters[endpoint], "session", True) is None:
             raise RelayStopped(f"{router.label(endpoint)} の返答に会話IDがなく、同じ会話を続けられないので、次の依頼を送らずに止めました。"
@@ -927,6 +938,8 @@ class Relay:
         if owner is not None:
             raise RelayStopped(f"{owner['agent']} が編集権を持ったままなので、次の依頼を送らずに止めました。"
                                "編集権を返してから、レビューから始め直してください。")
+        if step == REVIEW:
+            self.check_base()
 
     def route(self, decision):
         """規則が決めた行き先と理由を記録・表示する（人が後から追えるように）。"""
@@ -1017,6 +1030,9 @@ class Relay:
                 raise RelayStopped(f"未対応のステップです：{step}")
             if self.review_from:
                 self.tell(step, router.label(endpoint), marker, reply)
+                if marker in (CHANGES, READY) and not has_body(reply):  # 指摘のない修正の依頼、報告のないレビューの依頼になる。
+                    raise RelayStopped(f"{router.label(endpoint)} の返答に{'指摘' if step == REVIEW else '報告'}の本文がないので、"
+                                       "次の依頼を送らずに止めました。記録を確認してください。")
             next_decision = router.after(state, step, marker, endpoint, self.max_reviews)
             if next_decision.step == step and next_decision.endpoint == endpoint and marker == ASK:
                 # 相談の提案を断ったとき：理由を添えて、同じ相手にもう一度送る。
