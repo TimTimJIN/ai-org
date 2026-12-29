@@ -334,6 +334,41 @@ class RelayTests(unittest.TestCase):
             for ending in (text, text.replace("\n", "\r\n")):
                 self.assertEqual((relay.findings(ending), relay.has_body(ending)), (count, body), ending)
 
+    # Go 版の TestOwnMark と同じ表。最後の印だけを見て、別の依頼の印なら受け取らない。
+    def test_review_first_takes_only_the_mark_for_its_request(self):
+        for text, marker in (
+                ("よい\nRELAY: APPROVED r-1", "APPROVED"),
+                ("よい\n**RELAY: APPROVED `r-1`**\n\n", "APPROVED"),
+                ("よい\nRELAY: APPROVED", "APPROVED"),
+                ("よい\n`RELAY: APPROVED`", "APPROVED"),
+                ("RELAY: APPROVED r-1\n追記", "APPROVED"),
+                ("RELAY: APPROVED r-0\nRELAY: CHANGES_REQUESTED r-1", "CHANGES_REQUESTED"),
+                ("RELAY: APPROVED r-1\nRELAY: CHANGES_REQUESTED", "CHANGES_REQUESTED"),
+                ("RELAY: APPROVED r-1\nRELAY: の行を書いた", "APPROVED"),
+                ("よい\nRELAY: APPROVED r-0", None),
+                ("よい\nRELAY: APPROVED r-10", None),
+                ("よい\nRELAY: APPROVED **r-0**", None),
+                ("よい\n`RELAY: APPROVED` r-0", None),
+                ("RELAY: BLOCKED r-1\nRELAY: APPROVED r-0", None),
+                ("RELAY: APPROVED r-1\nRELAY: CHANGES_REQUESTED r-0\n追記", None),
+                ("RELAY: APPROVED r-1\nRELAY: CHANGES_REQUESTED\n追記", None),
+                ("RELAY: APPROVED r-1\n- RELAY: CHANGES_REQUESTED r-1", None),
+                ("RELAY: APPROVED r-1\n\u3000RELAY: **CHANGES_REQUESTED** r-1", None),
+                ("RELAY: APPROVED r-1\nRELAY: SOMETHING r-1", None),
+                ("RELAY: APPROVED です", None),
+                ("", None),
+        ):
+            for ending in (text, text.replace("\n", "\r\n")):
+                self.assertEqual(relay.own_marker(ending, "r-1"), marker, ending)
+        for old in (APPROVED, CHANGES):
+            codex, claude = FakeAI(CODEX, [f"よい\nRELAY: {old} run-1-aaaaaa"]), FakeAI(CLAUDE, [])
+            with self.assertRaisesRegex(RelayStopped, "Codex の返答に終わりの印"):
+                self.review_first(claude, codex)
+            self.assertEqual((claude.received, self.store.roles(self.case_id)["plan"]), ([], "claude-implements"))
+        claude, codex = FakeAI(CLAUDE, [f"直した\nRELAY: {READY} run-1-aaaaaa"]), FakeAI(CODEX, [f"違う\nRELAY: {CHANGES}"])
+        with self.assertRaisesRegex(RelayStopped, "Claude Code の返答に終わりの印"):
+            self.review_first(claude, codex)
+
     def test_command_reviews_commits(self):
         def git(*args):
             return subprocess.run(["git", "-C", str(project), "-c", "user.name=t", "-c", "user.email=t@example.invalid",

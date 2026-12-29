@@ -377,6 +377,7 @@ const listItem = `^[- ]*(?:[0-9①-⑳]{1,3}[- ]*)?` // Its bullet and number.
 var (
 	findingsLine = regexp.MustCompile(listItem + `指摘の件数 ?: ?([0-9]{1,6}) ?件?[- ]*$`)
 	askedLine    = regexp.MustCompile(listItem + `(?:RELAY ?: ?[A-Z]+(?: (?i:relay-id) ?:)?(?: [0-9A-Za-z-]+)?|(?i:relay-id) ?:(?: ?[0-9A-Za-z-]+)?)[- ]*$`)
+	markLine     = regexp.MustCompile(listItem + `RELAY ?: ?[A-Z]{3,}`)
 	fenceLine    = regexp.MustCompile("^[ \\t>]*(?:`{3,}|~{3,})[ \\t]*[0-9A-Za-z_+-]*[ \\t]*$")
 )
 
@@ -518,7 +519,7 @@ func (p *Program) ask(ctx context.Context, t Target, prompt string) (string, str
 		}
 		return "", "", err
 	}
-	body, marker := closing(reply, id)
+	body, marker := closing(reply, id, p.Base != "")
 	p.log("reply", map[string]any{"from": name, "role": role, "marker": orNil(marker), "text": reply, "reply_chars": utf8.RuneCountInString(reply)})
 	if marker == "" {
 		return "", "", errors.New(name + " の返答に終わりの印（RELAY: …）がありません。記録を確認してください。")
@@ -570,15 +571,43 @@ func (p *Program) deliver(parent context.Context, cli *CLI, t Target, text strin
 
 var closingMark = regexp.MustCompile("(?m)^[ \\t>*`]*RELAY:[ \\t]*([A-Z_]+)(?:[ \\t]+`?([0-9A-Za-z-]+))?")
 
+var known = []string{"READY_FOR_REVIEW", "BLOCKED", "APPROVED", "CHANGES_REQUESTED", "PLANNED", "ANSWERED", "CONSULT", "REPLAN"}
+
+// ownMark is the mark of a relay that starts with the review: the last line
+// that looks like one decides. It is none when it names another request or
+// cannot be read whole. Without a relay-id it has to be the final line.
+func ownMark(reply, id string) string {
+	lines := slices.DeleteFunc(replyLines(reply), func(line string) bool { return strings.TrimSpace(line) == "" })
+	for i, line := range slices.Backward(lines) {
+		if !markLine.MatchString(plain(line)) {
+			continue
+		}
+		line = strings.TrimSpace(line)
+		m := closingMark.FindStringSubmatch(line)
+		if m == nil || !slices.Contains(known, m[1]) || m[2] != "" && m[2] != id ||
+			m[2] == "" && (i != len(lines)-1 || strings.Trim(line[len(m[0]):], " `*") != "") {
+			return ""
+		}
+		return m[1]
+	}
+	return ""
+}
+
 // closing finds the last mark for this request. A final line that names no
 // request at all is accepted too. One that names another is an old reply.
-func closing(reply, id string) (body, marker string) {
-	known := []string{"READY_FOR_REVIEW", "BLOCKED", "APPROVED", "CHANGES_REQUESTED", "PLANNED", "ANSWERED", "CONSULT", "REPLAN"}
+// With own, only what ownMark takes counts.
+func closing(reply, id string, own bool) (body, marker string) {
 	lines := strings.Split(strings.TrimRight(strings.ReplaceAll(reply, "\r\n", "\n"), " \t\r\n"), "\n")
 	last := strings.TrimSpace(lines[len(lines)-1])
-	for _, m := range closingMark.FindAllStringSubmatch(reply, -1) {
-		if m[2] == id && slices.Contains(known, m[1]) {
-			marker = m[1]
+	if own {
+		if marker = ownMark(reply, id); marker == "" {
+			return reply, ""
+		}
+	} else {
+		for _, m := range closingMark.FindAllStringSubmatch(reply, -1) {
+			if m[2] == id && slices.Contains(known, m[1]) {
+				marker = m[1]
+			}
 		}
 	}
 	if marker == "" {

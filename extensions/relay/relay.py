@@ -68,6 +68,7 @@ RECHECK = "前回の指摘が解消したかを1件ずつ判定し、そのう�
 ITEM = r"[- ]*(?:[0-9①-⑳]{1,3}[- ]*)?"  # 箇条書きの記号と番号
 FINDINGS = re.compile(ITEM + r"指摘の件数 ?: ?([0-9]{1,6}) ?件?[- ]*")
 ASKED = re.compile(ITEM + r"(?:RELAY ?: ?[A-Z]+(?: (?i:relay-id) ?:)?(?: [0-9A-Za-z-]+)?|(?i:relay-id) ?:(?: ?[0-9A-Za-z-]+)?)[- ]*")
+MARK_LINE = re.compile(ITEM + r"RELAY ?: ?[A-Z]{3,}")
 FENCE = re.compile(r"[ \t>]*(?:`{3,}|~{3,})[ \t]*[0-9A-Za-z_+-]*[ \t]*")
 READY, BLOCKED, APPROVED, CHANGES = "READY_FOR_REVIEW", "BLOCKED", "APPROVED", "CHANGES_REQUESTED"
 PLANNED, ANSWERED, ASK, REPLAN = "PLANNED", "ANSWERED", "CONSULT", "REPLAN"
@@ -164,6 +165,20 @@ def has_body(text):
                 and not FINDINGS.fullmatch(words) and not ASKED.fullmatch(words)):
             return True
     return False
+
+
+def own_marker(text, nonce):
+    """レビューから始める中継の印。最後の印の行だけを見る。別の依頼の relay-id や、読み切れない形なら None。
+
+    relay-id のない印は、返答の最後の行のときだけ受け取る。Go 版の ownMark と同じ規則。"""
+    lines = [line for line in reply_lines(text) if line.strip()]
+    at = next((i for i in reversed(range(len(lines))) if MARK_LINE.match(plain(lines[i]))), None)
+    match = MARKER.match(lines[at]) if at is not None else None
+    if match is None or match.group(1) not in KNOWN:
+        return None
+    if match.group(2) is None:
+        return final_line_marker(lines[at]) if at == len(lines) - 1 else None
+    return match.group(1) if match.group(2) == nonce else None
 
 
 def review_base(project, commit):
@@ -791,7 +806,8 @@ class Relay:
                          finish_reason=adapter.last_finish_reason, usage=adapter.last_usage)
             if getattr(adapter, "last_sent", None) == nonce:
                 self.remember_sent(adapter, nonce)
-        marker = last_marker(reply, nonce)
+        own = getattr(self, "review_from", None)  # 通常の中継の見分け方は変えない。
+        marker = own_marker(reply, nonce) if own else last_marker(reply, nonce)
         if getattr(self, "strict_markers", False):
             lines = [line.strip() for line in (reply or "").splitlines() if line.strip()]
             begin = f"RESEARCH_BEGIN {nonce}"
@@ -805,7 +821,7 @@ class Relay:
                 raw_lines = reply.rstrip().splitlines()
                 start = next(i for i, line in enumerate(raw_lines) if line.strip() == begin)
                 reply = "\n".join(raw_lines[start:])
-        else:
+        elif not own:
             marker = marker or final_line_marker(reply)
         if use_file and report_file.is_file():
             # 画面から読めた部分より、AI が保存した全文を優先する（印は画面・CLI の返答のものを使う）。

@@ -609,7 +609,7 @@ func TestClosing(t *testing.T) {
 		{"RELAY: SOMETHING r-1", "", ""},
 		{"", "", ""},
 	} {
-		body, marker := closing(x[0], "r-1")
+		body, marker := closing(x[0], "r-1", false)
 		if x[0] == "RELAY: BLOCKED r-1\nRELAY: APPROVED r-2" {
 			x[1], x[2] = x[0], "BLOCKED" // Only the mark for this request counts.
 		} else if x[2] == "" {
@@ -617,6 +617,46 @@ func TestClosing(t *testing.T) {
 		}
 		if body != x[1] || marker != x[2] {
 			t.Error(fmt.Sprintf("%q", x[0]), body, marker)
+		}
+	}
+}
+
+// The same table as in Python: the last mark decides, and never one for
+// another request.
+func TestOwnMark(t *testing.T) {
+	for _, x := range [][2]string{
+		{"よい\nRELAY: APPROVED r-1", "APPROVED"},
+		{"よい\n**RELAY: APPROVED `r-1`**\n\n", "APPROVED"},
+		{"よい\nRELAY: APPROVED", "APPROVED"},
+		{"よい\n`RELAY: APPROVED`", "APPROVED"},
+		{"RELAY: APPROVED r-1\n追記", "APPROVED"},
+		{"RELAY: APPROVED r-0\nRELAY: CHANGES_REQUESTED r-1", "CHANGES_REQUESTED"},
+		{"RELAY: APPROVED r-1\nRELAY: CHANGES_REQUESTED", "CHANGES_REQUESTED"},
+		{"RELAY: APPROVED r-1\nRELAY: の行を書いた", "APPROVED"},
+		{"よい\nRELAY: APPROVED r-0", ""},
+		{"よい\nRELAY: APPROVED r-10", ""},
+		{"よい\nRELAY: APPROVED **r-0**", ""},
+		{"よい\n`RELAY: APPROVED` r-0", ""},
+		{"RELAY: BLOCKED r-1\nRELAY: APPROVED r-0", ""},
+		{"RELAY: APPROVED r-1\nRELAY: CHANGES_REQUESTED r-0\n追記", ""},
+		{"RELAY: APPROVED r-1\nRELAY: CHANGES_REQUESTED\n追記", ""},
+		{"RELAY: APPROVED r-1\n- RELAY: CHANGES_REQUESTED r-1", ""},
+		{"RELAY: APPROVED r-1\n\u3000RELAY: **CHANGES_REQUESTED** r-1", ""},
+		{"RELAY: APPROVED r-1\nRELAY: SOMETHING r-1", ""},
+		{"RELAY: APPROVED です", ""},
+		{"", ""},
+	} {
+		for _, text := range []string{x[0], strings.ReplaceAll(x[0], "\n", "\r\n")} {
+			if _, marker := closing(text, "r-1", true); marker != x[1] {
+				t.Errorf("%q %s", text, marker)
+			}
+		}
+	}
+	for _, mark := range []string{"APPROVED", "CHANGES_REQUESTED"} {
+		f := newRelay(t, nil, []string{"よい\nRELAY: BLOCKED {id}\nRELAY: " + mark + " run-1-aaaaaa"})
+		f.Base, f.Report = "start1", "元の報告"
+		if err := f.Run(t.Context(), ""); err == nil || !strings.Contains(err.Error(), "Codex の返答に終わりの印") || len(f.prompts) != 1 || f.implementer() != "Claude Code" {
+			t.Error(mark, err, len(f.prompts))
 		}
 	}
 }
@@ -902,7 +942,7 @@ func TestProgramRecord(t *testing.T) {
 		t.Error(err)
 	}
 	for _, last := range []string{"RELAY: SOMETHING", "RELAY: APPROVED です"} {
-		if body, marker := closing("a\n"+last, "r-1"); marker != "" || body != "a\n"+last {
+		if body, marker := closing("a\n"+last, "r-1", false); marker != "" || body != "a\n"+last {
 			t.Error(last, body, marker)
 		}
 	}
