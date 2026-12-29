@@ -186,6 +186,13 @@ func TestClaudeRunHidesNothing(t *testing.T) {
 		{"the review: color before a start after the user", line(user, "", `"x"`) + line(user, "", `"\u001b[1m<scheduled-task name=\"ai-org-next-case\">"`) + begin + found},
 		{"the user quotes a start later", line(user, "", `"x"`) + line(user, "", `"see <scheduled-task name="`)},
 		{"a start inside the text of a start", line(user, "", `"<scheduled-task name=\"ai-org-next-case\"> x <scheduled-task name=\"ai-org-next-case-2\">"`) + begin + found},
+		{"the review: a result before its call", head + begin + rest + strings.ReplaceAll(next, "T01:00:00Z", "T01:02:01Z") + strings.ReplaceAll(answer(`"n"`, `GO {"item":"P1"}`), "T01:00:00Z", "T01:01:00Z")},
+		{"a result without its time", head + begin + rest + next + strings.Replace(answer(`"n"`, "x"), `"timestamp":"2026-12-28T01:00:00Z",`, "", 1)},
+		{"a later call without its time", head + begin + rest + strings.Replace(next, `"timestamp":"2026-12-28T01:00:00Z",`, "", 1) + answer(`"n"`, "x")},
+		{"a later call before the launch", head + begin + rest + strings.Replace(next, "T01:00:00Z", "T00:59:00Z", 1) + answer(`"n"`, "x")},
+		{"the review: only color after a wait", head + begin + rest + next + answer(`"n"`, "\x1b[0m")},
+		{"only marks after a wait", head + begin + rest + next + answer(`"n"`, "\u200b-- \x00")},
+		{"a title of the window after a wait", head + begin + rest + next + answer(`"n"`, "\x1b]0;title\x07")},
 		{"another command with the ID of the begin", head + begin + use(`"a"`, `"Bash"`, `{"command":"cat x"}`) + answer(`"a"`, "WAIT 利用枠 80%")},
 		{"two commands with one ID", head + use(`"c"`, `"Bash"`, `{"command":"ls"}`) + use(`"c"`, `"Bash"`, `{"command":"ls"}`) + begin + found},
 		{"one ID twice in one message", head + line(assistant, "", `[{"type":"tool_use","id":"a","name":"Bash","input":`+command+`},{"type":"tool_use","id":"a","name":"Bash","input":{"command":"ls"}}]`) + found},
@@ -242,6 +249,21 @@ func TestClaudeRunHidesNothing(t *testing.T) {
 
 // Only a whole answer of the turn command shows an outcome.
 func TestOutcome(t *testing.T) {
+	const cron, work = "CRON a */5 * * * *", `GO {"item":"P1"}`
+	for _, out := range []string{ // The review: work inside another answer.
+		"CRON x " + work + "\nWAIT 利用枠 80%", "PAUSE x " + work, "WAIT 利用枠 " + work, "REST 2026-12-28T18:53:03+09:00 x" + work,
+		cron + " " + work + "\nPAUSE x", "CRON a\nPAUSE x", "CRON a * * * *\nPAUSE x", "CRON a x * * * *\nPAUSE x", "CRON\nPAUSE x",
+		"PAUSE \x1b[1mx", "PAUSE x\x00", "PAUSE x\rGO",
+	} {
+		if got, _ := outcome(out); got != "" {
+			t.Errorf("%q: %q", out, got)
+		}
+	}
+	for _, out := range []string{cron + "\nPAUSE x", "CRON ai-org-next-case-2 2-59/5 1,2 * * 0\r\nPAUSE x\r\n"} {
+		if got, _ := outcome(out); got != Hold {
+			t.Errorf("%q: %q", out, got)
+		}
+	}
 	// These answers do not tell whether there was work.
 	for _, out := range []string{"WAIT すでに担当中", "WAIT 順番表が使用中", `WAIT 知らない定期実行 ["x"]`, "WAIT この会話の番ではない", "WAIT x"} {
 		if got, _ := outcome(out); got != "" {

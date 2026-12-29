@@ -39,6 +39,9 @@ var (
 	waited    = regexp.MustCompile(`^(?:利用枠|並行できる案件なし|他の会話が作業中)`)
 	beginWord = regexp.MustCompile(`(?i)\bbegin\b`)
 	workWord  = regexp.MustCompile(`GO[^\pL\pN{]*\{`)
+	cronLine  = regexp.MustCompile(`^CRON [a-z0-9-]+(?: [0-9*/,-]+){5}$`)
+	hidden    = regexp.MustCompile(`[^\PC\t\n]`) // Control and format characters.
+	aWord     = regexp.MustCompile(`[\pL\pN]`)
 	color     = regexp.MustCompile("\x1b\\[[0-9;]*[A-Za-z]")
 )
 
@@ -157,8 +160,9 @@ func (b block) answer() (kind, item string, work, empty bool, err error) {
 	if err != nil {
 		return
 	}
-	empty = strings.TrimSpace(all) == "" || slices.ContainsFunc(blocks, func(b *block) bool { return b.Type != "text" })
-	work = workWord.MatchString(color.ReplaceAllString(all, ""))
+	all = color.ReplaceAllString(all, "")
+	empty = !aWord.MatchString(all) || strings.Contains(all, "\x1b") || slices.ContainsFunc(blocks, func(b *block) bool { return b.Type != "text" })
+	work = workWord.MatchString(all)
 	if !b.Is_error && (len(blocks) == 0 || len(blocks) == 1 && blocks[0].Type == "text") {
 		kind, item = outcome(all)
 	}
@@ -172,8 +176,9 @@ func (b block) answer() (kind, item string, work, empty bool, err error) {
 // comparison without a trace. So it reads to the end, where a second run may be.
 // First is the first schedule in the settings of the turn command.
 func ClaudeRun(r io.Reader, first string) (a Actual, ok bool, err error) {
-	call, began, side, other := "", time.Time{}, false, false
-	open := map[string]bool{}  // By ID of a call, false after its result.
+	call, side, other := "", false, false
+	open := map[string]bool{} // By ID of a call, false after its result.
+	called := map[string]time.Time{}
 	soon := map[string]bool{}  // The calls so near to the launch that they show what was true then.
 	shell := map[string]bool{} // Those of them that may begin a turn.
 	early := false             // There was a call before the first begin.
@@ -248,6 +253,10 @@ func ClaudeRun(r io.Reader, first string) (a Actual, ok bool, err error) {
 				if _, twice := open[b.Id]; twice { // Its result would fit two commands.
 					return false, errRecord
 				}
+				if o.Timestamp.Before(a.At) { // Also if it is missing.
+					return false, errRecord
+				}
+				called[b.Id] = o.Timestamp
 				open[b.Id], soon[b.Id] = true, o.Timestamp.Sub(a.At) <= matchTime
 				shell[b.Id] = soon[b.Id] && (b.Name == "Bash" || b.Name == "PowerShell")
 				begin, err := b.begins(a.Task, first)
@@ -263,13 +272,16 @@ func ClaudeRun(r io.Reader, first string) (a Actual, ok bool, err error) {
 					continue
 				}
 				// Every run begins with this call. One before it may have begun a
-				// turn in a way that nobody sees. The time may also be missing.
-				if early || o.Timestamp.Before(a.At) {
+				// turn in a way that nobody sees.
+				if early {
 					return false, errRecord
 				}
-				call, began = b.Id, o.Timestamp
+				call = b.Id
 			case "tool_result":
 				if !open[b.Tool_use_id] || kind.Type != "user" { // The call is lost, or this is its second result.
+					return false, errRecord
+				}
+				if o.Timestamp.Before(called[b.Tool_use_id]) {
 					return false, errRecord
 				}
 				open[b.Tool_use_id] = false
@@ -280,9 +292,6 @@ func ClaudeRun(r io.Reader, first string) (a Actual, ok bool, err error) {
 				if b.Tool_use_id != call {
 					again = again || work && soon[b.Tool_use_id] || empty && shell[b.Tool_use_id]
 					continue
-				}
-				if o.Timestamp.Before(began) {
-					return false, errRecord
 				}
 				// A late answer does not show what was true at the launch.
 				if o.Timestamp.Sub(a.At) <= matchTime {
@@ -312,6 +321,9 @@ func ClaudeRun(r io.Reader, first string) (a Actual, ok bool, err error) {
 // outcome reads the whole answer of the turn command: lines of CRON, then one
 // line. Any other form shows no outcome.
 func outcome(out string) (kind, item string) {
+	if hidden.MatchString(strings.ReplaceAll(out, "\r\n", "\n")) {
+		return "", ""
+	}
 	for line := range strings.Lines(out) {
 		line = strings.TrimSpace(line)
 		if line == "" {
@@ -320,11 +332,12 @@ func outcome(out string) (kind, item string) {
 		if kind != "" {
 			return "", ""
 		}
+		if cronLine.MatchString(line) {
+			continue
+		}
 		word, rest, _ := strings.Cut(line, " ")
 		rest = strings.TrimSpace(rest)
 		switch word {
-		case "CRON":
-			continue
 		case "GO":
 			var row struct{ Item string }
 			if json.Unmarshal([]byte(rest), &row) != nil || strings.TrimSpace(row.Item) == "" {
@@ -350,6 +363,9 @@ func outcome(out string) (kind, item string) {
 		if rest == "" {
 			return "", ""
 		}
+	}
+	if kind != Go && workWord.MatchString(out) {
+		return "", ""
 	}
 	return
 }
