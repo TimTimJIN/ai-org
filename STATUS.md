@@ -1,5 +1,9 @@
 # ai-org 開発状況
 
+更新: 2026-12-30 07:12（Codex ai-org P2-42 再使用0711）
+
+P2-42（S・未受入）9db4df6。子 outputs/gate.ps1 に既存の承認セッション試験用ファイルを追加。gate_windows_test.go で照合だけでは失敗後の模擬回収再実行6/6、launchSession 経由では初回失敗を伝播し同一承認の再実行6/6拒否、消費済み B 6/6を確認。gate.ps1 -Native <repo>\native 3回合格（collection-replay.txt）。07:11 review-display off、Gemini未依頼、Claude未審査。本体未統合・実回収なし。次は失敗後に同じパスから承認を再発行できないことと、別承認による再試行を照合。
+
 更新: 2026-12-30 06:57（Codex ai-org P2-42 回収失敗0656）
 
 P2-42（S・未受入）a8c0a24。子 outputs/gate_windows_test.go で模擬回収失敗6/6を伝播、各1回だけ呼出。予約・診断ロック・復旧記録・予約情報の名前変更と復元24/24、排他再取得と再照合6/6成功、別プロセスの再診断6/6拒否。gate.ps1 -Native <repo>\native 3回合格（collection-error.txt）。06:56 review-display off、Gemini未依頼、Claude未審査。本体未統合・実回収なし。次は回収失敗後の同一承認による再実行可否を既存の承認消費試験と照合する。
@@ -27,7 +31,3 @@ P2-42（S・未受入）157b5fd。子 outputs/gate_windows_test.go で復旧照�
 更新: 2026-12-30 05:27（Codex ai-org P2-42 残存0526）
 
 P2-42（S・未受入）8c6040b。子 outputs/gate_windows_test.go で復旧前の所有者情報と正規Recover後の記録を組み合わせて中断を模擬。旧編集権残存・読取失敗・後任ありの誤判定18/18を再現し、InspectOwner成功かつ所有者なしを照合条件に追加。gate.ps1 -Native <repo>\native で18/18拒否、正常6/6、既存異常114/114拒否（owner-before.txt、owner.txt）。05:25 review-display off、Gemini未依頼、Claude未審査。本体未統合・実解除なし。次は照合と回収の間に後任が取得する競合を隔離検証。
-
-更新: 2026-12-30 05:12（Codex ai-org P2-42 記録名0511）
-
-P2-42（S・未受入）d4535f9。子 outputs/gate_windows_test.go で正規Recoverと同じ5項目から記録名を再計算。同一編集権IDで担当・開始時刻・確認者・理由・記録名のいずれかが違う場合の誤一致30/30を再現後、全件拒否。gate.ps1 -Native <repo>\native で正常6/6一致、異常19種114/114拒否、再診断遮断・ロックと予約保持（filename-before.txt、filename.txt）。05:11 review-display off、Gemini未依頼、Claude未審査。本体未統合・実解除なし。次は復旧記録作成後に旧編集権が残った未完了状態を隔離検証。
