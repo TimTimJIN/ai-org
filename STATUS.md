@@ -1,5 +1,9 @@
 # ai-org 開発状況
 
+更新: 2026-12-30 02:26（Codex ai-org P2-42 交代0226）
+
+P2-42（S・未受入）3c056b2 と子 outputs/pause_windows_test.go。duringSuccessorSwap・issuePauseSuccessorSwap 各3/3で後任承認後に同じ停止世代で第三者へ交代。古い承認による模擬復旧を第三者の保有中・返却後とも拒否し、編集権を保護。復旧記録1件不変・許可発行0。子 pause.ps1 20試験各3回合格。02:25 review-display off、Gemini未依頼、Claude未審査。本体未統合・実復旧なし。次は事前点検後から復旧直前の間に交代を挿入し、復旧処理自体の再照合を検証。
+
 更新: 2026-12-30 02:12（Codex ai-org P2-42 後任0211）
 
 P2-42（S・未受入）120ddbd と子 outputs/pause_windows_test.go。issuePauseSuccessor・duringSuccessor 各3/3で、同じ停止世代・監視対象のまま旧編集権への再承認を拒否し、後任を指定した新承認で模擬復旧・許可発行に成功。両承認の再利用を拒否、旧記録不変・後任記録1件。子 pause.ps1 20試験各3回合格。02:11 review-display off、Gemini未依頼、Claude未審査。本体未統合・実復旧なし。次は後任への承認から復旧までに第三者へ交代した場合の拒否を確認。
@@ -33,7 +37,3 @@ P2-42（S・未受入）bcd0cf6 と子 outputs/pause_windows_test.go で、新�
 Gemini：画面は on なので必須だが、未送信。00:43 頃の1回も入力欄0件で送信前に止まり、.sent なし。アプリは窓の枠とメニューのボタンしか読めない。
 全体検証：候補の後は STATUS の記録だけなので、この記録を含む main で finish の検証として行う。
 次：利用者が Gemini アプリの入力欄を表示した後に gemini-app.ps1 で1回送る。重大指摘が0件なら、切り替えてよいかを利用者に聞く。使用版の切り替え、タグの作成、push はしていない。
-
-更新: 2026-12-30 00:42（Codex ai-org P2-42 競合0041）
-
-P2-42（S・未受入）e185538 と子 outputs/pause_windows_test.go の renewed で旧承認1件（新承認と同値）と新承認2件を同時に開始。3回とも旧承認を拒否し、新承認だけ1件成功、復旧記録1件。pause.ps1 20試験各3回合格。00:41 review-display on、Claude・Gemini未審査。本体未統合、実復旧なし。次は新承認の検査後、復旧直前に停止要求が入る場合の拒否と旧編集権維持を確認。
