@@ -186,14 +186,18 @@ func report(c schedcheck.Config, o options, out io.Writer) error {
 			from = compared
 		}
 	}
-	unreadable := map[string]int{}
+	unreadable, pending := map[string]int{}, map[string]int{}
 	names := tasks(c)
-	claude, codex, err := r.collect(o, from, names, func(last time.Time, task string) {
+	claude, codex, err := r.collect(o, from, names, func(last time.Time, task string, moving bool) {
 		// The start of a run, or the last change of a file without a readable one.
 		if !last.Before(compared) {
-			unreadable[task]++
+			if moving {
+				pending[task]++
+			} else {
+				unreadable[task]++
+			}
 		}
-		if !last.Before(daily) {
+		if !moving && !last.Before(daily) {
 			r.UnreadableDaily[task]++
 		}
 	})
@@ -217,7 +221,7 @@ func report(c schedcheck.Config, o options, out io.Writer) error {
 			sessions = append(sessions, s)
 		}
 	}
-	e := schedcheck.Evidence{Tasks: names, Records: records, Health: health, Unreadable: unreadable, Since: start, Now: o.now}
+	e := schedcheck.Evidence{Tasks: names, Records: records, Health: health, Unreadable: unreadable, Pending: pending, Since: start, Now: o.now}
 	var recent []schedcheck.Session
 	for _, s := range sessions {
 		e.Runs = append(e.Runs, s.Actual)
@@ -239,7 +243,7 @@ func report(c schedcheck.Config, o options, out io.Writer) error {
 
 // collect reads the conversations. Those of Codex include every conversation,
 // so that a start in the ledger is not given to the wrong one.
-func (r *result) collect(o options, from time.Time, names []string, unreadable func(time.Time, string)) (claude, codex []schedcheck.Session, err error) {
+func (r *result) collect(o options, from time.Time, names []string, unreadable func(time.Time, string, bool)) (claude, codex []schedcheck.Session, err error) {
 	walk := func(root string, use func(string, fs.FileInfo)) error {
 		return filepath.WalkDir(root, func(path string, e fs.DirEntry, err error) error {
 			if err != nil {
@@ -260,11 +264,8 @@ func (r *result) collect(o options, from time.Time, names []string, unreadable f
 		})
 	}
 	lost := func(info fs.FileInfo, at time.Time, tasks ...string) {
-		if o.now.Sub(info.ModTime()) < quietTime {
-			return // Its next line may still be being written.
-		}
-		for _, t := range tasks {
-			unreadable(at, t)
+		for _, t := range tasks { // Its next line may still be being written.
+			unreadable(at, t, o.now.Sub(info.ModTime()) < quietTime)
 		}
 	}
 	if o.claude != "" {

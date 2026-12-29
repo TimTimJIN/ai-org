@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"io"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 )
@@ -168,8 +169,8 @@ func (b block) answer() (kind, item string, turn bool, err error) {
 // comparison without a trace. So it reads to the end, where a second run may be.
 // First is the first schedule in the settings of the turn command.
 func ClaudeRun(r io.Reader, first string) (a Actual, ok bool, err error) {
-	call, began, side, other, answered := "", time.Time{}, false, false, false
-	used := map[string]bool{}
+	call, began, side, other := "", time.Time{}, false, false
+	open := map[string]bool{} // By ID of a call, false after its result.
 	err = eachLine(r, func(line []byte) (bool, error) {
 		var kind struct {
 			Type, AgentId string
@@ -218,6 +219,10 @@ func ClaudeRun(r io.Reader, first string) (a Actual, ok bool, err error) {
 				}
 				return true, nil
 			}
+			// Anything but text in this line may be the rest of a lost one.
+			if slices.ContainsFunc(blocks, func(b *block) bool { return b.Type != "text" }) {
+				return false, errRecord
+			}
 			if o.SessionId == "" || o.Timestamp.IsZero() || len(startLine.FindAllString(all, 2)) > 1 {
 				return false, errRecord
 			}
@@ -230,10 +235,13 @@ func ClaudeRun(r io.Reader, first string) (a Actual, ok bool, err error) {
 		for _, b := range blocks {
 			switch b.Type {
 			case "tool_use":
-				if kind.Type != "assistant" || used[b.Id] { // Else a result fits two commands.
+				if kind.Type != "assistant" || b.Id == "" {
 					return false, errRecord
 				}
-				used[b.Id] = true
+				if _, twice := open[b.Id]; twice { // Its result would fit two commands.
+					return false, errRecord
+				}
+				open[b.Id] = true
 				if call != "" {
 					continue // The first begin counts.
 				}
@@ -249,9 +257,10 @@ func ClaudeRun(r io.Reader, first string) (a Actual, ok bool, err error) {
 				}
 				call, began = b.Id, o.Timestamp
 			case "tool_result":
-				if b.Tool_use_id == "" || kind.Type != "user" {
+				if !open[b.Tool_use_id] || kind.Type != "user" { // The call is lost, or this is its second result.
 					return false, errRecord
 				}
+				open[b.Tool_use_id] = false
 				if call != "" && b.Tool_use_id != call {
 					continue
 				}
@@ -265,14 +274,16 @@ func ClaudeRun(r io.Reader, first string) (a Actual, ok bool, err error) {
 					}
 					continue
 				}
-				if answered || o.Timestamp.Before(began) {
+				if o.Timestamp.Before(began) {
 					return false, errRecord
 				}
-				answered = true
 				// A late answer does not show what was true at the launch.
 				if o.Timestamp.Sub(a.At) <= matchTime {
 					a.Outcome, a.Item = kind, item
 				}
+			case "text", "thinking", "redacted_thinking", "image", "document":
+			default:
+				return false, errRecord // It may be a call.
 			}
 		}
 		return true, nil

@@ -13,7 +13,7 @@ func conversation(first, command, result string) string {
 	return fmt.Sprintf(`{"type":"mode"}
 {"type":"user","sessionId":"s1","timestamp":"2026-12-28T01:00:00Z","message":{"content":%q}}
 {"type":"assistant","sessionId":"s1","timestamp":"2026-12-28T01:00:05Z","message":{"content":[{"type":"tool_use","id":"t1","name":"Bash","input":{"command":%q}}]}}
-{"type":"user","sessionId":"s1","timestamp":"2026-12-28T01:00:06Z","message":{"content":[{"type":"tool_result","tool_use_id":"t0","content":"GO {}"},{"type":"tool_result","tool_use_id":"t1","content":%s}]}}
+{"type":"user","sessionId":"s1","timestamp":"2026-12-28T01:00:06Z","message":{"content":[{"type":"text","text":"GO {}"},{"type":"tool_result","tool_use_id":"t1","content":%s}]}}
 `, first, command, result)
 }
 
@@ -131,6 +131,13 @@ func TestClaudeRunHidesNothing(t *testing.T) {
 		{"begin of another schedule", head + use(`"a"`, `"Bash"`, `{"command":"turn.exe begin x ai-org-next-case-2"}`) + found},
 		{"begin as a comment", head + use(`"a"`, `"Bash"`, `{"command":"# turn.exe begin x"}`) + found},
 		{"unreadable result before a begin", head + use(`"a"`, `"Bash"`, `{"command":"ls"}`) + line(user, "", `[{"type":"tool_result","tool_use_id":"a","content":[null]}]`) + second},
+		{"a lost result in the scheduled start", line(user, "", `[{"type":"text","text":"<scheduled-task name=\"ai-org-next-case\">"},{"type":"tool_result","tool_use_id":"z","content":"GO {\"item\":\"P1\"}"}]`) + second},
+		{"a picture in the scheduled start", line(user, "", `[{"type":"text","text":"<scheduled-task name=\"ai-org-next-case\">"},{"type":"image"}]`) + second},
+		{"result without its command after the begin", head + begin + answer(`"z"`, `GO {"item":"P1"}`) + answer(`"a"`, "REST 2026-12-28T18:53:03+09:00 x")},
+		{"result without its command before the begin", head + answer(`"z"`, "x") + begin + found},
+		{"result without its command after the outcome", head + begin + found + answer(`"z"`, "x")},
+		{"another result twice", head + use(`"c"`, `"Bash"`, `{"command":"ls"}`) + answer(`"c"`, "x") + answer(`"c"`, "x") + begin + found},
+		{"a call of an unknown kind", head + line(assistant, "", `[{"type":"x_tool_use","id":"z"}]`) + begin + found},
 		{"another command with the ID of the begin", head + begin + use(`"a"`, `"Bash"`, `{"command":"cat x"}`) + answer(`"a"`, "WAIT 利用枠 80%")},
 		{"two commands with one ID", head + use(`"c"`, `"Bash"`, `{"command":"ls"}`) + use(`"c"`, `"Bash"`, `{"command":"ls"}`) + begin + found},
 		{"one ID twice in one message", head + line(assistant, "", `[{"type":"tool_use","id":"a","name":"Bash","input":`+command+`},{"type":"tool_use","id":"a","name":"Bash","input":{"command":"ls"}}]`) + found},
@@ -163,7 +170,7 @@ func TestClaudeRunHidesNothing(t *testing.T) {
 		{"text of the user", line(user, "", `"x"`) + begin + found, "", false},
 		{"picture of the user", line(user, "", `[{"type":"image"}]`) + begin + found, "", false},
 		{"late result", head + begin + strings.Replace(found, "T01:00:00Z", "T01:02:01Z", 1), "", true},
-		{"the schedule is only quoted later", head + begin + found + answer(`"z"`, "<scheduled-task name="), Go, true},
+		{"the schedule is only quoted later", head + begin + found + use(`"z"`, `"Bash"`, `{"command":"cat x"}`) + answer(`"z"`, "<scheduled-task name="), Go, true},
 		{"python", head + use(`"a"`, `"Bash"`, `{"command":"PYTHONUTF8=1 python \"C:/a b/turn.py\" begin k7m2q9xd"}`) + found, Go, true},
 		{"session from a variable", head + use(`"a"`, `"Bash"`, `{"command":"\"C:/t/turn.exe\" --config \"C:/t/config.json\" begin \"${CLAUDE_CODE_SESSION_ID:0:8}\" ai-org-next-case"}`) + found, Go, true},
 		{"two blocks as result", head + begin + line(user, "", `[{"type":"tool_result","tool_use_id":"a","content":[{"type":"text","text":"WAIT 利用枠 80%"},{"type":"text","text":"GO {\"item\":\"P1\"}"}]}]`), "", true},
@@ -379,17 +386,18 @@ func shadow(gos, waits int, every time.Duration) (records []Record, runs []Actua
 	return
 }
 
-func judge(records []Record, runs []Actual, now time.Time, unreadable int) Compared {
+func judge(records []Record, runs []Actual, now time.Time, unreadable int, pending ...int) Compared {
 	good, h := Examine(records, 0, []string{one}, now)
-	return Compare(Evidence{Tasks: []string{one}, Records: good, Health: h, Runs: runs, Unreadable: map[string]int{one: unreadable}, Now: now})[0]
+	return Compare(Evidence{Tasks: []string{one}, Records: good, Health: h, Runs: runs, Unreadable: map[string]int{one: unreadable}, Pending: map[string]int{one: append(pending, 0)[0]}, Now: now})[0]
 }
 
 func TestCompare(t *testing.T) {
 	type world struct {
-		p   []Record
-		a   []Actual
-		now time.Time
-		bad int
+		p    []Record
+		a    []Actual
+		now  time.Time
+		bad  int
+		wait int
 	}
 	set := func(w *world, i int, kind string) { w.p[i].Verdicts[0] = said(kind, w.p[i].At) }
 	for _, x := range []struct {
@@ -432,11 +440,12 @@ func TestCompare(t *testing.T) {
 			w.a = append(w.a, extra)
 		}},
 		{"outcome not shown", false, "結果の分からない回1件", func(w *world) { w.a[70].Outcome = "" }},
-		{"still running", true, "", func(w *world) {
+		{"still running", false, "確定していない回1件", func(w *world) {
 			w.a = append(w.a, Actual{Task: one, Session: "now", Running: true, At: w.now})
 		}},
 		{"same conversation twice", false, "重複した実績1件", func(w *world) { w.a = append(w.a, w.a[60]) }},
 		{"unreadable run", false, "読めない実績1件", func(w *world) { w.bad = 1 }},
+		{"unreadable, but perhaps still being written", false, "確定していない回1件", func(w *world) { w.wait = 1 }},
 		{"no run for a day", false, "最後の照合から24時間", func(w *world) {
 			w.now = w.now.Add(25 * time.Hour)
 			at := w.now.Add(-time.Minute)
@@ -456,7 +465,7 @@ func TestCompare(t *testing.T) {
 		w := world{}
 		w.p, w.a, w.now = shadow(40, 60, 2*time.Hour)
 		x.change(&w)
-		c := judge(w.p, w.a, w.now, w.bad)
+		c := judge(w.p, w.a, w.now, w.bad, w.wait)
 		if c.Passed != x.pass {
 			t.Fatalf("%s: %+v", x.name, c)
 		}

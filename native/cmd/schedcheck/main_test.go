@@ -210,6 +210,33 @@ func TestPredictionWithoutTime(t *testing.T) {
 	}
 }
 
+// A conversation that moved in the last ten minutes may still show its outcome,
+// so nothing passes before that.
+func TestUnsettledRunsHoldTheResult(t *testing.T) {
+	now := time.Now()
+	good := claudeLog("new", now.Add(-5*time.Second), `GO {"item":"P1"}`)
+	lines := strings.SplitAfter(good, "\n")
+	for name, text := range map[string]string{"broken": "{x\n", "empty": "", "half a line": good[:len(good)-9], "no outcome yet": lines[0] + lines[1]} {
+		c, o := world(t, now)
+		path := filepath.Join(o.claude, "new.jsonl")
+		put(t, path, text, now.Add(-9*time.Minute))
+		if x := made(t, c, o).Compared[0]; x.Passed || x.Running != 1 || x.Unreadable != 0 {
+			t.Errorf("%s: %+v", name, x)
+		}
+		// One from before the comparison does not matter.
+		o.since = now.Add(-time.Second)
+		if x := made(t, c, o).Compared[0]; x.Running != 0 {
+			t.Errorf("%s: %+v", name, x)
+		}
+	}
+	c, o := world(t, now)
+	at := now.Add(-time.Minute)
+	put(t, filepath.Join(o.codex, "sessions", "a.jsonl"), codexLog("a", "?", at), at)
+	if x := made(t, c, o).Compared[1]; x.Running != 1 || x.Unreadable != 0 {
+		t.Fatalf("%+v", x)
+	}
+}
+
 // Each of these made a wrong pass possible: 40 runs with work are needed.
 func TestDoubtfulEvidenceNeverPasses(t *testing.T) {
 	now := time.Now()

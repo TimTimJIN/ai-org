@@ -140,6 +140,8 @@ type Evidence struct {
 	Runs    []Actual
 	// Unreadable counts records of runs that nobody could read, by task.
 	Unreadable map[string]int
+	// Pending counts those that may still be being written.
+	Pending map[string]int
 	// Since is the start of the comparison. Zero means the first prediction.
 	Since, Now time.Time
 }
@@ -186,7 +188,7 @@ func (e Evidence) prediction(task string, launch time.Time) int {
 }
 
 func (e Evidence) compare(task string) Compared {
-	c := Compared{Task: task, Pairs: map[string]int{}, Open: []string{}, Unreadable: e.Unreadable[task]}
+	c := Compared{Task: task, Pairs: map[string]int{}, Open: []string{}, Unreadable: e.Unreadable[task], Running: e.Pending[task]}
 	if e.Since.IsZero() && len(e.Records) > 0 {
 		e.Since = e.Records[0].At
 	}
@@ -276,6 +278,7 @@ func (e Evidence) compare(task string) Compared {
 	need(c.Missing == 0, fmt.Sprintf("予測のない回%d件", c.Missing))
 	need(c.UnknownRate != nil && *c.UnknownRate <= mostUnknown, "不明が5%超か実績なし")
 	need(c.FoundRate != nil && *c.FoundRate >= leastFound, "待機検出が8割未満か実績なし")
+	need(c.Running == 0, fmt.Sprintf("まだ確定していない回%d件（10分後に見直す）", c.Running))
 	need(c.NotShown == 0, fmt.Sprintf("結果の分からない回%d件", c.NotShown))
 	need(c.Unreadable == 0, fmt.Sprintf("読めない実績%d件", c.Unreadable))
 	need(c.Repeated == 0, fmt.Sprintf("重複した実績%d件", c.Repeated))
