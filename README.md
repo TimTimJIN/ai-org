@@ -134,7 +134,7 @@ Claude と Codex に、実装とレビューを自動で交互に依頼する。
 - 案件画面の「一時停止を要求」（案件の停止・再開の記録）
 - 停止ファイル（`python <使う版>/extensions/relay/relay.py stop --case <案件ID>`。再開は `clear-stop`）
 - 1ラウンドのレビューの往復の上限（`--max-reviews`、既定4）・全体の時間の上限（`--max-minutes`、既定180分）・1通の返答を待つ上限（`--turn-minutes`、既定60分）
-- AI の「進められない」（`RELAY: BLOCKED`）、終わりの印のない返答、想定外の印
+- AI の「進められない」（`RELAY: BLOCKED`）、終わりの印のない返答、別の依頼の relay-id が付いた印、想定外の印
 
 行き先は4つ：Claude（チャット）、Claude Code、ChatGPT（チャット）、Codex。次の行き先は、規則（`extensions/relay/router.py`）が決め、毎回「次は○○で△△：理由」と表示して記録に残す。
 
