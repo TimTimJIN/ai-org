@@ -146,7 +146,7 @@ Claude と Codex に、実装とレビューを自動で交互に依頼する。
 1ラウンドの流れ（担当は案件の担当予定 ROLES.json に従う。計画のあと、承認まで指摘がなければ、送るのは実装担当とレビュー担当に1通ずつ）：
 
 1. 実装担当：`ai_org.py start` で編集権を取り、実装・検証・コミット（push はしない）、STATUS を「レビュー待ち」に更新、`finish`（`--turn-done` なし）で編集権を返す → `RELAY: READY_FOR_REVIEW`
-2. レビュー担当：読み取りだけで `git diff <開始時のコミット>..HEAD` を確かめる → `RELAY: APPROVED` か `RELAY: CHANGES_REQUESTED`
+2. レビュー担当：読み取りだけで `git diff <開始時のコミット>..HEAD` を確かめ、指摘を1回で出し切る（字数・件数の上限なし。同じ種類の穴はまとめ、起こりやすさと確かめた観点も書く） → `RELAY: APPROVED` か `RELAY: CHANGES_REQUESTED`
 3. 指摘があれば、実装担当が start し直して直し、同じく finish して 1 の印を返す（往復）
 4. 承認されたら、中継が中核の入れ替え（`finish --turn-done` と同じ処理）を行う。実装担当が編集権を持ったままなら入れ替えずに止まる。次のラウンドは実装とレビューが入れ替わる（`--rounds N`、2ラウンド目以降の依頼は案件の STATUS.md の「次の作業」。前のラウンドの承認を STATUS に反映するよう依頼文で伝える）。
 

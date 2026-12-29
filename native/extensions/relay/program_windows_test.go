@@ -127,7 +127,7 @@ func TestProgramFixThenApprove(t *testing.T) {
 	for i, want := range [][]string{
 		{"claude-code: relay-id: " + f.run + "-1-", "機能を足す", `--agent "Claude Code relay ` + f.run + `"`, "ai-org finish --token-file"},
 		{"codex: ", "<<<\n実装した\n>>>", "git diff base123..HEAD", "レビュー担当"},
-		{"claude-code: ", "<<<\nここが違う\n>>>", "重大な指摘を直す"},
+		{"claude-code: ", "<<<\nここが違う\n>>>", "重大な指摘を直し、同じ種類の穴"},
 		{"codex: ", "直した"},
 	} {
 		for _, w := range want {
@@ -138,6 +138,13 @@ func TestProgramFixThenApprove(t *testing.T) {
 		id := regexp.MustCompile(`relay-id: (\S+)`).FindStringSubmatch(f.prompts[i])[1]
 		if !regexp.MustCompile(`^\d{8}-\d{6}-[0-9a-f]{4}-\d-[0-9a-f]{6}$`).MatchString(id) || !strings.HasSuffix(f.prompts[i], "\n\nrelay-id: "+id) || strings.Contains(f.prompts[i], "--turn-done") {
 			t.Error("message", i, id)
+		}
+	}
+	// Only a review has no limit, and it is asked for everything at once.
+	for i, prompt := range f.prompts {
+		review := i%2 == 1
+		if strings.Contains(prompt, reviewAll) != review || strings.Contains(prompt, "500字以内") == review || strings.Contains(prompt, "字数と件数の上限はない") != review {
+			t.Error("message", i, "asks for the wrong length")
 		}
 	}
 	if strings.Contains(f.prompts[1], "READY_FOR_REVIEW") {

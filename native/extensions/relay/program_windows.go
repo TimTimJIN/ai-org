@@ -325,9 +325,13 @@ func (p *Program) ask(ctx context.Context, t Target, prompt string) (string, str
 	p.count++
 	// Random, so that no text passed on can hold the mark of a later request.
 	id := fmt.Sprintf("%s-%d-%s", p.run, p.count, randomHex(3))
+	short := " 重複する背景説明は省き、結果・根拠・未解決点を原則500字以内で。必要な指摘は省略しない。"
+	if t.Step == "review" { // A short review costs more: what it leaves out comes back as another round.
+		short = " 重複する背景説明は省く。指摘に字数と件数の上限はない。"
+	}
 	text := "relay-id: " + id + "\n" + strings.TrimRight(prompt, " \t\r\n") +
 		"\n\n（返答の最後の行は、印のあとに空白と relay-id を付けて `RELAY: <印> " + id + "` の形にしてください。）" +
-		" 重複する背景説明は省き、結果・根拠・未解決点を原則500字以内で。必要な指摘は省略しない。" +
+		short +
 		"\n\nrelay-id: " + id
 	name, role := agentNames[t.Endpoint], map[string]string{"implement": "implementer", "review": "reviewer"}[t.Step]
 	n := utf8.RuneCountInString(text)

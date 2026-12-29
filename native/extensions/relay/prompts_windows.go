@@ -83,14 +83,20 @@ func (p *Program) implementPrompt(plan editing.Plan, n int, task, previous, note
 func (p *Program) fixPrompt(plan editing.Plan, n int, review, note string) string {
 	return p.header(plan.Implementer, "実装担当", plan.Reviewer, n) +
 		fmt.Sprintf("\n## %s のレビュー（指摘）\n<<<\n%s\n>>>\n%s\n", plan.Reviewer, review, fromRelay(note)) +
-		"重大な指摘を直す。直さない指摘は理由を書く。\n\n" + p.steps(plan.Implementer, plan.Reviewer)
+		"重大な指摘を直し、同じ種類の穴がほかにないかも自分で確かめて一緒に直す。直さない指摘は理由を書く。\n\n" + p.steps(plan.Implementer, plan.Reviewer)
 }
+
+// Every round reads everything again, so one review names all it can find.
+const reviewAll = "【1回で出し切る】見つけた時点で止めず、対象の全体を最後まで確かめ、重大な指摘を件数の上限なしで1回に全部挙げる。" +
+	"1件見つけたら同じ種類の穴をほかの場所と入力でも探し、種類ごとにまとめる。" +
+	"指摘ごとに、場所・再現例・直す方向・実際に起こりうるか（実運用／記録の破損時だけ／作為的な入力だけ）を書く。" +
+	"最後に、確かめた観点と、確かめていないものを書く。"
 
 func (p *Program) reviewPrompt(plan editing.Plan, n int, report, base, note string) string {
 	return p.header(plan.Reviewer, "レビュー担当", plan.Implementer, n) +
 		fmt.Sprintf("\n## %s（実装担当）の報告\n<<<\n%s\n>>>\n%s\n## レビューの方法\n", plan.Implementer, report, fromRelay(note)) +
 		fmt.Sprintf("作業フォルダーの変更（`git diff %s..HEAD` と、未コミットの変更）を読み取りだけで確かめる。", base) +
 		"ファイルの変更・コミット・ai-org の start はしない。正しさ・テスト・案件の指示（AGENTS.md）に照らし、" +
-		"重大な問題は場所と理由を具体的に書く。\n最後の行は、重大な問題がなければ " +
+		"重大な問題は場所と理由を具体的に書く。\n" + reviewAll + "\n最後の行は、重大な問題がなければ " +
 		"`RELAY: APPROVED`、直してほしい点があれば `RELAY: CHANGES_REQUESTED`。\n"
 }

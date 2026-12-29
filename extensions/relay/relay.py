@@ -55,6 +55,11 @@ from router import (CHATGPT, CLAUDE_CHAT, CLAUDE_CODE, CODE_ENDPOINT, CODEX_EP, 
 
 # 終わりの印：行頭の「RELAY: <印> <relay-id>」。relay-id は、どの依頼への返答かを示す（古い返答と取り違えない）。
 MARKER = re.compile(r"^[ \t>*`]*RELAY:[ \t]*([A-Z_]+)(?:[ \t]+`?([0-9A-Za-z-]+))?", re.MULTILINE)
+# Every round reads everything again, so one review names all it can find.
+REVIEW_ALL = ("【1回で出し切る】見つけた時点で止めず、対象の全体を最後まで確かめ、重大な指摘を件数の上限なしで1回に全部挙げる。"
+              "1件見つけたら同じ種類の穴をほかの場所と入力でも探し、種類ごとにまとめる。"
+              "指摘ごとに、場所・再現例・直す方向・実際に起こりうるか（実運用／記録の破損時だけ／作為的な入力だけ）を書く。"
+              "最後に、確かめた観点と、確かめていないものを書く。")
 READY, BLOCKED, APPROVED, CHANGES = "READY_FOR_REVIEW", "BLOCKED", "APPROVED", "CHANGES_REQUESTED"
 PLANNED, ANSWERED, ASK, REPLAN = "PLANNED", "ANSWERED", "CONSULT", "REPLAN"
 KNOWN = {READY, BLOCKED, APPROVED, CHANGES, PLANNED, ANSWERED, ASK, REPLAN}
@@ -658,7 +663,9 @@ class Relay:
                       "開始行の後と終了行の前に必ず空行を置き、どちらも箇条書き・表・コードブロックの外の独立した段落にしてください。"
                       "開始と終了の両方が読めない返答は受理しません。")
         else:
-            rules += " 重複する背景説明は省き、結果・根拠・未解決点を原則500字以内で。必要な指摘は省略しない。"
+            # A short review costs more: what it leaves out comes back as another round.
+            rules += (" 重複する背景説明は省く。指摘に字数と件数の上限はない。" if role == "reviewer" else
+                      " 重複する背景説明は省き、結果・根拠・未解決点を原則500字以内で。必要な指摘は省略しない。")
         # 先頭と末尾に同じ relay-id。読めれば、返答の始まりがここから分かる。
         text = f"relay-id: {nonce}\n" + prompt.rstrip() + f"\n\n{rules}\n\nrelay-id: {nonce}"
         # Keep research drafts intact. The explicit API adapter owns its own limits.
@@ -809,7 +816,7 @@ class Relay:
         extra = f"\n## 中継から\n{note}\n" if note else ""
         return (self.header(side, "implementer", other, round_no) +
                 f"\n## {other} のレビュー（指摘）\n<<<\n{review}\n>>>\n{extra}\n"
-                "重大な指摘を直す。直さない指摘は理由を書く。\n\n" + self.work_steps(side, other))
+                "重大な指摘を直し、同じ種類の穴がほかにないかも自分で確かめて一緒に直す。直さない指摘は理由を書く。\n\n" + self.work_steps(side, other))
 
     def review_prompt(self, side, other, round_no, report, base, note=None):
         extra = f"\n## 中継から\n{note}\n" if note else ""
@@ -817,7 +824,7 @@ class Relay:
                 f"\n## {other}（実装担当）の報告\n<<<\n{report}\n>>>\n{extra}\n## レビューの方法\n"
                 f"作業フォルダーの変更（`git diff {base}..HEAD` と、未コミットの変更）を読み取りだけで確かめる。"
                 "ファイルの変更・コミット・ai-org の start はしない。正しさ・テスト・案件の指示（AGENTS.md）に照らし、"
-                "重大な問題は場所と理由を具体的に書く。\n最後の行は、重大な問題がなければ "
+                f"重大な問題は場所と理由を具体的に書く。\n{REVIEW_ALL}\n最後の行は、重大な問題がなければ "
                 f"`RELAY: {APPROVED}`、直してほしい点があれば `RELAY: {CHANGES}`。\n")
 
     def complete_turn(self, implementer, expected_revision):

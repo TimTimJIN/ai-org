@@ -2,6 +2,7 @@
 import json
 import os
 from pathlib import Path
+import re
 import sys
 from tempfile import TemporaryDirectory
 import unittest
@@ -12,7 +13,7 @@ sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(HERE.parent.parent / "hub"))
 
 import relay  # noqa: E402
-from relay import (APPROVED, BLOCKED, CHANGES, READY, AppAdapter, CliAdapter, Relay,  # noqa: E402
+from relay import (APPROVED, BLOCKED, CHANGES, READY, REVIEW_ALL, AppAdapter, CliAdapter, Relay,  # noqa: E402
                    RelayStopped, last_marker)
 from case_editing import CaseEditing  # noqa: E402
 from case_guide import CLAUDE, CODEX  # noqa: E402
@@ -55,6 +56,23 @@ class RelayTests(unittest.TestCase):
     def relay(self, claude, codex, **options):
         return Relay(self.store, self.case_id, self.root, {CLAUDE: claude, CODEX: codex}, clock=self.clock,
                      stamp="run1", head=lambda: "base123", **options)
+
+    def test_review_names_everything_at_once(self):
+        claude = FakeAI(CLAUDE, [f"した\nRELAY: {READY}", f"直した\nRELAY: {READY}"])
+        codex = FakeAI(CODEX, [f"ここが違う\nRELAY: {CHANGES}", f"よい\nRELAY: {APPROVED}"])
+        self.relay(claude, codex, plan_first=False).run("機能を足す")
+        self.assertEqual((len(claude.received), len(codex.received)), (2, 2))
+        for role, prompt in claude.received + codex.received:
+            review = role == "reviewer"
+            self.assertEqual(REVIEW_ALL in prompt, review)
+            self.assertEqual("字数と件数の上限はない" in prompt, review)
+            self.assertEqual("500字以内" in prompt, not review)
+        self.assertIn("同じ種類の穴", claude.received[1][1])
+
+    def test_native_relay_has_the_same_words(self):
+        text = (Path(__file__).parents[2] / "native/extensions/relay/prompts_windows.go").read_text(encoding="utf-8")
+        words = "".join(re.findall(r'"([^"]*)"', text.split("const reviewAll = ")[1].split("\n\n")[0]))
+        self.assertEqual(words, REVIEW_ALL)
 
     def test_cumulative_limit_before_send(self):
         claude = FakeAI(CLAUDE, [f"試験\nRELAY: {READY}"])

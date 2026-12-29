@@ -140,7 +140,7 @@ func Run(ctx context.Context, dir *os.Root, o Options, task string, endpoints ma
 			return result, err
 		}
 		id := hex.EncodeToString(nonce[:])
-		rules := map[string]string{"implement": "実装 READY_FOR_REVIEW / CONSULT / REPLAN", "review": "変更禁止のレビュー APPROVED / CHANGES_REQUESTED / CONSULT / REPLAN", "plan": "計画のみ PLANNED", "consult": "回答のみ ANSWERED"}
+		rules := map[string]string{"implement": "実装 READY_FOR_REVIEW / CONSULT / REPLAN", "review": "変更禁止のレビュー（対象の全体を確かめ、重大な指摘を字数・件数の上限なしで1回に全部挙げる） APPROVED / CHANGES_REQUESTED / CONSULT / REPLAN", "plan": "計画のみ PLANNED", "consult": "回答のみ ANSWERED"}
 		prompt := fmt.Sprintf("【ai-org 自動中継】\nrelay-id: %s\n%s\n依頼\n%s\n%s\n本文の後の最終行は RELAY: <印> %s 。進められなければ BLOCKED。\nrelay-id: %s", id, rules[t.Step], task, previous, id, id)
 		n := utf8.RuneCountInString(prompt)
 		if n > o.MaxInputChars-result.InputChars {
