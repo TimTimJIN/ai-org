@@ -20,6 +20,7 @@ const (
 
 	turnLife  = 30 * time.Minute // The same limits as in the turn command.
 	orderLife = 5 * time.Hour
+	keptRuns  = 20
 	recheck   = 30 * time.Minute
 )
 
@@ -116,6 +117,7 @@ func (s State) failed(task string) bool {
 			continue
 		}
 		runs = append(runs, Result{t.Task, t.Item})
+		runs = runs[max(0, len(runs)-keptRuns):]
 		own := slices.DeleteFunc(slices.Clone(runs), func(r Result) bool { return r.Task != t.Task })
 		stop = stop || twice(runs) || twice(own)
 	}
@@ -154,12 +156,12 @@ func (s State) Claude(task string, second bool) Verdict {
 	}
 	var ready []Row // Independent of each other and of the live turns.
 	hidden := false
-	given := map[string]bool{} // Cases that go to the user after two broken runs.
+	given := map[int]bool{} // Cases that go to the user after two broken runs.
 	busy := func(r Row) bool {
 		return slices.ContainsFunc(live, func(t Turn) bool { return t.Case == r.Case || t.Area == r.Area }) ||
 			slices.ContainsFunc(ready, func(o Row) bool { return o.Case == r.Case || o.Area == r.Area })
 	}
-	for _, r := range s.Queue {
+	for i, r := range s.Queue {
 		if r.Lead != "claude" || r.Held || busy(r) || r.State != "ready" && !(r.State == "autopilot" && r.Finished) {
 			continue
 		}
@@ -170,7 +172,7 @@ func (s State) Claude(task string, second bool) Verdict {
 		if gemini && !s.GeminiUsable {
 			hidden = true
 		} else if r.Tries >= 2 {
-			given[r.Item] = true
+			given[i] = true
 		} else {
 			ready = append(ready, r)
 		}
@@ -190,8 +192,8 @@ func (s State) Claude(task string, second bool) Verdict {
 	}
 	var until time.Time
 	ordered := false
-	for _, r := range s.Queue {
-		if r.State != "autopilot" || r.Held || given[r.Item] {
+	for i, r := range s.Queue {
+		if r.State != "autopilot" || r.Held || given[i] {
 			continue
 		}
 		ordered = true

@@ -21,6 +21,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode"
 )
 
 func main() {
@@ -327,7 +328,23 @@ func (r *result) collect(o options, from time.Time, names []string, unreadable f
 // does so after some days. Nothing here can read one, so it counts as unreadable.
 func packed(path string) bool { return strings.HasSuffix(path, ".jsonl.zst") }
 
-var stamp = regexp.MustCompile(`"timestamp"\s*:\s*"([^"]+)"`)
+// stamp finds a time also in a broken line, under every form of the key that the
+// decoder accepts: letters of another case, or written as an escape.
+var stamp = regexp.MustCompile(`"` + forms("timestamp") + `"\s*:\s*("(?:[^"\\]|\\.)*")`)
+
+func forms(key string) (out string) {
+	for _, r := range key {
+		same := []string{}
+		for o := unicode.SimpleFold(r); ; o = unicode.SimpleFold(o) {
+			same = append(same, fmt.Sprintf(`%c|\\u(?i:%04x)`, o, o))
+			if o == r {
+				break
+			}
+		}
+		out += "(?:" + strings.Join(same, "|") + ")"
+	}
+	return
+}
 
 // newest is the last time that a file shows, by its change or by a line in it. A
 // copy or a wrong clock can make the change older than the lines. It reads the
@@ -343,7 +360,11 @@ func newest(path string, info fs.FileInfo, enough, now time.Time) time.Time {
 		return now
 	}
 	for _, m := range stamp.FindAllSubmatch(raw, -1) {
-		if at, err := time.Parse(time.RFC3339, string(m[1])); err == nil && at.After(last) {
+		var text string
+		if json.Unmarshal(m[1], &text) != nil {
+			continue
+		}
+		if at, err := time.Parse(time.RFC3339, text); err == nil && at.After(last) {
 			last = at
 		}
 	}

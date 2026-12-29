@@ -204,7 +204,7 @@ func (a Actual) unsettled(now time.Time) bool {
 	case a.Outcome == Go:
 		return false
 	}
-	return now.Sub(a.At) <= settleTime || a.Running && a.Open
+	return now.Sub(a.At) <= settleTime
 }
 
 func (e Evidence) compare(task string) Compared {

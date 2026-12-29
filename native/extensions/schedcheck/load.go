@@ -5,44 +5,61 @@ import (
 	"encoding/json"
 	"errors"
 	"io/fs"
+	"math"
 	"os"
 	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
-// Config is the part of the settings of the turn command that is read here.
+// Config is the settings of the turn command, with the same rules.
 type Config struct {
 	Data      string `json:"data"`
 	Local     string `json:"local"`
 	RootCase  string `json:"root_case"`
 	ChildCase string `json:"child_case"`
 	CodexHold string `json:"codex_hold"`
+	Thread    string `json:"thread"`
 	Schedules []struct {
 		Name string `json:"name"`
+		Cron string `json:"cron"`
 	} `json:"schedules"`
 }
 
 var (
 	caseID     = regexp.MustCompile(`^case-[0-9a-f]{32}$`)
+	uuid       = regexp.MustCompile(`(?i)^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$`)
+	taskName   = regexp.MustCompile(`^[a-z0-9]+(-[a-z0-9]+)*$`)
+	cronText   = regexp.MustCompile(`^[0-9*/,-]+( [0-9*/,-]+){4}$`)
 	errRecord  = errors.New("invalid record")
 	errMoving  = errors.New("the records keep changing")
-	boardFiles = []string{"queue.json", "turn.json", "usage.json", "fails.json", "gemini.skip"}
+	boardFiles = []string{"queue.json", "turn.json", "usage.json", "fails.json", "rest.json", "gemini.skip"}
+	// The turn command knows these keys only in this form. In another case one
+	// means nothing to it, but the decoder here would take it.
+	configKeys = []string{"data", "local", "root_case", "child_case", "codex_hold", "thread", "schedules", "name", "cron"}
+	boardKeys  = []string{"item", "case", "area", "lead", "next", "since", "state", "tries", "wait", "at", "session", "task", "start",
+		"percent", "reset", "open", "runs", "stop", "paused", "left", "why", "bad", "kind", "until", "event", "agent"}
 )
 
 func ReadConfig(path string) (c Config, err error) {
 	raw, err := os.ReadFile(path)
 	if err == nil {
-		err = decode(raw, &c)
+		err = plain(raw, configKeys)
 	}
-	if err == nil && (!filepath.IsAbs(c.Data) || !filepath.IsAbs(c.Local) || !caseID.MatchString(c.RootCase) || !caseID.MatchString(c.ChildCase) || c.CodexHold == "" || len(c.Schedules) == 0) {
+	if err == nil {
+		d := json.NewDecoder(bytes.NewReader(raw))
+		d.DisallowUnknownFields()
+		err = d.Decode(&c)
+	}
+	if err == nil && (!filepath.IsAbs(c.Data) || !filepath.IsAbs(c.Local) || strings.ContainsRune(c.Data+c.Local, 0) || !caseID.MatchString(c.RootCase) || !caseID.MatchString(c.ChildCase) || !uuid.MatchString(c.CodexHold) || !uuid.MatchString(c.Thread) || len(c.Schedules) == 0) {
 		err = errRecord
 	}
-	names := map[string]bool{"": true, CodexTask: true}
+	names := map[string]bool{CodexTask: true}
 	for _, s := range c.Schedules {
-		if err == nil && names[s.Name] {
+		if err == nil && (names[s.Name] || !taskName.MatchString(s.Name) || !cronText.MatchString(s.Cron)) {
 			err = errRecord
 		}
 		names[s.Name] = true
@@ -64,7 +81,7 @@ func (c Config) held(id string) bool {
 	return present(filepath.Join(c.Data, "autopilot", "holds", id+".json")) || present(filepath.Join(c.Data, "cases", id, "relay", "STOP"))
 }
 
-func (c Config) stamp() (out [5][2]int64) {
+func (c Config) stamp() (out [6][2]int64) {
 	for i, name := range boardFiles {
 		if info, err := os.Stat(filepath.Join(c.Folder(), name)); err == nil {
 			out[i] = [2]int64{info.ModTime().UnixNano(), info.Size()}
@@ -92,41 +109,39 @@ func (c Config) Load(now func() time.Time, geminiOpen func() (bool, error)) (Sta
 	return State{}, err
 }
 
+// plain accepts only JSON that means the same here and to the turn command: no
+// null, no key twice, and no known key in another case.
+func plain(raw []byte, keys []string) error {
+	if !utf8.Valid(raw) || !json.Valid(raw) {
+		return errRecord
+	}
+	if null, err := inspect(raw, keys...); err != nil || null {
+		return errRecord
+	}
+	return nil
+}
+
 func read(path string, into any, needed bool) error {
 	raw, err := os.ReadFile(path)
-	if errors.Is(err, fs.ErrNotExist) && !needed {
+	if errors.Is(err, fs.ErrNotExist) && !needed && !present(path) {
 		return nil
 	}
 	if err != nil {
 		return err
 	}
-	if bytes.Equal(bytes.TrimSpace(raw), []byte("null")) {
-		return errRecord
-	}
-	return decode(raw, into)
-}
-
-// whole refuses rows with a null in one of the fields, or in any if none is
-// named. A null is not the same as a field that is not there.
-func whole(path string, fields ...string) error {
-	var rows []map[string]json.RawMessage
-	if err := read(path, &rows, false); err != nil {
+	if err = plain(raw, boardKeys); err != nil {
 		return err
 	}
-	for _, r := range rows {
-		if r == nil {
-			return errRecord
-		}
-		for k, v := range r {
-			if string(v) == "null" && (len(fields) == 0 || slices.Contains(fields, strings.ToLower(k))) {
-				return errRecord
-			}
-		}
-	}
-	return nil
+	return json.Unmarshal(raw, into)
 }
 
-func unix(at float64) time.Time { return time.UnixMicro(int64(at * 1e6)) }
+// unix refuses a time that no clock shows, because it does not fit the type.
+func unix(at float64) (time.Time, error) {
+	if math.Abs(at) > 1e11 {
+		return time.Time{}, errRecord
+	}
+	return time.UnixMicro(int64(at * 1e6)), nil
+}
 
 func (c Config) load(now time.Time, geminiOpen func() (bool, error)) (State, error) {
 	s := State{Now: now, GeminiUsable: true}
@@ -143,20 +158,17 @@ func (c Config) load(now time.Time, geminiOpen func() (bool, error)) (State, err
 	}
 	dir := c.Folder()
 	var queue []struct {
-		Item, Case, State, Since, Wait string
-		Area, Lead                     *string
-		Tries                          int64
+		Item, Case, State, Since, Wait, Next string
+		Area, Lead                           *string
+		Tries                                int64
 	}
 	// Without the list nothing can be told, although the turn command takes it as empty.
 	if err := read(filepath.Join(dir, "queue.json"), &queue, true); err != nil {
 		return s, err
 	}
-	if err := errors.Join(whole(filepath.Join(dir, "queue.json")), whole(filepath.Join(dir, "turn.json"), "area", "task", "at", "session", "item", "case")); err != nil {
-		return s, err
-	}
 	gemini := false
 	for _, q := range queue {
-		if q.Item == "" || q.State == "" || !caseID.MatchString(q.Case) || q.Tries < 0 {
+		if q.Item == "" || q.State == "" || !caseID.MatchString(q.Case) || q.Tries < 0 || q.Tries == math.MaxInt64 {
 			return s, errRecord
 		}
 		r := Row{Item: q.Item, Case: q.Case, Area: q.Item, Lead: "claude", State: q.State, Since: q.Since, Wait: q.Wait, Tries: q.Tries, Held: c.held(q.Case)}
@@ -176,9 +188,8 @@ func (c Config) load(now time.Time, geminiOpen func() (bool, error)) (State, err
 		s.Queue = append(s.Queue, r)
 	}
 	var turns []struct {
-		At                               float64
-		Session, Item, Case, Task, Start string
-		Area                             *string
+		At                                     float64
+		Session, Item, Case, Task, Start, Area string
 	}
 	if err := read(filepath.Join(dir, "turn.json"), &turns, false); err != nil {
 		return s, err
@@ -187,32 +198,34 @@ func (c Config) load(now time.Time, geminiOpen func() (bool, error)) (State, err
 		if t.Session == "" || t.Item == "" || !caseID.MatchString(t.Case) || t.At <= 0 {
 			return s, errRecord
 		}
-		o := Turn{Item: t.Item, Case: t.Case, Area: t.Item, Task: t.Task, At: unix(t.At)}
-		if t.Area != nil {
-			o.Area = *t.Area
+		at, err := unix(t.At)
+		if err != nil {
+			return s, err
 		}
+		// Unlike in the list, an area that is not there is none.
+		o := Turn{Item: t.Item, Case: t.Case, Area: t.Area, Task: t.Task, At: at}
 		if o.Task == "" {
 			o.Task = c.Schedules[0].Name
 		}
 		s.Turns = append(s.Turns, o)
 	}
-	// Like in the turn command, a missing number is zero, but a null is an error.
-	var u map[string]*float64
+	// Like in the turn command, a missing number is zero.
+	var u map[string]float64
 	if err := read(filepath.Join(dir, "usage.json"), &u, false); err != nil {
 		return s, err
 	}
-	number := map[string]float64{}
-	for k, v := range u {
-		if v == nil {
-			return s, errRecord
-		}
-		number[k] = *v
+	var err1, err2 error
+	s.Percent = u["percent"]
+	s.Reset, err1 = unix(u["reset"])
+	s.Open, err2 = unix(u["open"])
+	if err := errors.Join(err1, err2, c.rests()); err != nil {
+		return s, err
 	}
-	s.Percent, s.Reset, s.Open = number["percent"], unix(number["reset"]), unix(number["open"])
 	var f struct {
-		Runs   []struct{ Task, Bad *string }
-		Stop   *string
-		Paused []*string
+		Runs         []struct{ Task, Bad *string }
+		Stop         *string
+		Paused, Left []string
+		Why          map[string]string
 	}
 	fails := filepath.Join(dir, "fails.json")
 	if err := read(fails, &f, false); err != nil {
@@ -227,12 +240,7 @@ func (c Config) load(now time.Time, geminiOpen func() (bool, error)) (State, err
 		}
 		s.Runs = append(s.Runs, Result{*r.Task, *r.Bad})
 	}
-	for _, p := range f.Paused {
-		if p == nil {
-			return s, errRecord
-		}
-		s.Paused = append(s.Paused, *p)
-	}
+	s.Paused = f.Paused
 	if f.Stop != nil {
 		s.FailStop = *f.Stop
 	}
@@ -250,6 +258,20 @@ func (c Config) load(now time.Time, geminiOpen func() (bool, error)) (State, err
 		}
 	}
 	return s, c.owner(&s)
+}
+
+// rests fails where the turn command would. What it holds changes no verdict.
+func (c Config) rests() error {
+	var all map[string]any
+	if err := read(filepath.Join(c.Folder(), "rest.json"), &all, false); err != nil || all["kind"] != nil {
+		return err // The older form is one record.
+	}
+	for _, v := range all {
+		if _, ok := v.(map[string]any); !ok {
+			return errRecord
+		}
+	}
+	return nil
 }
 
 func (c Config) owner(s *State) error {
@@ -273,7 +295,7 @@ func (c Config) owner(s *State) error {
 }
 
 // finished takes a line that is no JSON as no end, like the turn command, but a
-// line with a key twice proves neither.
+// line that both may read in another way proves neither.
 func (c Config) finished(r Row, now time.Time) (bool, error) {
 	if at := clock(r.Since, now.Location()); !at.IsZero() && now.Sub(at) > orderLife {
 		return true, nil
@@ -285,10 +307,16 @@ func (c Config) finished(r Row, now time.Time) (bool, error) {
 	raw = bytes.TrimRight(raw, "\r\n")
 	raw = raw[bytes.LastIndexByte(raw, '\n')+1:]
 	var last struct{ Event, At string }
+	if !utf8.Valid(raw) || !json.Valid(raw) {
+		return false, nil
+	}
+	if _, err := inspect(raw, boardKeys...); err != nil {
+		return false, err
+	}
 	if json.Unmarshal(raw, &last) != nil {
 		return false, nil
 	}
-	return last.Event == "end" && last.At != "" && last.At >= r.Since, unique(raw)
+	return last.Event == "end" && last.At != "" && last.At >= r.Since, nil
 }
 
 // Record is one line of the log of predictions. It holds no text of a case.
@@ -315,7 +343,8 @@ func ReadRecord(line []byte) (r Record, err error) {
 	has := func(in fields, names ...string) bool {
 		return !slices.ContainsFunc(names, func(n string) bool { return len(in[n]) == 0 || string(in[n]) == "null" })
 	}
-	whole := has(top, "at", "ms", "verdicts") && json.Unmarshal(top["verdicts"], &verdicts) == nil
+	null, _ := inspect(line)
+	whole := !null && has(top, "at", "ms", "verdicts") && json.Unmarshal(top["verdicts"], &verdicts) == nil
 	for _, v := range verdicts {
 		whole = whole && has(v, "task", "verdict", "reason", "launch", "key")
 	}

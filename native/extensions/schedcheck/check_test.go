@@ -170,6 +170,73 @@ func TestCheckFailsOpen(t *testing.T) {
 	}
 }
 
+// The review: the turn command knows a key only in its own form, so another form
+// tells nobody what it would do.
+func TestBoardWithAnotherFormOfAKey(t *testing.T) {
+	ready := order(1, "ready")
+	for _, x := range []struct{ name, text string }{
+		{"queue.json", `"Lead":"codex"`}, {"queue.json", `"Tries":2`}, {"queue.json", `"Area":"a"`}, {"queue.json", `"Wait":"gemini"`}, {"queue.json", `"\u0057ait":"gemini"`}, {"queue.json", `"\u017fince":"x"`},
+		{"queue.json", `"next":5`}, {"queue.json", "\"next\":\"\xff\""}, {"queue.json", `"tries":9223372036854775807`},
+		{"usage.json", `"Percent":99`}, {"usage.json", `"open":1e300`}, {"usage.json", `"reset":1e300`}, {"usage.json", `"reset":-1e300`},
+		{"fails.json", `"Stop":"x","runs":[],"paused":[]`}, {"fails.json", `"stop":"","runs":[],"paused":[],"left":5`}, {"fails.json", `"stop":"","runs":[],"paused":[],"why":[]`}, {"fails.json", `"stop":"","runs":[],"paused":[],"left":null`},
+		{"rest.json", `"a":5`}, {"rest.json", `"a":null`}, {"rest.json", `"Kind":"limit"`},
+		{"data/cases/" + parent + "/.editing/owner.json", `"Agent":"Codex"`},
+	} {
+		raw, _ := json.Marshal(ready)
+		text := "{" + x.text + "}"
+		if x.name == "queue.json" {
+			lost := object{}
+			for k, v := range ready {
+				if !strings.HasPrefix(x.text, `"`+k) && !strings.EqualFold(k, "lead") {
+					lost[k] = v
+				}
+			}
+			raw, _ = json.Marshal(lost)
+			text = strings.Replace(string(raw), "{", "{"+x.text+",", 1)
+		}
+		files := object{"queue.json": "[" + string(raw) + "]"}
+		if x.name == "queue.json" {
+			text = "[" + text + "]"
+		}
+		files[x.name] = text
+		c, _ := board(t, files)
+		if r := Check(c, time.Now, closed); r.Error != "unreadable" || !r.Verdicts[0].Launch {
+			t.Errorf("%s %s: %+v", x.name, x.text, r)
+		}
+	}
+	for name, turn := range map[string]string{"another form": `"Area":"a1"`, "far away": `"area":"a1","at":1e300`} {
+		raw, _ := json.Marshal(turnOf(2, 0))
+		text := strings.Replace(string(raw), `"area":"a2"`, turn, 1)
+		if name == "far away" {
+			text = text[:strings.Index(text, `"at":1`)] + text[strings.Index(text, `"case"`):]
+		}
+		c, _ := board(t, object{"queue.json": []object{ready}, "turn.json": "[" + text + "]"})
+		if r := Check(c, time.Now, closed); r.Error != "unreadable" {
+			t.Errorf("%s: %s %+v", name, text, r)
+		}
+	}
+	// A turn without an area holds none, and one of an old failure is forgotten after 20 runs.
+	bare := turnOf(2, 0)
+	delete(bare, "area")
+	c, _ := board(t, object{"queue.json": []object{order(1, "ready", "area", "X-2")}, "turn.json": []object{bare}})
+	if v := Check(c, time.Now, closed).Verdicts[0]; v.Verdict != Go {
+		t.Errorf("%+v", v)
+	}
+	runs := []object{{"task": one, "bad": "x"}}
+	for range 19 {
+		runs = append(runs, object{"task": two, "bad": ""})
+	}
+	c, _ = board(t, object{"queue.json": []object{ready}, "turn.json": []object{turnOf(1, time.Hour)}, "fails.json": object{"runs": runs, "stop": "", "paused": []string{}}})
+	if v := Check(c, time.Now, closed).Verdicts[0]; v.Verdict != Go {
+		t.Errorf("%+v", v)
+	}
+	// Only the row that broke twice goes to the user, not another one of its name.
+	c, _ = board(t, object{"queue.json": []object{order(1, "ready", "tries", 2), order(2, "autopilot", "item", "X-1", "since", time.Now().Format("2006-01-02T15:04:05"))}})
+	if v := Check(c, time.Now, closed).Verdicts[0]; v.Verdict != Wait {
+		t.Errorf("%+v", v)
+	}
+}
+
 // A key twice in any file of the board may hide work, so nothing is held back.
 func TestBoardWithAKeyTwice(t *testing.T) {
 	const end = `{"event":"start","event":"end","at":"2999-01-01T00:00:00Z"}`
@@ -231,12 +298,29 @@ func TestAgainstTurn(t *testing.T) {
 		return
 	}
 	pick := func(r *rand.Rand, v ...any) any { return v[r.Intn(len(v))] }
+	// change leaves a key out, or writes one in another case.
+	change := func(r *rand.Rand, o object, keys ...any) (odd bool) {
+		if len(keys) == 0 || r.Intn(4) > 0 {
+			return false
+		}
+		k := pick(r, keys...).(string)
+		v, ok := o[k]
+		if !ok {
+			return false
+		}
+		delete(o, k)
+		if odd = r.Intn(4) == 0; odd {
+			o[strings.ToUpper(k[:1])+k[1:]] = v
+		}
+		return
+	}
 	for n := range 600 {
 		t.Run(fmt.Sprint(n), func(t *testing.T) {
 			t.Parallel()
 			r := rand.New(rand.NewSource(int64(n)))
 			files := object{}
 			queue := []object{}
+			odd := false // A key in another case: UNKNOWN is right then.
 			for i := range r.Intn(5) {
 				since := time.Now().Add(-pick(r, time.Hour, 6*time.Hour).(time.Duration)).Format("2006-01-02T15:04:05")
 				o := order(i, pick(r, "ready", "ready", "autopilot", "user", "blocked", "done").(string), "since", since, "tries", r.Intn(4), "lead", pick(r, "claude", "claude", "codex"), "area", fmt.Sprint("a", r.Intn(4)))
@@ -249,6 +333,7 @@ func TestAgainstTurn(t *testing.T) {
 				if r.Intn(4) == 0 {
 					files["data/cases/"+id(i)+"/autopilot.jsonl"] = fmt.Sprintf("{\"event\":%q,\"at\":%q}\n", pick(r, "end", "start"), time.Now().Format(time.RFC3339))
 				}
+				odd = change(r, o, "area", "lead", "tries", "wait", "since", "next") || odd
 				queue = append(queue, o)
 			}
 			files["queue.json"] = queue
@@ -257,12 +342,22 @@ func TestAgainstTurn(t *testing.T) {
 			for range r.Intn(3) {
 				x := turnOf(r.Intn(6), pick(r, time.Minute, time.Minute, time.Hour).(time.Duration))
 				x["task"] = pick(r, one, two)
+				odd = change(r, x, "area", "task") || odd
 				turns = append(turns, x)
 			}
 			files["turn.json"] = turns
 			files["usage.json"] = object{"percent": pick(r, 0, 39, 40, 60, 69, 70, 89, 90), "reset": soon(pick(r, time.Hour, time.Hour, -time.Hour).(time.Duration)), "open": soon(pick(r, time.Hour, -time.Hour).(time.Duration))}
+			odd = change(r, files["usage.json"].(object), "percent", "reset", "open") || odd
+			if r.Intn(4) == 0 {
+				files["rest.json"] = object{pick(r, one, two).(string): object{"kind": "busy", "until": 1}}
+			}
 			if r.Intn(2) == 0 {
-				files["fails.json"] = object{"runs": []object{{"task": pick(r, one, two), "bad": pick(r, "", "x")}}, "stop": pick(r, "", "", "s"), "paused": pick(r, []string{}, []string{one}, []string{two}), "left": pick(r, []string{}, []string{one})}
+				runs := []object{}
+				for range pick(r, 1, 1, 2, 20).(int) {
+					runs = append(runs, object{"task": pick(r, one, two), "bad": ""})
+				}
+				runs[r.Intn(len(runs))]["bad"] = pick(r, "", "x")
+				files["fails.json"] = object{"runs": runs, "stop": pick(r, "", "", "s"), "paused": pick(r, []string{}, []string{one}, []string{two}), "left": pick(r, []string{}, []string{one})}
 			}
 			if r.Intn(12) == 0 {
 				files[pick(r, "data/autopilot/STOP", "local/claude-lead/STOP", "data/cases/"+parent+"/relay/STOP", "data/cases/"+child+"/relay/STOP").(string)] = ""
@@ -275,6 +370,9 @@ func TestAgainstTurn(t *testing.T) {
 			v := said.Verdicts[i]
 			if v.Verdict == Unknown && said.Error == "" && real == Wait {
 				return // No recorded end, so it does not promise a wait.
+			}
+			if odd && v.Verdict == Unknown && said.Error == "unreadable" {
+				return
 			}
 			if real == "" || v.Verdict != real || v.Item != item {
 				t.Fatalf("said %+v, real %q\n%v", v, out, files)
@@ -289,7 +387,7 @@ func TestReadConfigNames(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, bad := range []string{`[null]`, `[{"name":""}]`, `[{"name":"a"},{"name":"a"}]`, `[{"name":"codex"}]`} {
+	for _, bad := range []string{`[null]`, `[]`, `[{"name":"","cron":"* * * * *"}]`, `[{"name":"a","cron":"* * * * *"},{"name":"a","cron":"* * * * *"}]`, `[{"name":"codex","cron":"* * * * *"}]`, `[{"name":"a"}]`, `[{"name":"a","cron":"x"}]`, `[{"name":"A","cron":"* * * * *"}]`, `[{"Name":"a","cron":"* * * * *"}]`, `[{"name":"a","cron":"* * * * *","x":1}]`} {
 		var o object
 		json.Unmarshal(raw, &o)
 		o["schedules"] = json.RawMessage(bad)
@@ -302,5 +400,16 @@ func TestReadConfigNames(t *testing.T) {
 	write(t, path, []byte(strings.Replace(string(raw), "{", `{"Data":"C:/x",`, 1)))
 	if _, err := ReadConfig(path); err == nil {
 		t.Fatal("a key twice")
+	}
+	for _, x := range [][2]string{{`"data"`, `"Data"`}, {`"thread"`, `"x"`}, {`"thread":"0`, `"thread":"x`}, {`"codex_hold":"0`, `"codex_hold":"x`}, {`{`, `{"x":1,`}} {
+		text := strings.Replace(string(raw), x[0], x[1], 1)
+		write(t, path, []byte(text))
+		if _, err := ReadConfig(path); err == nil || text == string(raw) {
+			t.Error(x)
+		}
+	}
+	write(t, path, raw)
+	if _, err := ReadConfig(path); err != nil {
+		t.Error(err)
 	}
 }

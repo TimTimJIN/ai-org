@@ -18,7 +18,6 @@ type Actual struct {
 	At                           time.Time
 	Shown                        time.Time // When the record showed the outcome.
 	Running                      bool      // It may still show its outcome.
-	Open                         bool      // A command from near the launch has no result yet.
 }
 
 const (
@@ -47,6 +46,7 @@ var (
 	noWork    = regexp.MustCompile(`[^\pL\pN{]+`)
 	unseen    = regexp.MustCompile(`[\pC\pZ\pM\s]+`)
 	control   = regexp.MustCompile(`[^\P{Cc}\t\r\n]`)
+	goesOn    = regexp.MustCompile(`(?i)\b(?:in|to)\s+(?:the\s+)?background\b`) // A command that took too long.
 )
 
 // mayWork tells whether a text looks like GO, also if marks or the end of a
@@ -61,13 +61,42 @@ func starts(s string) int {
 	return strings.Count(unseen.ReplaceAllString(color.ReplaceAllString(s, ""), ""), startTag)
 }
 
+// str and flag are values that a null must not turn into an empty one, because
+// a null is not the same as a field that is not there.
+type (
+	str  string
+	flag bool
+)
+
+func (s *str) UnmarshalJSON(raw []byte) error  { return notNull(raw, (*string)(s)) }
+func (f *flag) UnmarshalJSON(raw []byte) error { return notNull(raw, (*bool)(f)) }
+
+func notNull(raw []byte, into any) error {
+	if string(raw) == "null" {
+		return errRecord
+	}
+	return json.Unmarshal(raw, into)
+}
+
+// fold gives the form in which the decoder compares keys.
+func fold(key string) string { return strings.ToLower(strings.ToUpper(key)) }
+
 // unique fails on an object with two keys that the decoder takes as one, also
 // if only their case differs. It would keep the last one and lose the other
 // without a trace. Raw must be valid JSON.
 func unique(raw []byte) error {
+	_, err := inspect(raw)
+	return err
+}
+
+// inspect is unique, and tells whether there is a null anywhere. It also fails
+// on a key that differs from one of the exact ones only in its case.
+func inspect(raw []byte, exact ...string) (null bool, err error) {
 	var open []map[string]bool // The keys of each open object, nil for a list.
 	for i := 0; i < len(raw); i++ {
 		switch raw[i] {
+		case 'n': // No other word outside of a text has this letter.
+			null = true
 		case '{':
 			open = append(open, map[string]bool{})
 		case '[':
@@ -90,17 +119,16 @@ func unique(raw []byte) error {
 			}
 			var key string
 			if err := json.Unmarshal(raw[from:i+1], &key); err != nil {
-				return err
+				return null, err
 			}
-			key = strings.ToLower(strings.ToUpper(key))
-			keys := open[len(open)-1]
-			if keys[key] {
-				return errRecord
+			keys, same := open[len(open)-1], fold(key)
+			if keys[same] || key != same && slices.Contains(exact, same) {
+				return null, errRecord
 			}
-			keys[key] = true
+			keys[same] = true
 		}
 	}
-	return nil
+	return
 }
 
 // decode reads JSON from outside, where every key must be unique.
@@ -141,10 +169,10 @@ func eachLine(r io.Reader, use func([]byte) (more bool, err error)) error {
 }
 
 type block struct {
-	Type, Id, Name, Tool_use_id string
+	Type, Id, Name, Tool_use_id str
 	Text                        *string
 	Input, Content              json.RawMessage
-	Is_error                    bool
+	Is_error                    flag
 }
 
 // parts reads a message, which is a text or a list of blocks. Any other form is
@@ -185,11 +213,12 @@ func ofUser(all string, blocks []*block) bool {
 	return (all != "" || len(blocks) > 0) && starts(all) == 0
 }
 
-// background tells whether a command goes on after its result, so that nobody
-// sees what it finds.
+// background tells whether a call goes on after its result, so that nobody sees
+// what it finds. Another agent does so in every form of its call.
 func (b block) background() bool {
-	var input struct{ Run_in_background any }
-	return json.Unmarshal(b.Input, &input) != nil || input.Run_in_background != nil && input.Run_in_background != false
+	var input struct{ Run_in_background json.RawMessage }
+	return slices.Contains([]str{"Agent", "Task", "Workflow", "Monitor"}, b.Name) || json.Unmarshal(b.Input, &input) != nil ||
+		len(input.Run_in_background) > 0 && string(input.Run_in_background) != "false"
 }
 
 // begins tells whether a block calls the turn command to begin for a task. A
@@ -225,14 +254,15 @@ func (b block) begins(task, first string) (bool, error) {
 
 // answer reads the result of a command. Only one text of a command that did not
 // fail shows an outcome. Work tells whether anything in
-// it looks like GO, and empty whether it holds less than a whole text. A
+// it looks like GO, moved whether the command still goes on, and empty whether
+// it holds less than a whole text. A
 // command without output still says so in words.
-func (b block) answer() (kind, item string, work, empty bool, err error) {
+func (b block) answer() (kind, item string, work, moved, empty bool, err error) {
 	all, blocks, err := parts(b.Content) // An error also if there is none.
 	if err != nil {
 		return
 	}
-	work = mayWork(all)
+	work, moved = mayWork(all), goesOn.MatchString(all)
 	all = color.ReplaceAllString(all, "")
 	empty = !aWord.MatchString(all) || strings.Contains(all, "\x1b") || slices.ContainsFunc(blocks, func(b *block) bool { return b.Type != "text" })
 	if !b.Is_error && (len(blocks) == 0 || len(blocks) == 1 && blocks[0].Type == "text") {
@@ -248,17 +278,17 @@ func (b block) answer() (kind, item string, work, empty bool, err error) {
 // comparison without a trace. So it reads to the end, where a second run may be.
 // First is the first schedule in the settings of the turn command.
 func ClaudeRun(r io.Reader, first string) (a Actual, ok bool, err error) {
-	call, side, other := "", false, false
-	open := map[string]bool{} // By ID of a call, false after its result.
-	called := map[string]time.Time{}
-	soon := map[string]bool{}  // The calls so near to the launch that they show what was true then.
-	shell := map[string]bool{} // Those of them that may begin a turn.
-	early := false             // There was a call before the first begin.
-	again := false             // Another call than the first begin may have found work.
+	call, side, other := str(""), false, false
+	open := map[str]bool{} // By ID of a call, false after its result.
+	called := map[str]time.Time{}
+	soon := map[str]bool{}  // The calls so near to the launch that they show what was true then.
+	shell := map[str]bool{} // Those of them that may begin a turn.
+	early := false          // There was a call before the first begin.
+	again := false          // Another call than the first begin may have found work.
 	err = eachLine(r, func(line []byte) (bool, error) {
 		var kind struct {
-			Type, AgentId string
-			IsSidechain   bool
+			Type, AgentId str
+			IsSidechain   flag
 		}
 		if err := json.Unmarshal(line, &kind); err != nil {
 			return false, err
@@ -274,7 +304,7 @@ func ClaudeRun(r io.Reader, first string) (a Actual, ok bool, err error) {
 			return true, nil
 		}
 		var o struct {
-			SessionId string
+			SessionId str
 			Timestamp time.Time
 			Message   struct{ Content json.RawMessage }
 		}
@@ -310,10 +340,10 @@ func ClaudeRun(r io.Reader, first string) (a Actual, ok bool, err error) {
 			if o.SessionId == "" || o.Timestamp.IsZero() || starts(all) > 1 {
 				return false, errRecord
 			}
-			a, ok = Actual{Task: m[1], Session: o.SessionId, At: o.Timestamp}, true
+			a, ok = Actual{Task: m[1], Session: string(o.SessionId), At: o.Timestamp}, true
 			return true, nil
 		}
-		if o.SessionId != a.Session || start {
+		if string(o.SessionId) != a.Session || start {
 			return false, errRecord
 		}
 		for _, b := range blocks {
@@ -333,7 +363,7 @@ func ClaudeRun(r io.Reader, first string) (a Actual, ok bool, err error) {
 				shell[b.Id] = soon[b.Id] && (b.Name == "Bash" || b.Name == "PowerShell")
 				begin, err := b.begins(a.Task, first)
 				if call != "" { // The first begin counts.
-					again = again || soon[b.Id] && (begin || err != nil) || shell[b.Id] && b.background()
+					again = again || soon[b.Id] && (begin || err != nil || b.background())
 					continue
 				}
 				if err != nil {
@@ -357,12 +387,12 @@ func ClaudeRun(r io.Reader, first string) (a Actual, ok bool, err error) {
 					return false, errRecord
 				}
 				open[b.Tool_use_id] = false
-				kind, item, work, empty, err := b.answer()
+				kind, item, work, moved, empty, err := b.answer()
 				if err != nil {
 					return false, err
 				}
 				if b.Tool_use_id != call {
-					again = again || work && soon[b.Tool_use_id] || empty && shell[b.Tool_use_id]
+					again = again || work && soon[b.Tool_use_id] || (empty || moved) && shell[b.Tool_use_id]
 					continue
 				}
 				// A late answer does not show what was true at the launch.
@@ -381,8 +411,7 @@ func ClaudeRun(r io.Reader, first string) (a Actual, ok bool, err error) {
 	}
 	if err == nil && (a.Outcome == Wait || a.Outcome == Hold) {
 		for id := range open {
-			again = again || open[id] && shell[id] // Nobody saw its result.
-			a.Open = a.Open || open[id] && soon[id]
+			again = again || open[id] && soon[id] // Nobody saw its result, or not yet.
 		}
 		if again {
 			err = errRecord // The run waited and may still have found work.
@@ -460,15 +489,16 @@ func CodexRun(r io.Reader) (a Actual, by string, doubt time.Time, err error) {
 		}
 	}
 	err = eachLine(r, func(line []byte) (bool, error) {
-		if !bytes.Contains(line, []byte("session_meta")) && !bytes.Contains(line, []byte("task_started")) && !bytes.Contains(line, []byte("automation_run")) && !bytes.Contains(line, []byte(`\u00`)) {
+		if !bytes.Contains(line, []byte("session_meta")) && !bytes.Contains(line, []byte("task_started")) && !bytes.Contains(line, []byte("utomation")) && !bytes.Contains(line, []byte("turn_attribution")) && !bytes.Contains(line, []byte(`\u00`)) {
 			return true, nil
 		}
 		var o struct {
-			Type      string
+			Type      str
 			Timestamp time.Time
 			Payload   struct {
-				Id, Type, Name   string
-				Turn_attribution struct{ Turn_trigger string }
+				Id, Name         str
+				Type             string // A null counts as a kind that nobody knows.
+				Turn_attribution *struct{ Turn_trigger str }
 				Output           json.RawMessage
 			}
 		}
@@ -479,14 +509,17 @@ func CodexRun(r io.Reader) (a Actual, by string, doubt time.Time, err error) {
 			if o.Payload.Id == "" || o.Timestamp.IsZero() {
 				return false, errRecord
 			}
-			a = Actual{Task: CodexTask, Session: o.Payload.Id, At: o.Timestamp}
+			a = Actual{Task: CodexTask, Session: string(o.Payload.Id), At: o.Timestamp}
 		}
-		if o.Payload.Type == "task_started" {
+		if o.Payload.Type == "task_started" || o.Payload.Turn_attribution != nil { // A lost kind must not hide a start.
 			if o.Timestamp.IsZero() {
 				return false, errRecord
 			}
 			starts++
-			by := o.Payload.Turn_attribution.Turn_trigger
+			by := ""
+			if o.Payload.Turn_attribution != nil {
+				by = string(o.Payload.Turn_attribution.Turn_trigger)
+			}
 			scheduled := strings.HasPrefix(by, "automation") && !strings.HasPrefix(by, "automation_heartbeat")
 			if scheduled {
 				runs++

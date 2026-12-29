@@ -219,6 +219,20 @@ func TestClaudeRunHidesNothing(t *testing.T) {
 		{"a result with its content twice in another case", head + begin + strings.Replace(found, `"content":"GO`, `"Content":"WAIT 利用枠 80%","content":"GO`, 1)},
 		{"a result with its content twice with an escape", head + begin + strings.Replace(found, `"content":"GO`, `"c\u006fntent" : "WAIT 利用枠 80%","content":"GO`, 1)},
 		{"an item twice", head + begin + strings.Replace(found, `"timestamp"`, `"TIMESTAMP":"2026-12-28T01:00:00Z","timestamp"`, 1)},
+		{"the review: another tool after a wait never answers", head + begin + rest + use(`"n"`, `"x"`, `{}`)},
+		{"another tool after a stop never answers", head + begin + answer(`"a"`, "PAUSE x") + use(`"n"`, `"x"`, `{}`)},
+		{"another tool before the answer of the begin never answers", head + begin + use(`"n"`, `"x"`, `{}`) + rest},
+		{"another agent after a wait", head + begin + rest + use(`"n"`, `"Agent"`, `{"prompt":"x"}`) + answer(`"n"`, "done")},
+		{"another tool in the background after a wait", head + begin + rest + use(`"n"`, `"x"`, `{"run_in_background":true}`) + answer(`"n"`, "started")},
+		{"nobody knows whether a command is in the background", head + begin + rest + use(`"n"`, `"Bash"`, `{"command":"./next.sh","run_in_background":null}`) + answer(`"n"`, "started")},
+		{"a slow command goes to the background after a wait", head + begin + rest + next + answer(`"n"`, "Command running in background with ID: x")},
+		{"the review: nobody knows whether the begin failed", head + begin + strings.Replace(found, `"tool_use_id"`, `"is_error":null,"tool_use_id"`, 1)},
+		{"nobody knows whether another command failed", head + begin + rest + next + strings.Replace(answer(`"n"`, "x"), `"tool_use_id"`, `"is_error":null,"tool_use_id"`, 1)},
+		{"nobody knows whether it is a side conversation", line(user, `,"isSidechain":null`, `"x"`)},
+		{"a null agent", line(user, `,"agentId":null`, `"x"`)},
+		{"a null conversation after the user", line(user, "", `"x"`) + `{"type":"user","sessionId":null,"message":{"content":"x"}}` + "\n"},
+		{"a null kind of another line", head + begin + found + `{"type":null}` + "\n"},
+		{"a null tool", head + begin + rest + use(`"n"`, "null", `{}`) + answer(`"n"`, "x")},
 		{"result without its ID", head + begin + answer("null", `GO {}`) + second},
 	} {
 		if a, ok, err := claudeRun(strings.NewReader(x.log)); err == nil {
@@ -233,7 +247,11 @@ func TestClaudeRunHidesNothing(t *testing.T) {
 		{"no name of the first schedule", head + begin2 + found, Go, true},
 		{"work after work", head + begin + found + next + answer(`"n"`, `GO {"item":"P2"}`), Go, true},
 		{"a wait after work", head + begin + found + next + answer(`"n"`, "WAIT x"), Go, true},
-		{"a later call of another tool never answers", head + begin + rest + use(`"n"`, `"x"`, `{}`), Wait, true},
+		{"another tool is called too late to matter", head + begin + rest + strings.ReplaceAll(use(`"n"`, `"Agent"`, `{}`), "T01:00:00Z", "T01:02:01Z"), Wait, true},
+		{"another tool after work never answers", head + begin + found + use(`"n"`, `"x"`, `{}`), Go, true},
+		{"a call that says it is not in the background", head + begin + rest + use(`"n"`, `"Bash"`, `{"command":"ls","run_in_background":false}`) + answer(`"n"`, "x"), Wait, true},
+		{"another tool tells about the background", head + begin + rest + use(`"n"`, `"x"`, `{}`) + answer(`"n"`, "runs in the background"), Wait, true},
+		{"a command that says it did not fail", head + begin + strings.Replace(found, `"tool_use_id"`, `"is_error":false,"tool_use_id"`, 1), Go, true},
 		{"the user goes on with the conversation later", head + begin + rest + strings.ReplaceAll(line(user, "", `"x"`)+second+next, "T01:00:00Z", "T01:02:01Z") + strings.ReplaceAll(answer(`"n"`, "GO {}"), "T01:00:00Z", "T01:03:00Z"), Wait, true},
 		{"another tool answers with nothing", head + begin + rest + use(`"n"`, `"x"`, `{}`) + answer(`"n"`, ""), Wait, true},
 		{"a harmless command after a wait", head + begin + rest + next + answer(`"n"`, "GOOD {}"), Wait, true},
@@ -402,6 +420,8 @@ func TestCodexRunNamesOneAutomation(t *testing.T) {
 		{"second output without a name", start + id + codexOutput("x"), "?", named},
 		{"an output that cannot be read in a conversation of the user", codexStart("composer", early) + strings.Replace(codexOutput("x"), `"output":"x"`, `"output":null`, 1), "?", named},
 		{"a mark in the name in a conversation of the user", codexStart("composer", early) + codexOutput("Automation\u200b ID: "+target), "?", named},
+		{"a start that lost its kind in a conversation of the user", codexStart("composer", early) + strings.Replace(codexStart(cron, late), `"type":"task_started"`, `"x":1`, 1), "?", late},
+		{"a start that lost its kind and its trigger", codexStart("composer", early) + strings.NewReplacer(`"type":"task_started"`, `"x":1`, cron, "").Replace(codexStart(cron, late)), "?", late},
 		{"scheduled before the conversation", codexStart(cron, "2026-12-28T00:59:59Z") + id, "?", named},
 		{"scheduled long after the start", codexStart(cron, "2026-12-28T01:02:01Z") + codexOutput("Automation ID: "+target, late), "?", late},
 	} {
@@ -416,6 +436,12 @@ func TestCodexRunNamesOneAutomation(t *testing.T) {
 	}
 	if _, _, _, err := CodexRun(strings.NewReader(meta + codexStart(cron, "0001-01-01T00:00:00Z") + id)); err == nil {
 		t.Fatal("a start without its time")
+	}
+	user := codexStart("composer", early)
+	for _, x := range [][2]string{{codexStart(cron, late), `"task_started"`}, {codexStart(cron, late), `"event_msg"`}, {codexStart(cron, late), `"` + cron + `"`}, {id, `"automation_run"`}, {id, `"function_call_output"`}} {
+		if _, by, _, err := CodexRun(strings.NewReader(meta + user + strings.Replace(x[0], x[1], "null", 1))); err == nil && by != "?" {
+			t.Errorf("null instead of %s", x[1])
+		}
 	}
 }
 
@@ -585,8 +611,6 @@ func TestCompare(t *testing.T) {
 			w.a[99].Outcome, w.now = Hold, w.a[99].At.Add(settleTime)
 		}},
 		{"a wait after its time", true, "", func(w *world) { w.now = w.a[99].At.Add(settleTime + 1) }},
-		{"a wait with a command that still runs", false, "確定していない回1件", func(w *world) { w.a[60].Running, w.a[60].Open = true, true }},
-		{"a command that never ended", true, "", func(w *world) { w.a[60].Open = true }},
 		{"a wait in a conversation that still moves", true, "", func(w *world) { w.a[60].Running = true }},
 		{"the review: a run from the future", false, "確定していない回1件", func(w *world) { w.a[3].At = w.now.Add(1) }},
 		{"a result from the future", false, "確定していない回1件", func(w *world) { w.a[3].Shown = w.now.Add(1) }},
@@ -757,6 +781,11 @@ func TestReadRecord(t *testing.T) {
 		raw, _ := json.Marshal(Record{At: at, Verdicts: []Verdict{said(kind, at)}})
 		if r, err := ReadRecord(raw); err != nil || !r.sound([]string{one}, at) {
 			t.Fatalf("%s: %+v %v", raw, r, err)
+		}
+		for _, null := range []string{`{"error":null,`, `{"x":null,`} {
+			if r, err := ReadRecord([]byte(strings.Replace(string(raw), "{", null, 1))); err == nil && r.sound([]string{one}, at) {
+				t.Error(null)
+			}
 		}
 		for _, field := range []string{"at", "ms", "verdicts", "task", "verdict", "reason", "launch", "key"} {
 			for _, null := range []bool{false, true} {

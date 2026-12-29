@@ -181,6 +181,59 @@ func TestOldFilesWithNewRuns(t *testing.T) {
 	}
 }
 
+// The review: the decoder takes more forms of the key than the one that is usual.
+func TestNewestReadsEveryFormOfTheKey(t *testing.T) {
+	t.Parallel()
+	now := time.Now()
+	c, o := world(t, now)
+	at, old := now.Add(-100*time.Hour-5*time.Minute+10*time.Second), now.Add(-90*24*time.Hour)
+	good := claudeLog("s50", at, `GO {"item":"P1"}`)
+	for _, key := range []string{`"time\u0073tamp"`, `"Timestamp"`, `"TIMESTAMP"`, `"\u0054imestam\u0050"`, `"time\u017ftamp"`, `"timeſtamp"`, "\"timestamp\" \t"} {
+		var one struct{ Timestamp string }
+		if json.Unmarshal([]byte("{"+key+`:"x"}`), &one) != nil || one.Timestamp != "x" {
+			t.Fatalf("the decoder does not take %s", key)
+		}
+		text := strings.ReplaceAll(good, `"timestamp"`, key)
+		put(t, filepath.Join(o.claude, "s50.jsonl"), text, old)
+		if x := made(t, c, o).Compared[0]; x.Passed || x.Missed != 1 {
+			t.Errorf("%s: %+v", key, x)
+		}
+		put(t, filepath.Join(o.claude, "s50.jsonl"), text+"{x\n", old)
+		if x := made(t, c, o).Compared[0]; x.Passed || x.Unreadable != 1 {
+			t.Errorf("%s, broken: %+v", key, x)
+		}
+	}
+	path := filepath.Join(o.claude, "s50.jsonl")
+	put(t, path, `{"timestamp":"`+strings.Replace(at.UTC().Format(time.RFC3339), "-", `\u002d`, 1)+`"`, old)
+	info, _ := os.Stat(path)
+	if got := newest(path, info, now, now); !got.Equal(at.Truncate(time.Second)) {
+		t.Errorf("an escape in the time: %v", got)
+	}
+}
+
+// The review: nobody knows what a call without a result would have shown.
+func TestWaitWithACallThatNeverAnswers(t *testing.T) {
+	t.Parallel()
+	now := time.Now()
+	c, o := world(t, now)
+	at := now.Add(-5*time.Minute + 10*time.Second)
+	stamp := at.UTC().Format(time.RFC3339Nano)
+	text := claudeLog("s0", at, "REST 2026-12-28T18:53:03+09:00 x") + fmt.Sprintf(`{"type":"assistant","sessionId":"s0","timestamp":%q,"message":{"content":[{"type":"tool_use","id":"n","name":"x","input":{}}]}}`+"\n", stamp)
+	path := filepath.Join(o.claude, "s0.jsonl")
+	put(t, path, text, now.Add(-9*time.Minute))
+	if x := made(t, c, o).Compared[0]; x.Passed || x.Running != 1 || x.Unreadable != 0 {
+		t.Errorf("%+v", x)
+	}
+	put(t, path, text, now.Add(-11*time.Minute))
+	if x := made(t, c, o).Compared[0]; x.Passed || x.Running != 0 || x.Unreadable != 1 {
+		t.Errorf("%+v", x)
+	}
+	put(t, path, text+fmt.Sprintf(`{"type":"user","sessionId":"s0","timestamp":%q,"message":{"content":[{"type":"tool_result","tool_use_id":"n","content":"x"}]}}`+"\n", stamp), now.Add(-11*time.Minute))
+	if x := made(t, c, o).Compared[0]; !x.Passed {
+		t.Errorf("%+v", x)
+	}
+}
+
 func TestRunWithoutTime(t *testing.T) {
 	t.Parallel()
 	now := time.Now()
@@ -363,7 +416,7 @@ func TestHealthAndArguments(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
 	config, log := filepath.Join(root, "c.json"), filepath.Join(root, "log.jsonl")
-	raw, _ := json.Marshal(map[string]any{"data": root, "local": root, "root_case": id, "child_case": id, "codex_hold": "x", "schedules": []any{map[string]any{"name": "first"}}})
+	raw, _ := json.Marshal(map[string]any{"data": root, "local": root, "root_case": id, "child_case": id, "codex_hold": target, "thread": target, "schedules": []any{map[string]any{"name": "first", "cron": "* * * * *"}}})
 	put(t, config, string(raw), time.Now())
 	var out bytes.Buffer
 	if run([]string{"health", "-config", config, "-log", log}, &out) == nil || !strings.Contains(out.String(), `"working":false`) {
