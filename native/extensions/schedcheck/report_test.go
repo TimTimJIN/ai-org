@@ -70,6 +70,9 @@ func TestClaudeRunHidesNothing(t *testing.T) {
 		return line(user, "", fmt.Sprintf(`[{"type":"tool_result","tool_use_id":%s,"content":%q}]`, id, text))
 	}
 	const command = `{"command":"turn.exe begin x ai-org-next-case"}`
+	next := use(`"n"`, `"Bash"`, `{"command":"./next.sh"}`) // It may begin a turn inside.
+	bare := line(user, "", `[{"type":"tool_result","tool_use_id":"n"}]`)
+	rest := answer(`"a"`, "REST 2026-12-28T18:53:03+09:00 x")
 	begin2 := use(`"a"`, `"Bash"`, `{"command":"turn.exe begin x"}`)
 	begin, found := use(`"a"`, `"Bash"`, command), answer(`"a"`, `GO {"item":"P1"}`)
 	second := use(`"b"`, `"Bash"`, command) + answer(`"b"`, "REST 2026-12-28T18:53:03+09:00 x")
@@ -138,6 +141,21 @@ func TestClaudeRunHidesNothing(t *testing.T) {
 		{"result without its command after the outcome", head + begin + found + answer(`"z"`, "x")},
 		{"another result twice", head + use(`"c"`, `"Bash"`, `{"command":"ls"}`) + answer(`"c"`, "x") + answer(`"c"`, "x") + begin + found},
 		{"a call of an unknown kind", head + line(assistant, "", `[{"type":"x_tool_use","id":"z"}]`) + begin + found},
+		{"the review: an earlier call answers after the begin", head + next + begin + answer(`"n"`, `GO {"item":"P1"}`) + rest},
+		{"an earlier call answers after the outcome", head + next + begin + rest + answer(`"n"`, `GO {"item":"P1"}`)},
+		{"an earlier call never answers", head + next + begin + rest},
+		{"an earlier call answers without content", head + next + bare + begin + rest},
+		{"an earlier call answers without content, late", head + next + begin + bare + rest},
+		{"an earlier call answers null", head + next + strings.Replace(bare, `"n"}`, `"n","content":null}`, 1) + begin + rest},
+		{"a wide space before the answer", head + next + answer(`"n"`, "\u3000GO {}") + begin + rest},
+		{"a wide space after the answer", head + next + answer(`"n"`, "GO\u3000{}") + begin + rest},
+		{"a wide space before a wait", head + next + answer(`"n"`, "\u3000WAIT x") + begin + found},
+		{"a wide space after a wait", head + next + answer(`"n"`, "WAIT\u3000x") + begin + found},
+		{"an earlier wait after the begin", head + next + begin + answer(`"n"`, "WAIT x") + found},
+		{"a mark before the answer", head + next + answer(`"n"`, "\ufeff> GO {}") + begin + rest},
+		{"an earlier call in the message of the begin", head + line(assistant, "", `[{"type":"tool_use","id":"n","name":"Bash","input":{"command":"./next.sh"}},{"type":"tool_use","id":"a","name":"Bash","input":`+command+`}]`) + rest + answer(`"n"`, "GO {}")},
+		{"work after a wait", head + begin + rest + next + answer(`"n"`, `GO {"item":"P1"}`)},
+		{"work from a later call before the wait", head + begin + next + answer(`"n"`, `GO {"item":"P1"}`) + rest},
 		{"another command with the ID of the begin", head + begin + use(`"a"`, `"Bash"`, `{"command":"cat x"}`) + answer(`"a"`, "WAIT 利用枠 80%")},
 		{"two commands with one ID", head + use(`"c"`, `"Bash"`, `{"command":"ls"}`) + use(`"c"`, `"Bash"`, `{"command":"ls"}`) + begin + found},
 		{"one ID twice in one message", head + line(assistant, "", `[{"type":"tool_use","id":"a","name":"Bash","input":`+command+`},{"type":"tool_use","id":"a","name":"Bash","input":{"command":"ls"}}]`) + found},
@@ -162,11 +180,16 @@ func TestClaudeRunHidesNothing(t *testing.T) {
 	}{
 		{"the first begin counts", head + begin + found + second, Go, true},
 		{"no name of the first schedule", head + begin2 + found, Go, true},
+		{"work after work", head + begin + found + next + answer(`"n"`, `GO {"item":"P2"}`), Go, true},
+		{"a wait after work", head + begin + found + next + answer(`"n"`, "WAIT x"), Go, true},
+		{"an earlier call answers late with something else", head + next + begin + answer(`"n"`, "GOOD") + rest, Wait, true},
+		{"an earlier call answers with nothing", head + next + answer(`"n"`, "") + begin + rest, Wait, true},
+		{"a later call never answers", head + begin + rest + next, Wait, true},
 		{"no begin", head + use(`"a"`, `"Bash"`, `{"command":"ls"}`) + answer(`"a"`, "x"), "", true},
 		{"single quotes", head + use(`"a"`, `"PowerShell"`, `{"command":"& 'C:/t/turn.exe' --config c begin x ai-org-next-case"}`) + found + second, Go, true},
 		{"several lines", head + use(`"a"`, `"Bash"`, `{"command":"C:/t/turn.exe --config c \\\n begin x ai-org-next-case"}`) + found + second, Go, true},
 		{"the first begin has no result", head + begin + second, "", true},
-		{"another tool with another command", head + use(`"c"`, `"x"`, `{"command":["y"]}`) + begin + found, Go, true},
+		{"another tool with another command", head + use(`"c"`, `"x"`, `{"command":["y"]}`) + answer(`"c"`, "x") + begin + found, Go, true},
 		{"text of the user", line(user, "", `"x"`) + begin + found, "", false},
 		{"picture of the user", line(user, "", `[{"type":"image"}]`) + begin + found, "", false},
 		{"late result", head + begin + strings.Replace(found, "T01:00:00Z", "T01:02:01Z", 1), "", true},

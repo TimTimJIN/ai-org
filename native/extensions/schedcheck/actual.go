@@ -36,7 +36,8 @@ var (
 	// usable. They do not tell whether there was work.
 	waited    = regexp.MustCompile(`^(?:利用枠|並行できる案件なし|他の会話が作業中)`)
 	beginWord = regexp.MustCompile(`(?i)\bbegin\b`)
-	turnWord  = regexp.MustCompile(`(?m)^[ \t]*(?:GO|REST|WAIT|PAUSE)(?:\s|$)`)
+	turnWord  = regexp.MustCompile(`(?m)^[^\pL\pN\n]*(?:GO|REST|WAIT|PAUSE)(?:[^\pL\pN_]|$)`)
+	workWord  = regexp.MustCompile(`(?m)^[^\pL\pN\n]*GO[\s\pZ]*\{`)
 )
 
 // eachLine fails on a line that is not JSON, because the record then proves
@@ -146,16 +147,14 @@ func (b block) begins(task, first string) (bool, error) {
 }
 
 // answer reads the result of a command. Only one text of a command that did not
-// fail shows an outcome. Turn tells whether any line looks like an answer.
-func (b block) answer() (kind, item string, turn bool, err error) {
-	if len(b.Content) == 0 {
-		return
-	}
-	all, blocks, err := parts(b.Content)
+// fail shows an outcome. Turn tells whether any line looks like an answer, and
+// work whether one looks like GO.
+func (b block) answer() (kind, item string, turn, work bool, err error) {
+	all, blocks, err := parts(b.Content) // An error also if there is none.
 	if err != nil {
 		return
 	}
-	turn = turnWord.MatchString(all)
+	turn, work = turnWord.MatchString(all), workWord.MatchString(all)
 	if !b.Is_error && (len(blocks) == 0 || len(blocks) == 1 && blocks[0].Type == "text") {
 		kind, item = outcome(all)
 	}
@@ -170,7 +169,9 @@ func (b block) answer() (kind, item string, turn bool, err error) {
 // First is the first schedule in the settings of the turn command.
 func ClaudeRun(r io.Reader, first string) (a Actual, ok bool, err error) {
 	call, began, side, other := "", time.Time{}, false, false
-	open := map[string]bool{} // By ID of a call, false after its result.
+	open := map[string]bool{}  // By ID of a call, false after its result.
+	early := map[string]bool{} // The calls before the first begin.
+	work := false              // Another call than the first begin gave work.
 	err = eachLine(r, func(line []byte) (bool, error) {
 		var kind struct {
 			Type, AgentId string
@@ -249,7 +250,7 @@ func ClaudeRun(r io.Reader, first string) (a Actual, ok bool, err error) {
 				if err != nil {
 					return false, err
 				}
-				if !begin {
+				if early[b.Id] = !begin; !begin {
 					continue
 				}
 				if o.Timestamp.Before(a.At) { // Also if it is missing.
@@ -261,17 +262,15 @@ func ClaudeRun(r io.Reader, first string) (a Actual, ok bool, err error) {
 					return false, errRecord
 				}
 				open[b.Tool_use_id] = false
-				if call != "" && b.Tool_use_id != call {
-					continue
-				}
-				kind, item, turn, err := b.answer()
+				kind, item, turn, gave, err := b.answer()
 				if err != nil {
 					return false, err
 				}
-				if call == "" {
-					if turn {
+				if b.Tool_use_id != call {
+					if turn && early[b.Tool_use_id] {
 						return false, errRecord // A turn began in a way that was not seen.
 					}
+					work = work || gave
 					continue
 				}
 				if o.Timestamp.Before(began) {
@@ -290,6 +289,16 @@ func ClaudeRun(r io.Reader, first string) (a Actual, ok bool, err error) {
 	})
 	if err == nil && !ok && !side && !other {
 		err = errRecord
+	}
+	if err == nil && call != "" {
+		for id := range early {
+			if early[id] && open[id] {
+				err = errRecord // Nobody can tell whether it began a turn.
+			}
+		}
+		if work && a.Outcome != Go && a.Outcome != "" {
+			err = errRecord // The run waited and still found work.
+		}
 	}
 	return
 }
