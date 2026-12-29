@@ -1,5 +1,9 @@
 # ai-org 開発状況
 
+更新: 2026-12-30 07:42（Codex ai-org P2-42 後任0741）
+
+P2-42（S・未受入）4c7dfd0。子 outputs/gate_windows_test.go で模擬回収失敗後、別承認前に後任が取得。回収拒否・承認再使用拒否・消費済みB・後任の編集権保持を各6/6確認。後任解放後は別承認で成功。gate.ps1 -Native <repo>\native 3回合格（collection-successor.txt）。07:41 review-display off、Gemini未依頼、Claude未審査。本体未統合・実回収なし。次は後任解放後に旧復旧記録を再利用してよいか、所有権の履歴と受入条件を照合する。
+
 更新: 2026-12-30 07:27（Codex ai-org P2-42 再発行0726）
 
 P2-42（S・未受入）66594af。子 outputs/gate_windows_test.go で模擬回収失敗後の同一パス再発行6/6拒否、別承認で再照合・再試行6/6成功、旧B・新R保持6/6。gate.ps1 -Native <repo>\native 3回合格（collection-reissue.txt）。07:26 review-display off、Gemini未依頼、Claude未審査。本体未統合・実回収なし。次は別承認までに後任が取得した場合の回収拒否と後任の編集権保持を確認。
@@ -27,7 +31,3 @@ P2-42（S・未受入）e92dd2b。子 outputs/gate_windows_test.go で予約デ�
 更新: 2026-12-30 05:57（Codex ai-org P2-42 再照合0556）
 
 P2-42（S・未受入）ec063a9。子 outputs/gate_windows_test.go で復旧記録・予約情報の差替と欠落による旧情報の誤受入を24/24再現。WithLock内で両ファイルを読み直し、元の内容と一致しなければ模擬回収を拒否。gate.ps1 -Native <repo>\native 全3回成功、24/24拒否、後任競合6/6成功（reload-before.txt、reload.txt）。05:56 review-display off、Gemini未依頼、Claude未審査。本体未統合・実回収なし。次は内容が同一の別の予約ディレクトリへの置換を隔離検証。
-
-更新: 2026-12-30 05:42（Codex ai-org P2-42 排他0541）
-
-P2-42（S・未受入）157b5fd。子 outputs/gate_windows_test.go で復旧照合直後に別のStoreから編集権を取得できる競合を6/6再現。照合から模擬回収までstore.WithLock内に収め、Claude・Codex両段階で6/6 ErrBusy、解除後の後任取得成功、診断ロックと予約保持。gate.ps1 -Native <repo>\native 全3回成功（race-before.txt、race.txt）。05:42 review-display off、Gemini未依頼、Claude未審査。本体未統合・実回収なし。次は照合前に読み込んだ復旧記録と予約情報の差し替えを隔離検証。
