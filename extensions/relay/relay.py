@@ -123,14 +123,18 @@ def last_marker(text, nonce=None):
     return match.group(1) if match else None
 
 
-def final_line_marker(text):
-    """relay-id を付け忘れた返答のために、最後の行だけを印として見る（引用した文の中の印は数えない）。"""
+def final_line_marker(text, nonce=None):
+    """relay-id を付け忘れた返答のために、最後の行だけを印として見る（引用した文の中の印は数えない）。
+
+    別の依頼の relay-id が付いた印は受け取らない（前の返答の写しなど）。"""
     lines = [line for line in (text or "").splitlines() if line.strip()]
     if not lines:
         return None
     last = lines[-1].strip()
     match = MARKER.match(last)
-    return match.group(1) if match and match.group(1) in KNOWN and not last[match.end():].strip(" `*") else None
+    if match is None or match.group(1) not in KNOWN or match.group(2) not in (None, nonce) or last[match.end():].strip(" `*"):
+        return None
+    return match.group(1)
 
 
 def plain(line):
@@ -827,7 +831,7 @@ class Relay:
                 start = next(i for i, line in enumerate(raw_lines) if line.strip() == begin)
                 reply = "\n".join(raw_lines[start:])
         elif not own:
-            marker = marker or final_line_marker(reply)
+            marker = marker or final_line_marker(reply, nonce)
         if use_file and report_file.is_file():
             # 画面から読めた部分より、AI が保存した全文を優先する（印は画面・CLI の返答のものを使う）。
             saved = report_file.read_text(encoding="utf-8", errors="replace").strip()

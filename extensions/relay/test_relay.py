@@ -395,6 +395,31 @@ class RelayTests(unittest.TestCase):
         with self.assertRaisesRegex(RelayStopped, "Claude Code の返答に終わりの印"):
             self.review_first(claude, codex)
 
+    # 通常の中継も、最後の行の印に別の依頼の relay-id が付いていれば受け取らない（Go 版の TestClosing と同じ例）。
+    def test_normal_relay_refuses_the_mark_for_another_request(self):
+        for ending, marker in (
+                (f"RELAY: {APPROVED} r-2", None),
+                (f"RELAY: {APPROVED} `r-2`", None),
+                (f"> **RELAY: {APPROVED} r-2**", None),
+                (f"`RELAY: {APPROVED}` r-2", None),
+                (f"RELAY: {APPROVED} **r-2**", None),
+                (f"RELAY: {APPROVED} r-10", None),
+                (f"RELAY: {APPROVED}", APPROVED),
+                (f"> **RELAY: {APPROVED}**", APPROVED),
+                (f"RELAY: {APPROVED} r-1", APPROVED),
+        ):
+            for text in (f"本文\n{ending}", f"本文\r\n{ending}\r\n"):
+                self.assertEqual(relay.final_line_marker(text, "r-1"), marker, text)
+        for old in (APPROVED, CHANGES):
+            claude, codex = FakeAI(CLAUDE, [f"した\nRELAY: {READY}"]), FakeAI(CODEX, [f"よい\nRELAY: {old} run-1-aaaaaa"])
+            with self.assertRaisesRegex(RelayStopped, "Codex の返答に終わりの印"):
+                self.relay(claude, codex, plan_first=False).run("機能を足す")
+            self.assertEqual((len(claude.received), self.store.roles(self.case_id)["plan"]), (1, "claude-implements"))
+        claude, codex = FakeAI(CLAUDE, [f"した\nRELAY: {READY} run-1-aaaaaa"]), FakeAI(CODEX, [])
+        with self.assertRaisesRegex(RelayStopped, "Claude Code の返答に終わりの印"):
+            self.relay(claude, codex, plan_first=False).run("機能を足す")
+        self.assertEqual(codex.received, [])
+
     def test_command_reviews_commits(self):
         def git(*args):
             return subprocess.run(["git", "-C", str(project), "-c", "user.name=t", "-c", "user.email=t@example.invalid",
