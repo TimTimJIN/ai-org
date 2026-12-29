@@ -65,9 +65,10 @@ REVIEW_ALL = ("【1回で出し切る】見つけた時点で止めず、対象�
 COUNT_RULE = "返答の最後の行（RELAY: の行）の直前に、`指摘の件数: <数>` とだけ書いた行を置く（直してほしい指摘の数。なければ 0）。"
 RECHECK = "前回の指摘が解消したかを1件ずつ判定し、そのうえで変更の全体も確かめる。"
 # 中継が決めた行（指摘の件数、印、relay-id）。plain() で飾りを除いた1行の全体と比べる。Go 版の program_windows.go と同じ規則。
-ITEM = r"[- ]*(?:[0-9①-⑳]{1,3}[- ]*)?"  # 箇条書きの記号と番号
-FINDINGS = re.compile(ITEM + r"指摘の件数 ?: ?([0-9]{1,6}) ?件?[- ]*")
-ASKED = re.compile(ITEM + r"(?:RELAY ?: ?[A-Z]+(?: (?i:relay-id) ?:)?(?: [0-9A-Za-z-]+)?|(?i:relay-id) ?:(?: ?[0-9A-Za-z-]+)?)[- ]*")
+ITEM = r"(?:[0-9①-⑳]{1,3} ?)?"  # 箇条書きの番号
+FINDINGS = re.compile(ITEM + r"指摘の件数 ?: ?([0-9]{1,6}) ?件?")
+ASKED = re.compile(ITEM + r"(?:指摘の件数 ?: ?[0-9]{1,6} ?件?|RELAY ?: ?[A-Z]+(?: (?i:relay-id) ?:)?(?: [0-9A-Za-z-]+)?|(?i:relay-id) ?:(?: ?[0-9A-Za-z-]+)?) ?")
+MARK_TAIL = " \t\u3000\u00a0*_`~\\|\"'」』）)]】.。"  # 印の後に付いていてよい飾り
 MARK_LINE = re.compile(ITEM + r"RELAY ?: ?[A-Z]{3,}")
 FENCE = re.compile(r"[ \t>]*(?:`{3,}|~{3,})[ \t]*[0-9A-Za-z_+-]*[ \t]*")
 READY, BLOCKED, APPROVED, CHANGES = "READY_FOR_REVIEW", "BLOCKED", "APPROVED", "CHANGES_REQUESTED"
@@ -144,7 +145,8 @@ def plain(line):
         if "‐" <= char <= "―" or char == "−":
             char = "-"
         kept.append(char if char.isalnum() or char in ":-" else " ")
-    return " ".join("".join(kept).split())
+    # 区切り線や箇条書きのハイフンも除く（relay-id の中のものは残る）。
+    return " ".join(word for word in (part.strip("-") for part in "".join(kept).split()) if word)
 
 
 def reply_lines(text):
@@ -157,12 +159,18 @@ def findings(text):
     return int(found[-1].group(1)) if found else None
 
 
+def only_asked(words):
+    """plain() の1行が、中継が決めた項目だけか（1行に続けて書いたものも含む）。"""
+    while words and (match := ASKED.match(words)):  # 1つずつ除く。まとめて照合すると、長い行で終わらないことがある。
+        words = words[match.end():]
+    return not words
+
+
 def has_body(text):
     """中継が決めた行（印、指摘の件数、relay-id）のほかに、読める中身があるか。中身が続く行は本文とする。"""
     for line in reply_lines(text):
         words = plain(line)
-        if (any(char.isalnum() for char in words) and not FENCE.fullmatch(line)
-                and not FINDINGS.fullmatch(words) and not ASKED.fullmatch(words)):
+        if any(char.isalnum() for char in words) and not FENCE.fullmatch(line) and not only_asked(words):
             return True
     return False
 
@@ -170,15 +178,15 @@ def has_body(text):
 def own_marker(text, nonce):
     """レビューから始める中継の印。最後の印の行だけを見る。別の依頼の relay-id や、読み切れない形なら None。
 
+    印の後に飾りのほかの文字が続く行（「… は例です」など）も受け取らない。
     relay-id のない印は、返答の最後の行のときだけ受け取る。Go 版の ownMark と同じ規則。"""
     lines = [line for line in reply_lines(text) if line.strip()]
     at = next((i for i in reversed(range(len(lines))) if MARK_LINE.match(plain(lines[i]))), None)
     match = MARKER.match(lines[at]) if at is not None else None
-    if match is None or match.group(1) not in KNOWN:
+    if match is None or match.group(1) not in KNOWN or lines[at][match.end():].strip(MARK_TAIL):
         return None
-    if match.group(2) is None:
-        return final_line_marker(lines[at]) if at == len(lines) - 1 else None
-    return match.group(1) if match.group(2) == nonce else None
+    ours = at == len(lines) - 1 if match.group(2) is None else match.group(2) == nonce
+    return match.group(1) if ours else None
 
 
 def review_base(project, commit):

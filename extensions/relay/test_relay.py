@@ -330,6 +330,12 @@ class RelayTests(unittest.TestCase):
                 ("```a.py```", None, True),
                 ("①", None, True),
                 ("2件", None, True),
+                ("RELAY: CHANGES_REQUESTED x-1 " + "-" * 3000, None, False), ("RELAY: CHANGES_REQUESTED " + "-" * 3000 + " 違う", None, True),
+                ("relay-id: x-1 " * 300 + "違う", None, True),
+                ("RELAY: CHANGES_REQUESTED x-1 (指摘の件数: 2)", None, False),
+                ("指摘の件数: 2 / RELAY: CHANGES_REQUESTED x-1", None, False),
+                ("relay-id: x-1、指摘の件数: 2件", None, False),
+                ("RELAY: CHANGES_REQUESTED x-1 (指摘の件数: 2) a.py:3", None, True),
         ):
             for ending in (text, text.replace("\n", "\r\n")):
                 self.assertEqual((relay.findings(ending), relay.has_body(ending)), (count, body), ending)
@@ -356,6 +362,17 @@ class RelayTests(unittest.TestCase):
                 ("RELAY: APPROVED r-1\n\u3000RELAY: **CHANGES_REQUESTED** r-1", None),
                 ("RELAY: APPROVED r-1\nRELAY: SOMETHING r-1", None),
                 ("RELAY: APPROVED です", None),
+                ("RELAY: APPROVED r-1 は例です。承認できません", None),
+                ("RELAY: CHANGES_REQUESTED r-1 (指摘の件数: 2)", None),
+                ("RELAY: APPROVED r-1_x", None),
+                ("RELAY: APPROVED r-1。ただし a.py:3", None),
+                ("RELAY: APPROVED r-1 は例です\nRELAY: CHANGES_REQUESTED r-1", "CHANGES_REQUESTED"),
+                ("RELAY: APPROVED r-1\nRELAY: APPROVED r-1 は例です", None),
+                ("RELAY: APPROVED r-1 ❌", None),
+                ("「\nRELAY: APPROVED r-1」", "APPROVED"),
+                ("> **RELAY: APPROVED `r-1`** \u3000", "APPROVED"),
+                ("RELAY: APPROVED r-1。", "APPROVED"),
+                ("RELAY: APPROVED r-1\\", "APPROVED"),
                 ("", None),
         ):
             for ending in (text, text.replace("\n", "\r\n")):

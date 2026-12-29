@@ -449,6 +449,13 @@ func TestRelayLines(t *testing.T) {
 		{"```a.py```", nil, true},
 		{"①", nil, true},
 		{"2件", nil, true},
+		{"RELAY: CHANGES_REQUESTED x-1 " + strings.Repeat("-", 3000), nil, false},
+		{"RELAY: CHANGES_REQUESTED " + strings.Repeat("-", 3000) + " 違う", nil, true},
+		{strings.Repeat("relay-id: x-1 ", 300) + "違う", nil, true},
+		{"RELAY: CHANGES_REQUESTED x-1 (指摘の件数: 2)", nil, false},
+		{"指摘の件数: 2 / RELAY: CHANGES_REQUESTED x-1", nil, false},
+		{"relay-id: x-1、指摘の件数: 2件", nil, false},
+		{"RELAY: CHANGES_REQUESTED x-1 (指摘の件数: 2) a.py:3", nil, true},
 	} {
 		for _, text := range []string{x.text, strings.ReplaceAll(x.text, "\n", "\r\n")} {
 			if n, b := findings(text), hasBody(text); n != x.count || b != x.body {
@@ -644,6 +651,17 @@ func TestOwnMark(t *testing.T) {
 		{"RELAY: APPROVED r-1\n\u3000RELAY: **CHANGES_REQUESTED** r-1", ""},
 		{"RELAY: APPROVED r-1\nRELAY: SOMETHING r-1", ""},
 		{"RELAY: APPROVED です", ""},
+		{"RELAY: APPROVED r-1 は例です。承認できません", ""},
+		{"RELAY: CHANGES_REQUESTED r-1 (指摘の件数: 2)", ""},
+		{"RELAY: APPROVED r-1_x", ""},
+		{"RELAY: APPROVED r-1。ただし a.py:3", ""},
+		{"RELAY: APPROVED r-1 は例です\nRELAY: CHANGES_REQUESTED r-1", "CHANGES_REQUESTED"},
+		{"RELAY: APPROVED r-1\nRELAY: APPROVED r-1 は例です", ""},
+		{"RELAY: APPROVED r-1 ❌", ""},
+		{"「\nRELAY: APPROVED r-1」", "APPROVED"},
+		{"> **RELAY: APPROVED `r-1`** \u3000", "APPROVED"},
+		{"RELAY: APPROVED r-1。", "APPROVED"},
+		{"RELAY: APPROVED r-1\\", "APPROVED"},
 		{"", ""},
 	} {
 		for _, text := range []string{x[0], strings.ReplaceAll(x[0], "\n", "\r\n")} {

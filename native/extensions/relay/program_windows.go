@@ -372,12 +372,12 @@ func (p *Program) unclaimed(format string) error {
 // The lines the relay asks for: the number of findings, the mark and the
 // relay-id. Each is compared with a whole line from plain. relay.py has the
 // same rules.
-const listItem = `^[- ]*(?:[0-9①-⑳]{1,3}[- ]*)?` // Its bullet and number.
+const listItem = `(?:[0-9①-⑳]{1,3} ?)?` // Its number in a list.
 
 var (
-	findingsLine = regexp.MustCompile(listItem + `指摘の件数 ?: ?([0-9]{1,6}) ?件?[- ]*$`)
-	askedLine    = regexp.MustCompile(listItem + `(?:RELAY ?: ?[A-Z]+(?: (?i:relay-id) ?:)?(?: [0-9A-Za-z-]+)?|(?i:relay-id) ?:(?: ?[0-9A-Za-z-]+)?)[- ]*$`)
-	markLine     = regexp.MustCompile(listItem + `RELAY ?: ?[A-Z]{3,}`)
+	findingsLine = regexp.MustCompile("^" + listItem + `指摘の件数 ?: ?([0-9]{1,6}) ?件?$`)
+	askedLine    = regexp.MustCompile("^" + listItem + `(?:指摘の件数 ?: ?[0-9]{1,6} ?件?|RELAY ?: ?[A-Z]+(?: (?i:relay-id) ?:)?(?: [0-9A-Za-z-]+)?|(?i:relay-id) ?:(?: ?[0-9A-Za-z-]+)?) ?`)
+	markLine     = regexp.MustCompile("^" + listItem + `RELAY ?: ?[A-Z]{3,}`)
 	fenceLine    = regexp.MustCompile("^[ \\t>]*(?:`{3,}|~{3,})[ \\t]*[0-9A-Za-z_+-]*[ \\t]*$")
 )
 
@@ -400,7 +400,13 @@ func plain(line string) string {
 		}
 		return ' '
 	}, line)
-	return strings.Join(strings.Fields(line), " ")
+	var words []string
+	for _, word := range strings.Fields(line) { // Without rules and bullets, but with the hyphens of a relay-id.
+		if word = strings.Trim(word, "-"); word != "" {
+			words = append(words, word)
+		}
+	}
+	return strings.Join(words, " ")
 }
 
 func replyLines(reply string) []string {
@@ -418,13 +424,25 @@ func findings(reply string) any {
 	return found
 }
 
+// onlyAsked reports whether a line from plain has nothing but such items.
+func onlyAsked(words string) bool {
+	for words != "" {
+		at := askedLine.FindStringIndex(words)
+		if at == nil {
+			return false
+		}
+		words = words[at[1]:]
+	}
+	return true
+}
+
 // hasBody reports whether a reply says anything beside the lines the relay
 // itself asks for: the mark, the number of findings and the relay-id. Such a
 // line with more after it is part of the body.
 func hasBody(reply string) bool {
 	return slices.ContainsFunc(replyLines(reply), func(line string) bool {
 		words := plain(line)
-		return strings.ContainsFunc(words, alnum) && !fenceLine.MatchString(line) && !findingsLine.MatchString(words) && !askedLine.MatchString(words)
+		return strings.ContainsFunc(words, alnum) && !fenceLine.MatchString(line) && !onlyAsked(words)
 	})
 }
 
@@ -571,11 +589,15 @@ func (p *Program) deliver(parent context.Context, cli *CLI, t Target, text strin
 
 var closingMark = regexp.MustCompile("(?m)^[ \\t>*`]*RELAY:[ \\t]*([A-Z_]+)(?:[ \\t]+`?([0-9A-Za-z-]+))?")
 
+// markTail is the decoration that may follow a mark.
+const markTail = " \t\u3000\u00a0*_`~\\|\"'」』）)]】.。"
+
 var known = []string{"READY_FOR_REVIEW", "BLOCKED", "APPROVED", "CHANGES_REQUESTED", "PLANNED", "ANSWERED", "CONSULT", "REPLAN"}
 
 // ownMark is the mark of a relay that starts with the review: the last line
 // that looks like one decides. It is none when it names another request or
-// cannot be read whole. Without a relay-id it has to be the final line.
+// cannot be read whole, and none when anything but decoration follows it.
+// Without a relay-id it has to be the final line.
 func ownMark(reply, id string) string {
 	lines := slices.DeleteFunc(replyLines(reply), func(line string) bool { return strings.TrimSpace(line) == "" })
 	for i, line := range slices.Backward(lines) {
@@ -585,7 +607,7 @@ func ownMark(reply, id string) string {
 		line = strings.TrimSpace(line)
 		m := closingMark.FindStringSubmatch(line)
 		if m == nil || !slices.Contains(known, m[1]) || m[2] != "" && m[2] != id ||
-			m[2] == "" && (i != len(lines)-1 || strings.Trim(line[len(m[0]):], " `*") != "") {
+			m[2] == "" && i != len(lines)-1 || strings.Trim(line[len(m[0]):], markTail) != "" {
 			return ""
 		}
 		return m[1]
