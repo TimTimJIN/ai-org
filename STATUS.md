@@ -1,5 +1,9 @@
 # ai-org 開発状況
 
+更新: 2026-12-30 04:41（Codex ai-org P2-42 照合0441）
+
+P2-42（S・未受入）7bb7f97。子 outputs/gate.ps1 -Native <repo>\native で模擬予約に編集権ID・試行ディレクトリ名・段階を記録し正規Recover記録と照合。正常6/6一致。記録欠落・紐付け欠落・別ID・別試行・別段階・破損は36/36照合拒否、別プロセス再診断も拒否、ロック・予約保持（binding.txt）。照合のみで解除不可。04:41 review-display off、Gemini未依頼、Claude未審査。本体未統合。次は重複キー・大文字小文字違いの曖昧な記録を拒否する試験。
+
 更新: 2026-12-30 04:26（Codex ai-org P2-42 回復0426）
 
 P2-42（S・未受入）49f4291。子 outputs/gate.ps1 -Native <repo>\native で隔離した模擬案件の編集権と診断ロックを照合。両段階で異常終了後、誤った編集権IDの拒否・正規Recover成功・後任取得後の旧ID再利用拒否の各時点で再診断18/18拒否、呼出し0、同一ロック・予約を保持。12項目各3/3合格（recover-gate.txt）。04:26 review-display off、Gemini未依頼、Claude未審査。本体未統合・実案件の復旧なし。次は復旧記録と診断試行の対応が欠けた場合・別試行の場合の解除拒否を隔離検証。
@@ -27,7 +31,3 @@ P2-42（S・未受入）518b677。子 outputs/gate.ps1 -Native <repo>\native で
 更新: 2026-12-30 02:57（Codex ai-org P2-42 受入照合0256）
 
 P2-42（S・未受入）3c86fd5。子 outputs/acceptance.md に受入条件を照合。acceptance.ps1 -Native <repo>\native の新試験が3/3失敗。停止未確認の予約が残っても diagnose 再試行で模擬呼出し各1回（期待0）。実起動・実復旧なし。02:57 review-display off、Gemini未依頼、Claude未審査。次は子で一時ディレクトリ間の遮断と正常終了後の再試行を対照。本体未変更。
-
-更新: 2026-12-30 02:42（Codex ai-org P2-42 直前交代0241）
-
-P2-42（S・未受入）eb2d117 と子 outputs/pause_windows_test.go。duringSuccessorSwapLate・issuePauseSuccessorSwapLate 各3/3で事前点検通過後、模擬復旧直前に同じ停止世代で第三者へ交代。旧承認を拒否、第三者の編集権を維持。返却後の再試行も復旧記録1件不変・許可発行0。子 pause.ps1 -Native <repo>\native 20試験各3回合格。02:41 review-display off、Gemini未依頼、Claude未審査。本体未統合・実復旧なし。次はTASKの受入条件と隔離試験を照合し、本体統合に必要な未検証点を絞る。
