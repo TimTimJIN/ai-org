@@ -179,6 +179,76 @@ class RelayTests(unittest.TestCase):
             self.review_first(FakeAI(CLAUDE, []), codex)
         self.assertEqual(codex.received, [])
 
+    def test_review_first_checks_the_edit_right_before_every_new_conversation(self):
+        def keep_claim(ai):
+            CaseEditing(self.store, self.case_id).acquire(ai.side + " relay run1")
+        # 修正担当が編集権を返さずに READY を返した。
+        changes, ready = f"b\nRELAY: {CHANGES}", f"a\nRELAY: {READY}"
+        claude, codex = FakeAI(CLAUDE, [ready], on_send=keep_claim), FakeAI(CODEX, [changes])
+        with self.assertRaisesRegex(RelayStopped, "Claude Code relay run1 が編集権を持ったまま"):
+            self.review_first(claude, codex)
+        self.assertEqual((len(claude.received), len(codex.received)), (1, 1))
+
+    def test_review_first_does_not_ask_the_fixer_while_somebody_holds_the_edit_right(self):
+        def other(_ai):
+            CaseEditing(self.store, self.case_id).acquire("別の会話")
+        claude = FakeAI(CLAUDE, [])
+        with self.assertRaisesRegex(RelayStopped, "別の会話 が編集権を持ったまま"):
+            self.review_first(claude, FakeAI(CODEX, [f"b\nRELAY: {CHANGES}"], on_send=other))
+        self.assertEqual(claude.received, [])
+
+    def test_review_first_lets_a_declined_question_keep_the_edit_right(self):
+        editing = CaseEditing(self.store, self.case_id)
+        claims = []
+
+        def work(ai):
+            if len(ai.received) == 1:
+                claims.append(editing.acquire("Claude Code relay run1"))
+            else:
+                editing.release(claims[0])
+        claude = FakeAI(CLAUDE, ["質問\nRELAY: CONSULT", f"直した\nRELAY: {READY}"], on_send=work)
+        codex = FakeAI(CODEX, [f"b\nRELAY: {CHANGES}", f"よい\nRELAY: {APPROVED}"])
+        self.review_first(claude, codex, keep_roles=True)
+        self.assertEqual((len(claude.received), len(codex.received)), (2, 2))
+
+    def test_review_first_stops_when_a_conversation_cannot_go_on(self):
+        class Lost(FakeAI):
+            session = None
+
+            def new_conversation(self):
+                self.session = None
+        changes, question = f"b\nRELAY: {CHANGES}", "質問\nRELAY: CONSULT"
+        claude, codex = Lost(CLAUDE, [question]), FakeAI(CODEX, [changes])
+        with self.assertRaisesRegex(RelayStopped, "会話ID"):
+            self.review_first(claude, codex)
+        self.assertEqual(len(claude.received), 1)
+        codex = Lost(CODEX, [question])
+        with self.assertRaisesRegex(RelayStopped, "会話ID"):
+            self.review_first(FakeAI(CLAUDE, []), codex)
+        self.assertEqual(len(codex.received), 1)
+
+    def test_requests_name_commands_that_exist(self):
+        def commands(side):
+            run = self.relay(FakeAI(CLAUDE, []), FakeAI(CODEX, []))
+            other = CODEX if side == CLAUDE else CLAUDE
+            return run.header(side, "implementer", other, 1) + run.work_steps(side, other)
+        for side in (CLAUDE, CODEX):  # データフォルダーに作業コマンドがなければ、中継と同じ版のものを使う。
+            text = commands(side)
+            self.assertEqual(text.count((relay.HOME / "hub" / "ai_org.py").as_posix()), 3)
+            self.assertNotIn(str(self.store.root.parent), text.replace(str(self.store.root), ""))
+        self.assertTrue((relay.HOME / "hub" / "ai_org.py").is_file())
+        (self.store.root.parent / "ai_org.exe").touch()
+        path = (self.store.root.parent / "ai_org.exe").as_posix()
+        for side in (CLAUDE, CODEX):
+            text = commands(side)
+            for command in ("status", "start", "finish"):
+                self.assertRegex(text, re.escape(path) + f"'? {command} --case {self.case_id}")
+            self.assertNotIn("ai_org.py", text)
+        # Claude Code は Bash、Codex は PowerShell。
+        self.assertEqual(relay.shell_command(CLAUDE, Path("C:/a b/it's.exe")), "'C:/a b/it'\\''s.exe'")
+        self.assertEqual(relay.shell_command(CODEX, Path("C:/a b/it's.exe")), "& 'C:/a b/it''s.exe'")
+        self.assertEqual(relay.shell_command(CODEX, Path("C:/AI駆動×AI駆動/a.exe")), "C:/AI駆動×AI駆動/a.exe")
+
     def test_kept_roles_still_need_the_returned_edit_right(self):
         ready, approved = f"実装\nRELAY: {READY}", f"よい\nRELAY: {APPROVED}"
         self.relay(FakeAI(CLAUDE, [ready]), FakeAI(CODEX, [approved]), keep_roles=True).run("x")
@@ -202,8 +272,10 @@ class RelayTests(unittest.TestCase):
         project, report = self.root / "p", self.root / "report.md"
         project.mkdir()
         git("init", "-q")
-        for name in ("one", "two"):
-            git("commit", "-q", "--allow-empty", "-m", name)
+        for name, change in (("one", ""), ("two", "a"), ("undone", ""), ("again", "a")):
+            (project / "file").write_text("x" + change, encoding="utf-8")
+            git("add", "file")
+            git("commit", "-q", "-m", name)
         first, head = git("rev-parse", "HEAD~1"), git("rev-parse", "HEAD")
         other = git("commit-tree", "HEAD^{tree}", "-m", "other")
         report.write_text("\ufeff元の報告\n", encoding="utf-8")
@@ -235,10 +307,23 @@ class RelayTests(unittest.TestCase):
                            (["--mode", "cli", "--task", "x", *good[4:]], "一緒に"),
                            ([*good[:5], str(empty)], "報告が空"),
                            ([*good[:3], "none", *good[4:]], "ありません"), ([*good[:3], "", *good[4:]], "ありません"),
-                           ([*good[:3], other, *good[4:]], "HEAD より前"), ([*good[:3], head, *good[4:]], "変更がありません")):
+                           ([*good[:3], other, *good[4:]], "HEAD より前"), ([*good[:3], head, *good[4:]], "変更がありません"),
+                           ([*good[:3], "HEAD~2", *good[4:]], "変更がありません")):  # コミットはあるが、中身は同じ
             code, out, err, received = call(*args)
             self.assertEqual((code, received), (1, []), args)
             self.assertIn(text, err, args)
+        git("commit", "-q", "--allow-empty", "-m", "empty")
+        code, out, err, received = call(*good)
+        self.assertEqual((code, received), (1, []))
+        self.assertIn("変更がありません", err)
+        # Git が中身を読めないときは、差分があることにしない。
+        tree = git("rev-parse", "HEAD~2^{tree}")
+        lost = project / ".git" / "objects" / tree[:2] / tree[2:]
+        lost.chmod(0o600)
+        lost.unlink()
+        code, out, err, received = call(*good[:3], "HEAD~2", *good[4:])
+        self.assertEqual((code, received), (1, []))
+        self.assertIn("確かめられません", err)
 
     def test_cumulative_limit_before_send(self):
         claude = FakeAI(CLAUDE, [f"試験\nRELAY: {READY}"])
@@ -546,6 +631,25 @@ class CliAdapterTests(unittest.TestCase):
         self.assertNotIn("acceptEdits", second)
         self.assertEqual(second[second.index("--resume") + 1], "s1")
         self.assertEqual(self.calls[0][1], "実装して")  # 依頼は標準入力で渡す
+
+    def test_unusable_conversation_id_is_not_kept(self):
+        for session in (None, "", "--last", 5, "a b"):
+            def runner(cmd, **_kwargs):
+                return subprocess.CompletedProcess(cmd, 0, json.dumps({"result": "x", "session_id": session}), "")
+            cli = CliAdapter(CLAUDE, ".", [], runner=runner)
+            with mock.patch.object(relay, "find_exe", return_value="claude"):
+                cli.send("x", "reviewer")
+            self.assertIsNone(cli.session, session)
+
+    def test_reviewer_may_run_the_status_command(self):
+        seen = []
+
+        def runner(cmd, **_kwargs):
+            seen.append(cmd)
+            return subprocess.CompletedProcess(cmd, 0, json.dumps({"result": "x", "session_id": "s"}), "")
+        with mock.patch.object(relay, "find_exe", return_value="claude"):
+            CliAdapter(CLAUDE, ".", [], runner=runner, status="C:/d/ai_org.exe status").send("x", "reviewer")
+        self.assertIn("Bash(C:/d/ai_org.exe status:*)", seen[0])
 
     def test_new_conversation_does_not_resume(self):
         for side in (CLAUDE, CODEX):

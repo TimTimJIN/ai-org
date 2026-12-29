@@ -128,7 +128,8 @@ func unreadConfig(e error) bool {
 // Head is the commit checked out in dir.
 func Head(dir string) (string, error) { return git(dir, "rev-parse", "HEAD") }
 
-// ReviewBase is the full name of commit, which must come before HEAD.
+// ReviewBase is the full name of commit, which must come before HEAD
+// and hold other files.
 func ReviewBase(dir, commit string) (string, error) {
 	base, err := git(dir, "rev-parse", "--verify", "--quiet", "--end-of-options", commit+"^{commit}")
 	if strings.TrimSpace(commit) == "" || err != nil || base == "" {
@@ -137,11 +138,17 @@ func ReviewBase(dir, commit string) (string, error) {
 	if _, err = git(dir, "merge-base", "--is-ancestor", base, "HEAD"); err != nil {
 		return "", errors.New("--review-from のコミットは、HEAD より前のコミットを指定してください。")
 	}
-	head, err := Head(dir)
-	if err == nil && head == base {
-		err = errors.New("--review-from のコミットから HEAD までに変更がありません。変更をコミットし、その前のコミットを指定してください。")
+	// Another commit can hold the same files: an empty one, or one that undoes.
+	var trees [2]string
+	for i, name := range []string{base, "HEAD"} {
+		if trees[i], err = git(dir, "rev-parse", "--verify", "--quiet", "--end-of-options", name+"^{tree}"); err != nil || trees[i] == "" {
+			return "", errors.New("--review-from のコミットから HEAD までの変更を、git で確かめられません。")
+		}
 	}
-	return base, err
+	if trees[0] == trees[1] {
+		return "", errors.New("--review-from のコミットから HEAD までに変更がありません。変更をコミットし、その前のコミットを指定してください。")
+	}
+	return base, nil
 }
 
 func decode(b []byte) (project, error) {

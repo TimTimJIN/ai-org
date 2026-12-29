@@ -196,8 +196,6 @@ func (p *Program) round(ctx context.Context, n int, task, previous string) (plan
 	base := p.Base
 	if base == "" {
 		base = p.Head()
-	} else if err = p.unclaimed("%s が編集権を持っています。返してから、レビューを始めてください。"); err != nil {
-		return plan, err
 	}
 	p.log("round", map[string]any{"round": n, "implementer": plan.Implementer, "reviewer": plan.Reviewer, "base": base})
 	target, why := r.first(), "チャットの AI が用意されていないので、計画を省いて実装から始める。"
@@ -232,6 +230,9 @@ func (p *Program) round(ctx context.Context, n int, task, previous string) (plan
 			return plan, fmt.Errorf("1ラウンドの送信が上限（%d 通）に達しました。人の判断を待ちます。", maxHops)
 		}
 		if p.Base != "" {
+			if err = p.ready(target, renewed); err != nil {
+				return plan, err
+			}
 			if renewed {
 				p.Sides[target.Endpoint].session = ""
 			}
@@ -328,6 +329,22 @@ func (p *Program) route(t Target, why string) {
 	if p.Base == "" {
 		fmt.Fprintln(p.Out, "[ai-org relay] "+text)
 	}
+}
+
+// ready makes sure that the next request of a relay that begins with the review
+// leaves no claim behind.
+func (p *Program) ready(t Target, renewed bool) error {
+	if err := p.stop(false); err != nil {
+		return err
+	}
+	if !renewed && p.Sides[t.Endpoint].session == "" {
+		return errors.New(agentNames[t.Endpoint] + " の返答に会話IDがなく、同じ会話を続けられないので、次の依頼を送らずに止めました。" +
+			"その会話が編集権を持ったままかもしれません。確認してください。")
+	}
+	if !renewed && t.Step == "implement" {
+		return nil // Its question was declined, so it may still hold the claim.
+	}
+	return p.unclaimed("%s が編集権を持ったままなので、次の依頼を送らずに止めました。編集権を返してから、レビューから始め直してください。")
 }
 
 // unclaimed fails, naming the holder, while anybody holds the claim.

@@ -134,7 +134,7 @@ def findings(text):
 
 
 def review_base(project, commit):
-    """レビューの起点を確かめ、全桁のコミットIDにする。HEAD までに変更のコミットがなければ止める。"""
+    """レビューの起点を確かめ、全桁のコミットIDにする。HEAD までに中身の変更がなければ止める。"""
     def git(*args):
         return subprocess.run(["git", "-C", str(project), *args], capture_output=True, text=True, encoding="utf-8", errors="replace")
     found = git("rev-parse", "--verify", "--quiet", "--end-of-options", f"{commit}^{{commit}}")
@@ -143,9 +143,29 @@ def review_base(project, commit):
         raise RelayStopped("--review-from のコミットが作業フォルダーにありません。")
     if git("merge-base", "--is-ancestor", base, "HEAD").returncode:
         raise RelayStopped("--review-from のコミットは、HEAD より前のコミットを指定してください。")
-    if git("rev-parse", "HEAD").stdout.strip() == base:
+    # コミットが違っても、中身は同じことがある（空のコミット、取り消した変更）。
+    trees = [git("rev-parse", "--verify", "--quiet", "--end-of-options", f"{name}^{{tree}}") for name in (base, "HEAD")]
+    if any(tree.returncode or not tree.stdout.strip() for tree in trees):
+        raise RelayStopped("--review-from のコミットから HEAD までの変更を、git で確かめられません。")
+    if trees[0].stdout == trees[1].stdout:
         raise RelayStopped("--review-from のコミットから HEAD までに変更がありません。変更をコミットし、その前のコミットを指定してください。")
     return base
+
+
+def shell_command(side, program):
+    """依頼文に書く実行ファイルの呼び方（Go 版と同じ）。Claude Code は Bash、Codex は PowerShell で実行する。"""
+    path = Path(program).as_posix()
+    if not any(c in " '\"$`&;(){}[]!,@#%^=~" for c in path):
+        return path
+    return "& '" + path.replace("'", "''") + "'" if side == CODEX else "'" + path.replace("'", "'\\''") + "'"
+
+
+def org_command(side, home, data):
+    """依頼文に書く作業コマンド。データフォルダーの ai_org.exe（使う版を呼ぶ）。なければ、中継と同じ版の ai_org.py。"""
+    program = Path(data) / "ai_org.exe"
+    if program.is_file():
+        return shell_command(side, program)
+    return "python " + shell_command(side, Path(home) / "hub" / "ai_org.py").removeprefix("& ")
 
 
 def slug(side):
@@ -241,13 +261,20 @@ def classify(error):
 class CliAdapter:
     """1つの AI との会話（2通目以降は同じ会話の続き）。権限は役割ごとに毎回指定する。"""
 
-    def __init__(self, side, project, writable_dirs, timeout=3600, runner=subprocess.run, unattended=False):
+    def __init__(self, side, project, writable_dirs, timeout=3600, runner=subprocess.run, unattended=False,
+                 status=None):
+        self.status = status  # 停止の確認のコマンド（Claude のレビュー担当に許す）
         self.side, self.project, self.writable_dirs = side, Path(project), [str(d) for d in writable_dirs]
         self.timeout, self.runner, self.session, self.unattended = timeout, runner, None, unattended
 
     def new_conversation(self):
         """次の1通を、履歴のない新しい会話で送る。"""
         self.session = None
+
+    def remember(self, session):
+        """続けられる会話のIDだけを覚える（オプションと読まれうる値は使わない）。"""
+        if isinstance(session, str) and re.fullmatch(r"[0-9A-Za-z][0-9A-Za-z_-]{0,127}", session):
+            self.session = session
 
     def describe(self):
         return f"{self.side}（CLI{'・無人モード' if self.unattended else ''}）"
@@ -277,7 +304,7 @@ class CliAdapter:
             else:
                 # 読み取りの道具だけ。利用者の設定（settings.json）の許可も合わさるので、完全な強制ではない（README）。
                 cmd += ["--allowedTools", "Read", "Glob", "Grep", "Bash(git diff:*)", "Bash(git log:*)", "Bash(git show:*)",
-                        "Bash(git status:*)"]
+                        "Bash(git status:*)"] + ([f"Bash({self.status}:*)"] if self.status else [])
                 disallowed += ["Edit", "Write", "NotebookEdit"]
             if self.unattended:
                 # コネクター・プラグインの MCP を読まない（空の設定だけ）。ウェブの取得・検索も渡さない。
@@ -293,7 +320,7 @@ class CliAdapter:
             except ValueError as error:
                 raise RelayStopped(f"Claude の出力を読めません：{result.stderr.strip()[:300]}") from error
             self.record_usage(data.get("usage"))
-            self.session = data.get("session_id") or self.session
+            self.remember(data.get("session_id"))
             if data.get("is_error"):
                 raise RelayStopped(f"Claude がエラーを返しました：{str(data.get('result'))[:300]}")
             return str(data.get("result") or "")
@@ -321,7 +348,7 @@ class CliAdapter:
                     if isinstance(event, dict) and event.get("type") == "turn.completed":
                         self.record_usage(event.get("usage"))
                 if '"thread.started"' in line:
-                    self.session = json.loads(line).get("thread_id") or self.session
+                    self.remember(json.loads(line).get("thread_id"))
             if not out.is_file():
                 errors = [line for line in result.stdout.splitlines() if '"error"' in line]
                 raise RelayStopped("Codex が返答しませんでした：" + (errors[-1][:300] if errors else result.stderr.strip()[-300:]))
@@ -774,7 +801,7 @@ class Relay:
                 f"あなたは {side} で、この案件の{name}です（相手は {other}）。このメッセージは中継プログラムが送っています。\n"
                 f"案件ID: {self.case_id}\n案件フォルダー: {self.case}\n作業フォルダー: {self.project}\n"
                 "人が案件画面からいつでも止められます。作業の区切りで "
-                f"`python \"{self.data / 'ai_org.py'}\" status --case {self.case_id}` を確認し、"
+                f"`{self.org(side)} status --case {self.case_id}` を確認し、"
                 "停止中なら新しい作業を始めず、最後の行に RELAY: BLOCKED と書いて止まってください。\n"
                 "返答の最後の行には、指定した印（RELAY: で始まる行）を1つだけ書いてください。\n"
                 "作業の途中で別の視点がほしいときは、本文に質問を書き、最後の行を `RELAY: CONSULT` にすると、"
@@ -810,19 +837,22 @@ class Relay:
     def agent(self, side):
         return f"{side} relay {self.run_id}"
 
+    def org(self, side):
+        return org_command(side, self.home, self.data)
+
     def finish_command(self, side):
         # --turn-done は付けない：担当の入れ替えは、レビューで承認されたときに中継が行う（1ラウンド2往復で済む）。
         token = self.token_file(side)
         if (self.project / ".ai-org.json").is_file():
             return (f"python \"{self.home / 'extensions' / 'dev' / 'dev.py'}\" finish --project \"{self.project}\" "
                     f"--token-file \"{token}\"")
-        return f"python \"{self.data / 'ai_org.py'}\" finish --case {self.case_id} --token-file \"{token}\""
+        return f"{self.org(side)} finish --case {self.case_id} --token-file \"{token}\""
 
     def work_steps(self, side, other):
         """実装・修正の共通の手順。編集権を取り、作業し、記録してから返す（レビューの間は誰も書き込まない）。"""
         token = self.token_file(side)
         return ("## 手順\n"
-                f"1. 書き込みの前に `python \"{self.data / 'ai_org.py'}\" start --case {self.case_id} "
+                f"1. 書き込みの前に `{self.org(side)} start --case {self.case_id} "
                 f"--agent \"{self.agent(side)}\" --token-file \"{token}\"` を実行する。"
                 "止められたら書き込まず、BLOCKED で理由を書く。\n"
                 "2. 案件の AGENTS.md・STATUS.md と作業フォルダーの AGENTS.md（あれば）に従って作業し、検証する。\n"
@@ -884,6 +914,20 @@ class Relay:
         result = subprocess.run(["git", "-C", str(self.project), "rev-parse", "HEAD"], capture_output=True, text=True)
         return result.stdout.strip() or "HEAD"
 
+    def ready_to_send(self, endpoint, step, renewed):
+        """レビューから始める中継：1通ごとに、編集権が取り残されないことを確かめてから送る。"""
+        self.should_stop()
+        if not renewed and getattr(self.adapters[endpoint], "session", True) is None:
+            raise RelayStopped(f"{router.label(endpoint)} の返答に会話IDがなく、同じ会話を続けられないので、次の依頼を送らずに止めました。"
+                               "その会話が編集権を持ったままかもしれません。確認してください。")
+        if not renewed and step == IMPLEMENT:
+            return  # 相談を断って聞き直す相手は、編集権を持ったままでよい。
+        with self.editing.guard():
+            owner = self.editing.current()
+        if owner is not None:
+            raise RelayStopped(f"{owner['agent']} が編集権を持ったままなので、次の依頼を送らずに止めました。"
+                               "編集権を返してから、レビューから始め直してください。")
+
     def route(self, decision):
         """規則が決めた行き先と理由を記録・表示する（人が後から追えるように）。"""
         self.log("route", step=decision.step, to=router.label(decision.endpoint) if decision.endpoint else "",
@@ -907,11 +951,6 @@ class Relay:
             raise RelayStopped(roles["warning"])
         implementer, reviewer = ROLE_PLANS[roles["plan"]]
         base = self.review_from or self.head()
-        if self.review_from:
-            with self.editing.guard():
-                owner = self.editing.current()
-            if owner is not None:
-                raise RelayStopped(f"編集権を {owner['agent']} が持っています。返してから、レビューを始めてください。")
         self.log("round", round=round_no, implementer=implementer, reviewer=reviewer, base=base)
         state = RoundState(implementer, reviewer, available=set(self.adapters), plan_first=self.plan_first,
                            keep_roles=self.keep_roles)
@@ -930,6 +969,7 @@ class Relay:
             endpoint, step = decision.endpoint, decision.step
             if self.review_from:
                 notes = [note] if note else []
+                self.ready_to_send(endpoint, step, last_step != step)
                 if last_step != step:  # 相談を断って聞き直すときだけ、同じ会話を続ける。
                     if hasattr(self.adapters[endpoint], "new_conversation"):
                         self.adapters[endpoint].new_conversation()
@@ -1022,7 +1062,8 @@ def build_adapters(args, store, case_id):
         tokens = Path(tempfile.gettempdir()) / "ai-org"
         tokens.mkdir(exist_ok=True)
         writable = [Path(args.project), store.folder(case_id), tokens]
-        return {side: CliAdapter(side, args.project, writable, timeout=args.turn_minutes * 60, unattended=args.unattended)
+        return {side: CliAdapter(side, args.project, writable, timeout=args.turn_minutes * 60, unattended=args.unattended,
+                                 status=org_command(side, HOME, store.root.parent) + " status")
                 for side in (CLAUDE, CODEX)}
     wait = args.turn_minutes * 60
     switch = not args.no_switch

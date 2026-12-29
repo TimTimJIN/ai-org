@@ -235,12 +235,25 @@ func TestRelayProgramArguments(t *testing.T) {
 	repo, report, empty := t.TempDir(), filepath.Join(project, "report.md"), filepath.Join(project, "empty.md")
 	putFile(t, report, "\ufeff実装した\n")
 	putFile(t, empty, "\ufeff\n")
-	for _, args := range [][]string{{"init", "-q"}, {"commit", "-q", "--allow-empty", "-m", "one"}, {"branch", "side"}, {"commit", "-q", "--allow-empty", "-m", "two"},
-		{"checkout", "-q", "side"}, {"commit", "-q", "--allow-empty", "-m", "other"}, {"checkout", "-q", "-"}} {
-		if out, err := exec.Command("git", append([]string{"-C", repo, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false", "-c", "core.hooksPath=" + filepath.Join(repo, "none")}, args...)...).CombinedOutput(); err != nil {
+	git := func(args ...string) string {
+		out, err := exec.Command("git", append([]string{"-C", repo, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false", "-c", "core.hooksPath=" + filepath.Join(repo, "none")}, args...)...).CombinedOutput()
+		if err != nil {
 			t.Fatal(err, string(out))
 		}
+		return strings.TrimSpace(string(out))
 	}
+	git("init", "-q")
+	for i, text := range []string{"x", "xa", "x", "xa"} { // The third undoes the second.
+		putFile(t, filepath.Join(repo, "file"), text)
+		git("add", "file")
+		git("commit", "-q", "-m", "change")
+		if i == 0 {
+			git("branch", "side")
+		}
+	}
+	git("checkout", "-q", "side")
+	git("commit", "-q", "--allow-empty", "-m", "other")
+	git("checkout", "-q", "-")
 	for _, x := range []struct {
 		args []string
 		text string
@@ -260,6 +273,7 @@ func TestRelayProgramArguments(t *testing.T) {
 		{[]string{"--review-from", "HEAD~1", "--report-file", report, "--keep-roles", "--project", repo}, "実行ファイルが見つかりません"},
 		{[]string{"--review-from", "", "--report-file", report, "--project", repo}, "作業フォルダーにありません"},
 		{[]string{"--review-from", "HEAD", "--report-file", report, "--project", repo}, "変更がありません"},
+		{[]string{"--review-from", "HEAD~2", "--report-file", report, "--project", repo}, "変更がありません"},
 		{[]string{"--review-from", "side", "--report-file", report, "--project", repo}, "HEAD より前"},
 		{[]string{"--next", "--project", filepath.Join(project, "none")}, "作業フォルダーがありません"},
 	} {
@@ -274,6 +288,21 @@ func TestRelayProgramArguments(t *testing.T) {
 		if err == nil || !strings.Contains(err.Error(), x.text) || json.Unmarshal(b, &r) != nil || r.Outcome != "stopped" || r.Kind != "error" || r.Run != nil || r.Reason != err.Error() {
 			t.Error(x.args, err, string(b))
 		}
+	}
+	from := func() error {
+		return relayProgram(t.Context(), append(slices.Clone(base), "--review-from", "HEAD~1", "--report-file", report, "--project", repo), io.Discard)
+	}
+	git("commit", "-q", "--allow-empty", "-m", "empty")
+	if err := from(); err == nil || !strings.Contains(err.Error(), "変更がありません") {
+		t.Error("empty commit", err)
+	}
+	git("reset", "-q", "--hard", "HEAD~1")
+	tree := git("rev-parse", "HEAD~1^{tree}")
+	if err := os.Remove(filepath.Join(repo, ".git", "objects", tree[:2], tree[2:])); err != nil {
+		t.Fatal(err)
+	}
+	if err := from(); err == nil || !strings.Contains(err.Error(), "確かめられません") {
+		t.Error("unreadable commit", err)
 	}
 	if relayProgram(t.Context(), []string{"stop"}, io.Discard) != errArguments {
 		t.Error("unknown command")

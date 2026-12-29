@@ -260,6 +260,71 @@ func TestProgramReviewFirst(t *testing.T) {
 	}
 }
 
+// The claim has to be back before a new conversation, and only the one that
+// holds it may go on.
+func TestProgramReviewFirstClaims(t *testing.T) {
+	const changes, question = "b\nRELAY: CHANGES_REQUESTED {id}", "質問\nRELAY: CONSULT {id}"
+	const ready, approved = "a\nRELAY: READY_FOR_REVIEW {id}", "よい\nRELAY: APPROVED {id}"
+	claim := func(f *fakeRelay, by, name string) {
+		f.during = func(side string, _ context.Context) error {
+			if side == by {
+				f.manager(func(m *editing.Manager) { m.Acquire(name) })
+			}
+			return nil
+		}
+	}
+	lose := func(f *fakeRelay, side string) {
+		send := f.Sides[side].Run
+		f.Sides[side].Run = func(ctx context.Context, dir string, argv, env []string, input string, out, problems io.Writer) error {
+			var b bytes.Buffer
+			err := send(ctx, dir, argv, env, input, &b, problems)
+			out.Write(bytes.ReplaceAll(b.Bytes(), []byte(`"session_id":"s"`), []byte(`"session_id":""`)))
+			return err
+		}
+	}
+	for name, x := range map[string]struct {
+		claude, codex []string
+		set           func(*fakeRelay)
+		text          string
+		sent          int
+	}{
+		"fixer keeps it":       {[]string{ready}, []string{changes}, func(f *fakeRelay) { claim(f, claudeSide, "Claude Code relay x") }, "Claude Code relay x が編集権を持ったまま", 2},
+		"another takes it":     {nil, []string{changes}, func(f *fakeRelay) { claim(f, codexSide, "別の会話") }, "別の会話 が編集権を持ったまま", 1},
+		"fixer cannot go on":   {[]string{question}, []string{changes}, func(f *fakeRelay) { lose(f, claudeSide) }, "会話ID", 2},
+		"reviewer cannot, too": {nil, []string{question}, func(f *fakeRelay) {}, "会話ID", 1},
+	} {
+		f := newRelay(t, x.claude, x.codex)
+		f.Base, f.Report = "start1", "元の報告"
+		x.set(f)
+		if err := f.Run(t.Context(), ""); err == nil || !strings.Contains(err.Error(), x.text) || len(f.prompts) != x.sent || f.exists("RUNNING") || f.exists("STOP") {
+			t.Error(name, err, len(f.prompts))
+		}
+	}
+
+	f := newRelay(t, []string{question, ready}, []string{changes, approved})
+	f.Base, f.Report, f.KeepRoles = "start1", "元の報告", true
+	token := ""
+	f.during = func(side string, _ context.Context) error {
+		if side == claudeSide {
+			f.manager(func(m *editing.Manager) {
+				var err error
+				if token == "" {
+					token, err = m.Acquire("Claude Code relay x")
+				} else {
+					err = m.Release(token)
+				}
+				if err != nil {
+					t.Error(err)
+				}
+			})
+		}
+		return nil
+	}
+	if err := f.Run(t.Context(), ""); err != nil || len(f.prompts) != 4 {
+		t.Error(err, len(f.prompts))
+	}
+}
+
 func TestProgramKeepsRoles(t *testing.T) {
 	for _, held := range []bool{false, true} {
 		f := newRelay(t, []string{"a\nRELAY: READY_FOR_REVIEW {id}"}, []string{"b\nRELAY: APPROVED {id}"})

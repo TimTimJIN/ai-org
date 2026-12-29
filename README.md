@@ -54,9 +54,9 @@ ChatGPT向けMCP拡張を `extensions/mcp/` に追加しました。OAuth/PKCE�
 基盤の手順（work-state → claim → confirm-direction → 作業 → STATUS 更新 → release）を1つずつのコマンドにした。
 本人確認はトークンファイルで行う。トークンファイルは会話ごとに別の場所に置き、作業中だけ保持し、中身を表示・転記しない。
 
-データフォルダーは `AI_ORG_DATA`、なければ利用者の設定（`%USERPROFILE%\.ai-org\config.json` の `data`）で決まる。どちらもなければ、データフォルダーの中継（`python <データフォルダー>\ai_org.py …`、案件フォルダーからは `python ../../ai_org.py …`）を使う。
+データフォルダーは `AI_ORG_DATA`、なければ利用者の設定（`%USERPROFILE%\.ai-org\config.json` の `data`）で決まる。どちらもなければ、データフォルダーの作業コマンド（`<データフォルダー>\ai_org.exe …`、案件フォルダーからは `..\..\ai_org.exe …`）を使う。
 
-| いつ | コマンド（`python ai_org.py …`） |
+| いつ | コマンド（`<データフォルダー>\ai_org.exe …`） |
 | --- | --- |
 | 作業の前 | `start --case <案件ID> --agent "<担当とセッション名>" [--token-file <パス>]`：停止中・他の会話が保持中なら止まる。claim し、再開済みの案件なら方針確認を記録し、方針と担当予定（今回の実装担当・レビュー担当）を表示する。担当予定でレビュー担当になっている AI が start すると注意を出す（止めはしない） |
 | 途中 | `status --case <案件ID> [--token-file <パス>]` |
@@ -115,7 +115,7 @@ ChatGPT向けMCP拡張を `extensions/mcp/` に追加しました。OAuth/PKCE�
 
 - `dev_roots` の下で、案件と結び付いていない（`.ai-org.json` がない）リポジトリへの書き込み（Claude Code）とコミット・push（git フック）を止める。`exclude` の下と、`dev_roots` の外には効かない。
 - 案件の確定（画面なし）：`python <使う版>/hub/workspace_hub.py confirm-draft --draft <下書きID> --agent "<担当名>" [--plan claude-implements|codex-implements] [--no-alternate]`。受信箱の下書きを、内容を変えずにそのまま案件にする（担当予定の既定は画面と同じ）。MCP 経由で登録された下書きも確定できる（利用者の方針：ai-org は主に Claude・ChatGPT から操作し、画面は主に一時停止に使う）。ChatGPT などからは MCP の `confirm_case` で確定する（`docs/MCP.md`）。確定した担当名は TASK.json の `confirmed_by` に残る（ROLES.json の `changed_by` は担当予定の保存や交互の入れ替えで上書きされる）。
-- 新しい開発の始め方：下書きを受信箱に置く → AI が confirm-draft（ChatGPT などは MCP の confirm_case）で確定（案件画面でも確定できる） → `ai_org.py start` → `python <使う版>/extensions/dev/dev.py register --project <リポジトリ> --case <案件ID> --token-file <パス> [--status-file STATUS.md] [--check-json "[…]"]`。register は、その案件の編集権を持つ会話だけが行え、既存の `.ai-org.json` は上書きしない。
+- 新しい開発の始め方：下書きを受信箱に置く → AI が confirm-draft（ChatGPT などは MCP の confirm_case）で確定（案件画面でも確定できる） → `ai_org.exe start` → `python <使う版>/extensions/dev/dev.py register --project <リポジトリ> --case <案件ID> --token-file <パス> [--status-file STATUS.md] [--check-json "[…]"]`。register は、その案件の編集権を持つ会話だけが行え、既存の `.ai-org.json` は上書きしない。
 - 全リポジトリに効かせるには、git の共通設定 `core.hooksPath` を `<使う版>/extensions/dev/githooks` に、Claude Code のユーザー設定に編集前フックを入れる。いずれも利用者の設定の変更なので、項目ごとに利用者の確認を得る（`docs/MIGRATION.md` の段階3）。
 
 ### 防げない範囲
@@ -145,7 +145,7 @@ Claude と Codex に、実装とレビューを自動で交互に依頼する。
 
 1ラウンドの流れ（担当は案件の担当予定 ROLES.json に従う。計画のあと、承認まで指摘がなければ、送るのは実装担当とレビュー担当に1通ずつ）：
 
-1. 実装担当：`ai_org.py start` で編集権を取り、実装・検証・コミット（push はしない）、STATUS を「レビュー待ち」に更新、`finish`（`--turn-done` なし）で編集権を返す → `RELAY: READY_FOR_REVIEW`
+1. 実装担当：`ai_org.exe start` で編集権を取り、実装・検証・コミット（push はしない）、STATUS を「レビュー待ち」に更新、`finish`（`--turn-done` なし）で編集権を返す → `RELAY: READY_FOR_REVIEW`
 2. レビュー担当：読み取りだけで `git diff <開始時のコミット>..HEAD` を確かめ、指摘を1回で出し切る（字数・件数の上限なし。同じ種類の穴はまとめ、起こりやすさと確かめた観点も書く） → `RELAY: APPROVED` か `RELAY: CHANGES_REQUESTED`
 3. 指摘があれば、実装担当が start し直して直し、同じく finish して 1 の印を返す（往復）
 4. 承認されたら、中継が中核の入れ替え（`finish --turn-done` と同じ処理）を行う。実装担当が編集権を持ったままなら入れ替えずに止まる。次のラウンドは実装とレビューが入れ替わる（`--rounds N`、2ラウンド目以降の依頼は案件の STATUS.md の「次の作業」。前のラウンドの承認を STATUS に反映するよう依頼文で伝える）。
@@ -168,11 +168,12 @@ python <使う版>/extensions/relay/relay.py run --mode cli --case <案件ID> --
   --review-from <変更の前のコミット> --report-file <実装の報告（UTF-8）> [--keep-roles] [--max-reviews 4]
 ```
 
-- 修正と再レビューの往復を、長い会話の中で続けないための入口。呼び出す前に、変更をコミットし、`finish` で編集権を返しておく（誰かが編集権を持っていれば、送らずに止まる）。
-- レビューの対象は `git diff <コミット>..HEAD` と未コミットの変更。コミットは HEAD より前のものに限り、変更がなければ止まる。指摘があれば、いつもの「修正→レビュー」に続く。
-- 修正もレビューも、1通ごとに新しい CLI の会話で頼み、はじめの報告と前回の指摘を添える。相談の提案を断って聞き直すときだけ、同じ会話を続ける。
+- 修正と再レビューの往復を、長い会話の中で続けないための入口。呼び出す前に、変更をコミットし、`finish` で編集権を返しておく。新しい会話に送る前に毎回確かめ、誰かが編集権を持っていれば（修正担当が返し忘れたときも）、送らずに止まる。
+- レビューの対象は `git diff <コミット>..HEAD` と未コミットの変更。コミットは HEAD より前のものに限る。空のコミットや取り消した変更だけで中身が同じとき、git で確かめられないときは止まる。指摘があれば、いつもの「修正→レビュー」に続く。
+- 修正もレビューも、1通ごとに新しい CLI の会話で頼み、はじめの報告と前回の指摘を添える。相談の提案を断って聞き直すときだけ、同じ会話を続ける（会話IDが返らず、続けられなければ止まる）。
 - レビューだけで終えるなら `--max-reviews 1`（指摘があれば、往復の上限として終了コード1で止まる）。往復・時間・累積文字数の上限、停止、`RUNNING`・`PENDING` は通常の中継と同じ。
 - 画面には、記録の場所、返答の印、指摘の件数、止まった理由（300字まで）だけを出す。返答の全文は `relay\<実行ID>\` にある。件数はレビュー担当が書いた数で、書かれていなければ「不明」。
+- 依頼文に書く作業コマンドは、`<データフォルダー>\ai_org.exe`（なければ、中継と同じ版の `hub/ai_org.py`）。通常の中継でも同じ。
 - `--keep-roles`：承認されても担当予定（ROLES.json）を入れ替えない。編集権が返っていることは確かめる。通常の中継でも使える。
 - Go 版の `ai-org.exe relay run` も同じ指定を受け付けるが、いまは自動運転の予約からしか始められない。
 
