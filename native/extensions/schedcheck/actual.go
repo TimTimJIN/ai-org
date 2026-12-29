@@ -20,8 +20,11 @@ type Actual struct {
 }
 
 const (
-	gap  = `(?:[ \t]|\\\r?\n)+`
-	word = `(?:"(?:[^"$` + "`" + `\n]|\$\{[\w:]+\})+"|'[^'\n]+'|[\w:.~\\/-]+)`
+	// A scheduled run has it once, at the start of its first message. It is an
+	// error anywhere else in the words of a user, whatever stands before it.
+	startTag = "<scheduled-task"
+	gap      = `(?:[ \t]|\\\r?\n)+`
+	word     = `(?:"(?:[^"$` + "`" + `\n]|\$\{[\w:]+\})+"|'[^'\n]+'|[\w:.~\\/-]+)`
 )
 
 var (
@@ -31,12 +34,11 @@ var (
 	beginCall = regexp.MustCompile(`^\s*(?:PYTHONUTF8=1` + gap + `)?(?:&` + gap + `)?(?:python(?:\.exe)?` + gap + `)?` +
 		`(?:"(?:[^"$` + "`" + `\n]*[\\/])?turn\.(?:exe|py)"|'(?:[^'\n]*[\\/])?turn\.(?:exe|py)'|(?:[\w:.~\\/-]*[\\/])?turn\.(?:exe|py))` +
 		`(?:` + gap + `--config` + gap + word + `)?` + gap + `begin` + gap + word + `(?:` + gap + `["']?([a-z0-9-]+)["']?)?\s*$`)
-	startLine = regexp.MustCompile(`(?m)^[^\pL\pN\n]*<scheduled-task`)
 	// The other answers with WAIT tell that the session or the board was not
 	// usable. They do not tell whether there was work.
 	waited    = regexp.MustCompile(`^(?:利用枠|並行できる案件なし|他の会話が作業中)`)
 	beginWord = regexp.MustCompile(`(?i)\bbegin\b`)
-	workWord  = regexp.MustCompile(`\bGO[\s\pZ]*\{`)
+	workWord  = regexp.MustCompile(`GO[^\pL\pN{]*\{`)
 	color     = regexp.MustCompile("\x1b\\[[0-9;]*[A-Za-z]")
 )
 
@@ -112,7 +114,7 @@ func ofUser(all string, blocks []*block) bool {
 		}
 	}
 	all = strings.TrimSpace(all)
-	return (all != "" || len(blocks) > 0) && !strings.Contains(all, "<scheduled-task")
+	return (all != "" || len(blocks) > 0) && !strings.Contains(all, startTag)
 }
 
 // begins tells whether a block calls the turn command to begin for a task. A
@@ -148,12 +150,14 @@ func (b block) begins(task, first string) (bool, error) {
 
 // answer reads the result of a command. Only one text of a command that did not
 // fail shows an outcome. Work tells whether anything in
-// it looks like GO.
-func (b block) answer() (kind, item string, work bool, err error) {
+// it looks like GO, and empty whether it holds less than a whole text. A
+// command without output still says so in words.
+func (b block) answer() (kind, item string, work, empty bool, err error) {
 	all, blocks, err := parts(b.Content) // An error also if there is none.
 	if err != nil {
 		return
 	}
+	empty = strings.TrimSpace(all) == "" || slices.ContainsFunc(blocks, func(b *block) bool { return b.Type != "text" })
 	work = workWord.MatchString(color.ReplaceAllString(all, ""))
 	if !b.Is_error && (len(blocks) == 0 || len(blocks) == 1 && blocks[0].Type == "text") {
 		kind, item = outcome(all)
@@ -204,7 +208,7 @@ func ClaudeRun(r io.Reader, first string) (a Actual, ok bool, err error) {
 		if err != nil {
 			return false, err
 		}
-		start := kind.Type == "user" && startLine.MatchString(all)
+		start := kind.Type == "user" && strings.Contains(all, startTag)
 		if other {
 			if start {
 				return false, errRecord
@@ -226,7 +230,7 @@ func ClaudeRun(r io.Reader, first string) (a Actual, ok bool, err error) {
 			if slices.ContainsFunc(blocks, func(b *block) bool { return b.Type != "text" }) {
 				return false, errRecord
 			}
-			if o.SessionId == "" || o.Timestamp.IsZero() || len(startLine.FindAllString(all, 2)) > 1 {
+			if o.SessionId == "" || o.Timestamp.IsZero() || strings.Count(all, startTag) > 1 {
 				return false, errRecord
 			}
 			a, ok = Actual{Task: m[1], Session: o.SessionId, At: o.Timestamp}, true
@@ -269,12 +273,12 @@ func ClaudeRun(r io.Reader, first string) (a Actual, ok bool, err error) {
 					return false, errRecord
 				}
 				open[b.Tool_use_id] = false
-				kind, item, work, err := b.answer()
+				kind, item, work, empty, err := b.answer()
 				if err != nil {
 					return false, err
 				}
 				if b.Tool_use_id != call {
-					again = again || work && soon[b.Tool_use_id]
+					again = again || work && soon[b.Tool_use_id] || empty && shell[b.Tool_use_id]
 					continue
 				}
 				if o.Timestamp.Before(began) {

@@ -177,6 +177,15 @@ func TestClaudeRunHidesNothing(t *testing.T) {
 		{"color before the start", line(user, "", `"\u001b[1m<scheduled-task name=\"ai-org-next-case\">"`) + begin + found},
 		{"a mark before a second start", head + begin + found + line(user, "", `"\ufeff<scheduled-task name=\"ai-org-next-case\">"`)},
 		{"a mark before a start after the user", line(user, "", `"x"`) + line(user, "", `"\u200b<scheduled-task name=\"ai-org-next-case\">"`)},
+		{"the review: work right after a letter", head + begin + rest + next + answer(`"n"`, `xGO {"item":"P1"}`)},
+		{"work after a digit and marks", head + begin + rest + next + answer(`"n"`, `1GO => {"item":"P1"}`)},
+		{"the review: an empty answer after a wait", head + begin + rest + next + answer(`"n"`, "")},
+		{"a blank answer after a wait", head + begin + rest + next + answer(`"n"`, " \n\u3000")},
+		{"no blocks as answer after a wait", head + begin + rest + next + strings.Replace(bare, `"n"}`, `"n","content":[]}`, 1)},
+		{"a picture as answer after a wait", head + begin + rest + next + strings.Replace(bare, `"n"}`, `"n","content":[{"type":"text","text":"x"},{"type":"image"}]}`, 1)},
+		{"the review: color before a start after the user", line(user, "", `"x"`) + line(user, "", `"\u001b[1m<scheduled-task name=\"ai-org-next-case\">"`) + begin + found},
+		{"the user quotes a start later", line(user, "", `"x"`) + line(user, "", `"see <scheduled-task name="`)},
+		{"a start inside the text of a start", line(user, "", `"<scheduled-task name=\"ai-org-next-case\"> x <scheduled-task name=\"ai-org-next-case-2\">"`) + begin + found},
 		{"another command with the ID of the begin", head + begin + use(`"a"`, `"Bash"`, `{"command":"cat x"}`) + answer(`"a"`, "WAIT 利用枠 80%")},
 		{"two commands with one ID", head + use(`"c"`, `"Bash"`, `{"command":"ls"}`) + use(`"c"`, `"Bash"`, `{"command":"ls"}`) + begin + found},
 		{"one ID twice in one message", head + line(assistant, "", `[{"type":"tool_use","id":"a","name":"Bash","input":`+command+`},{"type":"tool_use","id":"a","name":"Bash","input":{"command":"ls"}}]`) + found},
@@ -205,9 +214,9 @@ func TestClaudeRunHidesNothing(t *testing.T) {
 		{"a wait after work", head + begin + found + next + answer(`"n"`, "WAIT x"), Go, true},
 		{"a later call of another tool never answers", head + begin + rest + use(`"n"`, `"x"`, `{}`), Wait, true},
 		{"the user goes on with the conversation later", head + begin + rest + strings.ReplaceAll(line(user, "", `"x"`)+second+next, "T01:00:00Z", "T01:02:01Z") + strings.ReplaceAll(answer(`"n"`, "GO {}"), "T01:00:00Z", "T01:03:00Z"), Wait, true},
+		{"another tool answers with nothing", head + begin + rest + use(`"n"`, `"x"`, `{}`) + answer(`"n"`, ""), Wait, true},
 		{"a harmless command after a wait", head + begin + rest + next + answer(`"n"`, "GOOD {}"), Wait, true},
 		{"a begin after work never answers", head + begin + found + use(`"b"`, `"Bash"`, command), Go, true},
-		{"the user quotes a start later", line(user, "", `"x"`) + line(user, "", `"see <scheduled-task name="`), "", false},
 		{"no begin", head + use(`"a"`, `"Bash"`, `{"command":"ls"}`) + answer(`"a"`, "x"), "", true},
 		{"single quotes", head + use(`"a"`, `"PowerShell"`, `{"command":"& 'C:/t/turn.exe' --config c begin x ai-org-next-case"}`) + found + second, Go, true},
 		{"several lines", head + use(`"a"`, `"Bash"`, `{"command":"C:/t/turn.exe --config c \\\n begin x ai-org-next-case"}`) + found + second, Go, true},
@@ -603,6 +612,24 @@ func TestPredictionsAtTheSameTime(t *testing.T) {
 		p = append(p, Record{At: at, Millis: x.ms, Verdicts: []Verdict{said(x.two, at)}})
 		if c := judge(p, a, now, 0); c.Missed != x.missed || c.Missing != x.missing || c.Passed != (x.missed+x.missing == 0) {
 			t.Errorf("%s: %+v", x.name, c)
+		}
+	}
+}
+
+// The review: one of two predictions at the same time was too old to use.
+func TestPredictionsAtTheSameTimeOfAnotherAge(t *testing.T) {
+	for _, x := range []struct {
+		one, two time.Duration // The starts before the launch.
+		missing  int
+	}{{121 * time.Second, 119 * time.Second, 1}, {120 * time.Second, 119 * time.Second, 0}, {123 * time.Second, 121 * time.Second, 1}} {
+		p, a, now := shadow(needGo, 60, 2*time.Hour)
+		run := &a[50]
+		run.At = p[50].At.Add(x.one)
+		p[50].Millis = 5000
+		at := run.At.Add(-x.two)
+		p = append(p, Record{At: at, Millis: 1000, Verdicts: []Verdict{said(Wait, at)}})
+		if c := judge(p, a, now, 0); c.Missing != x.missing || c.Passed != (x.missing == 0) {
+			t.Errorf("%+v: %+v", x, c)
 		}
 	}
 }
