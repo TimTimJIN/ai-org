@@ -1,5 +1,9 @@
 # ai-org 開発状況
 
+更新: 2026-12-30 06:27（Codex ai-org P2-42 保護0626）
+
+P2-42（S・未受入）f11365e。子 outputs/gate_windows_test.go で照合後の予約・診断ロック・復旧記録・予約情報の名前変更24/24成功を再現。照合前から模擬回収終了まで読み取り共有のみで開き、名前変更24/24・書込用オープン18/18を拒否、解放後24/24名前変更成功。gate.ps1 -Native <repo>\native 全3回合格（pin-before.txt、pin.txt）。06:26 review-display off、Gemini未依頼、Claude未審査。本体未統合・実回収なし。次は先行する書込ハンドルがある場合の模擬回収0と途中取得分の解放を確認。
+
 更新: 2026-12-30 06:12（Codex ai-org P2-42 置換0611）
 
 P2-42（S・未受入）e92dd2b。子 outputs/gate_windows_test.go で予約ディレクトリと診断ロックの同内容置換を各6/6誤受入。WithLock 内で Lstat と SameFile により種類と同一性を確認し12/12拒否。gate.ps1 -Native <repo>\native 全3回成功、再読24/24合格（identity-before.txt、identity.txt）。06:12 review-display off、Gemini未依頼、Claude未審査。本体未統合・実回収なし。次は同一性確認後から模擬回収までの置換を隔離検証。
@@ -27,7 +31,3 @@ P2-42（S・未受入）cd56a5a。子 outputs/gate_windows_test.go で復旧記�
 更新: 2026-12-30 04:41（Codex ai-org P2-42 照合0441）
 
 P2-42（S・未受入）7bb7f97。子 outputs/gate.ps1 -Native <repo>\native で模擬予約に編集権ID・試行ディレクトリ名・段階を記録し正規Recover記録と照合。正常6/6一致。記録欠落・紐付け欠落・別ID・別試行・別段階・破損は36/36照合拒否、別プロセス再診断も拒否、ロック・予約保持（binding.txt）。照合のみで解除不可。04:41 review-display off、Gemini未依頼、Claude未審査。本体未統合。次は重複キー・大文字小文字違いの曖昧な記録を拒否する試験。
-
-更新: 2026-12-30 04:26（Codex ai-org P2-42 回復0426）
-
-P2-42（S・未受入）49f4291。子 outputs/gate.ps1 -Native <repo>\native で隔離した模擬案件の編集権と診断ロックを照合。両段階で異常終了後、誤った編集権IDの拒否・正規Recover成功・後任取得後の旧ID再利用拒否の各時点で再診断18/18拒否、呼出し0、同一ロック・予約を保持。12項目各3/3合格（recover-gate.txt）。04:26 review-display off、Gemini未依頼、Claude未審査。本体未統合・実案件の復旧なし。次は復旧記録と診断試行の対応が欠けた場合・別試行の場合の解除拒否を隔離検証。
