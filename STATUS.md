@@ -1,5 +1,9 @@
 # ai-org 開発状況
 
+更新: 2026-12-30 06:12（Codex ai-org P2-42 置換0611）
+
+P2-42（S・未受入）e92dd2b。子 outputs/gate_windows_test.go で予約ディレクトリと診断ロックの同内容置換を各6/6誤受入。WithLock 内で Lstat と SameFile により種類と同一性を確認し12/12拒否。gate.ps1 -Native <repo>\native 全3回成功、再読24/24合格（identity-before.txt、identity.txt）。06:12 review-display off、Gemini未依頼、Claude未審査。本体未統合・実回収なし。次は同一性確認後から模擬回収までの置換を隔離検証。
+
 更新: 2026-12-30 05:57（Codex ai-org P2-42 再照合0556）
 
 P2-42（S・未受入）ec063a9。子 outputs/gate_windows_test.go で復旧記録・予約情報の差替と欠落による旧情報の誤受入を24/24再現。WithLock内で両ファイルを読み直し、元の内容と一致しなければ模擬回収を拒否。gate.ps1 -Native <repo>\native 全3回成功、24/24拒否、後任競合6/6成功（reload-before.txt、reload.txt）。05:56 review-display off、Gemini未依頼、Claude未審査。本体未統合・実回収なし。次は内容が同一の別の予約ディレクトリへの置換を隔離検証。
@@ -27,7 +31,3 @@ P2-42（S・未受入）7bb7f97。子 outputs/gate.ps1 -Native <repo>\native で
 更新: 2026-12-30 04:26（Codex ai-org P2-42 回復0426）
 
 P2-42（S・未受入）49f4291。子 outputs/gate.ps1 -Native <repo>\native で隔離した模擬案件の編集権と診断ロックを照合。両段階で異常終了後、誤った編集権IDの拒否・正規Recover成功・後任取得後の旧ID再利用拒否の各時点で再診断18/18拒否、呼出し0、同一ロック・予約を保持。12項目各3/3合格（recover-gate.txt）。04:26 review-display off、Gemini未依頼、Claude未審査。本体未統合・実案件の復旧なし。次は復旧記録と診断試行の対応が欠けた場合・別試行の場合の解除拒否を隔離検証。
-
-更新: 2026-12-30 04:11（Codex ai-org P2-42 既存0411）
-
-P2-42（S・未受入）8ff3fef。子 outputs/gate.ps1 -Native <repo>\native で1年前の所有者不明ファイル・旧形式ディレクトリを検証。別プロセス各2回×3組、計12回すべて診断拒否、模擬呼出し0、同一物・更新時刻・内容を保全。旧形式のアクセス拒否を区別して試験を修正、10項目各3/3合格（existing.txt）。04:11 review-display off、Gemini未依頼、Claude未審査。本体未統合。次は正規recoverと診断ロックの接続条件を照合。
