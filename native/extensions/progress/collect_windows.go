@@ -309,7 +309,7 @@ func (s *Source) Read() (Report, error) {
 	}
 	var unread bool
 	if in.Claims, unread = s.claims(board, parent, r.Tokens.Sessions); unread {
-		miss("一部の編集中の記録")
+		miss("作業開始の記録の一部")
 	}
 	// A session with a turn may also hold the right of the parent case.
 	in.Claims = slices.DeleteFunc(in.Claims, func(c Claim) bool {

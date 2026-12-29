@@ -256,7 +256,7 @@ func TestReadShowsEditRights(t *testing.T) {
 		t.Fatalf("edit right not shown: %+v", r.View.Working)
 		return Work{}
 	}
-	if x := find(); x.Listed || !x.Late || !x.Last.IsZero() || !strings.Contains(r.Text(false), "最後の連絡は不明") || !strings.Contains(r.Text(false), "定期実行の予定にない作業") {
+	if x := find(); x.Listed || !x.Late || !x.Last.IsZero() || !strings.Contains(r.Text(false), "最後の連絡は不明") || !strings.Contains(r.Text(false), "AIが残した作業開始の記録から表示しています。途中で止まると、作業していなくても残ることがあります。") {
 		t.Fatalf("%+v", x)
 	}
 	put(t, filepath.Join(logs, "own.jsonl"), claudeLine("0a1b2c3d-1", "z2", real.Add(48*time.Minute), w.root, 1))
@@ -406,7 +406,16 @@ func TestStopStillShowsRightsAndUnreadableRecords(t *testing.T) {
 		t.Fatal(err)
 	}
 	text := r.Text(false)
-	for _, part := range []string{"【停止中】", "Codex 0a1b2c3d", "定期実行の予定にない作業", "読めなかった記録：一部の編集中の記録"} {
+	listed := 0
+	for _, x := range r.View.Working {
+		if x.Listed {
+			listed++
+		}
+	}
+	if n := strings.Count(text, "作業開始の記録から表示"); listed == 0 || n == 0 || n != len(r.View.Working)-listed {
+		t.Error("note on the wrong rows", listed, n)
+	}
+	for _, part := range []string{"【停止中】", "Codex 0a1b2c3d", "AIが残した作業開始の記録から表示しています。途中で止まると、作業していなくても残ることがあります。", "読めなかった記録：作業開始の記録の一部"} {
 		if !strings.Contains(text, part) {
 			t.Error("missing", part)
 		}
