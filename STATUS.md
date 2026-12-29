@@ -1,5 +1,9 @@
 # ai-org 開発状況
 
+更新: 2026-12-30 05:42（Codex ai-org P2-42 排他0541）
+
+P2-42（S・未受入）157b5fd。子 outputs/gate_windows_test.go で復旧照合直後に別のStoreから編集権を取得できる競合を6/6再現。照合から模擬回収までstore.WithLock内に収め、Claude・Codex両段階で6/6 ErrBusy、解除後の後任取得成功、診断ロックと予約保持。gate.ps1 -Native <repo>\native 全3回成功（race-before.txt、race.txt）。05:42 review-display off、Gemini未依頼、Claude未審査。本体未統合・実回収なし。次は照合前に読み込んだ復旧記録と予約情報の差し替えを隔離検証。
+
 更新: 2026-12-30 05:27（Codex ai-org P2-42 残存0526）
 
 P2-42（S・未受入）8c6040b。子 outputs/gate_windows_test.go で復旧前の所有者情報と正規Recover後の記録を組み合わせて中断を模擬。旧編集権残存・読取失敗・後任ありの誤判定18/18を再現し、InspectOwner成功かつ所有者なしを照合条件に追加。gate.ps1 -Native <repo>\native で18/18拒否、正常6/6、既存異常114/114拒否（owner-before.txt、owner.txt）。05:25 review-display off、Gemini未依頼、Claude未審査。本体未統合・実解除なし。次は照合と回収の間に後任が取得する競合を隔離検証。
@@ -27,7 +31,3 @@ P2-42（S・未受入）8ff3fef。子 outputs/gate.ps1 -Native <repo>\native で
 更新: 2026-12-30 03:56（Codex ai-org P2-42 置換0356）
 
 P2-42（S・未受入）528e9a6。子 outputs/gate.ps1 -Native <repo>\native で診断中のロック置換後に後任のファイルを誤削除する事象を6/6再現。隔離試作で排他的にファイルを新規作成し、置換を拒否。正常時のみ取得ハンドルで削除。両段階の置換・異常終了など8項目各3/3合格（replace-before.txt、replace.txt）。03:56 review-display off、Gemini未依頼、Claude未審査。本体未統合。次は既存の所有者不明ファイル・旧形式ディレクトリで呼出し0と内容保全を確認。
-
-更新: 2026-12-30 03:41（Codex ai-org P2-42 異常終了0341）
-
-P2-42（S・未受入）e6ca66e。子 outputs/gate.ps1 -Native <repo>\native で先行診断の異常終了（予約作成直後に模擬プロセスが終了コード42で退出）を検証。Claude側・Codex側とも3/3で別プロセスの再取得拒否、模擬呼出し0、同一ロック・予約維持（crash.txt）。03:41 review-display off、Gemini未依頼、Claude未審査。本体未統合。次は診断中にロックが別所有者のものに置換された場合の誤削除を隔離試験する。
