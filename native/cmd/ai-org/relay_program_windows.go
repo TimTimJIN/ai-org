@@ -24,6 +24,7 @@ func relayProgram(ctx context.Context, args []string, out io.Writer) error {
 	f.SetOutput(io.Discard)
 	id, project, mode := f.String("case", "", ""), f.String("project", "", ""), f.String("mode", "cli", "")
 	task, taskFile, next := f.String("task", "", ""), f.String("task-file", "", ""), f.Bool("next", false, "")
+	from, reportFile, keep := f.String("review-from", "", ""), f.String("report-file", "", ""), f.Bool("keep-roles", false, "")
 	rounds, reviews, chars := f.Int("rounds", 1, ""), f.Int("max-reviews", 4, ""), f.Int("max-input-chars", 50000, "")
 	minutes, turn := f.Int("max-minutes", 180, ""), f.Int("turn-minutes", 60, "")
 	unattended, result := f.Bool("unattended", false, ""), f.String("result-file", "", "")
@@ -56,13 +57,16 @@ func relayProgram(ctx context.Context, args []string, out io.Writer) error {
 		given := map[string]bool{}
 		f.Visit(func(x *flag.Flag) { given[x.Name] = true })
 		sources := 0
-		for _, name := range []string{"task", "task-file", "next"} {
+		for _, name := range []string{"task", "task-file", "next", "review-from"} {
 			if given[name] {
 				sources++
 			}
 		}
 		if *mode != "cli" || sources != 1 || given["next"] && !*next || *minutes < 1 || *minutes > 1440 || *turn < 1 || *turn > 1440 {
 			return errors.New("中継の引数が不正です。")
+		}
+		if given["review-from"] != given["report-file"] || given["review-from"] && *rounds != 1 {
+			return errors.New("--review-from は --report-file と一緒に、1ラウンドのときだけ使えます。")
 		}
 		text := *task
 		if *next {
@@ -74,6 +78,16 @@ func relayProgram(ctx context.Context, args []string, out io.Writer) error {
 			}
 			text = string(bytes.TrimPrefix(b, []byte("\ufeff")))
 		}
+		done := ""
+		if given["review-from"] {
+			b, err := os.ReadFile(*reportFile)
+			if err != nil {
+				return err
+			}
+			if done = strings.TrimSpace(string(bytes.TrimPrefix(b, []byte("\ufeff")))); done == "" {
+				return errors.New("実装の報告が空です。")
+			}
+		}
 		cases, err := dataRoot()
 		if err != nil {
 			return err
@@ -84,6 +98,12 @@ func relayProgram(ctx context.Context, args []string, out io.Writer) error {
 		}
 		if st, err := os.Stat(folder); err != nil || !st.IsDir() {
 			return errors.New("作業フォルダーがありません。")
+		}
+		base := ""
+		if given["review-from"] {
+			if base, err = dev.ReviewBase(folder, *from); err != nil {
+				return err
+			}
 		}
 		if err = os.MkdirAll(relay.TokenFolder(), 0700); err != nil {
 			return err
@@ -113,6 +133,7 @@ func relayProgram(ctx context.Context, args []string, out io.Writer) error {
 		tool := func(agent string) string { return shellCommand(agent, self) }
 		p := &relay.Program{Cases: cases, Case: *id, Project: folder, Sides: sides, Rounds: *rounds, MaxReviews: *reviews, MaxInputChars: *chars,
 			Limit: time.Duration(*minutes) * time.Minute, Turn: time.Duration(*turn) * time.Minute, Tool: tool, Out: out,
+			Base: base, Report: done, KeepRoles: *keep,
 			Finish: func(agent string) string {
 				if _, err := os.Stat(filepath.Join(folder, ".ai-org.json")); err == nil {
 					return tool(agent) + ` dev finish --project "` + folder + `"`

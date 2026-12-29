@@ -24,6 +24,7 @@ type round struct {
 	Options
 	impl, rev, back          Target
 	reviews, plans, consults int
+	keep                     bool // The roles stay as they are after an approval.
 }
 
 func (r *round) chat(side string) string {

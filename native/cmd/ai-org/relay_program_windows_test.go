@@ -232,6 +232,15 @@ func TestRelayProgramArguments(t *testing.T) {
 	t.Setenv("AI_ORG_RELAY_CLAUDE", "")
 	t.Setenv("AI_ORG_RELAY_CODEX", "")
 	base := []string{"run", "--case", id, "--project", project, "--result-file", result}
+	repo, report, empty := t.TempDir(), filepath.Join(project, "report.md"), filepath.Join(project, "empty.md")
+	putFile(t, report, "\ufeff実装した\n")
+	putFile(t, empty, "\ufeff\n")
+	for _, args := range [][]string{{"init", "-q"}, {"commit", "-q", "--allow-empty", "-m", "one"}, {"branch", "side"}, {"commit", "-q", "--allow-empty", "-m", "two"},
+		{"checkout", "-q", "side"}, {"commit", "-q", "--allow-empty", "-m", "other"}, {"checkout", "-q", "-"}} {
+		if out, err := exec.Command("git", append([]string{"-C", repo, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false", "-c", "core.hooksPath=" + filepath.Join(repo, "none")}, args...)...).CombinedOutput(); err != nil {
+			t.Fatal(err, string(out))
+		}
+	}
 	for _, x := range []struct {
 		args []string
 		text string
@@ -242,6 +251,16 @@ func TestRelayProgramArguments(t *testing.T) {
 		{[]string{"--next", "--task=x"}, "引数が不正"},
 		{[]string{"--next", "--mode", "app"}, "引数が不正"},
 		{[]string{"--next", "--turn-minutes", "0"}, "引数が不正"},
+		{[]string{"--review-from", "HEAD~1"}, "--report-file と一緒"},
+		{[]string{"--next", "--report-file", report}, "--report-file と一緒"},
+		{[]string{"--review-from", "HEAD~1", "--report-file", report, "--rounds", "2"}, "1ラウンド"},
+		{[]string{"--review-from", "HEAD~1", "--report-file", report, "--next"}, "引数が不正"},
+		{[]string{"--review-from", "HEAD~1", "--report-file", empty}, "報告が空"},
+		{[]string{"--review-from", "HEAD~1", "--report-file", report}, "作業フォルダーにありません"},
+		{[]string{"--review-from", "HEAD~1", "--report-file", report, "--keep-roles", "--project", repo}, "実行ファイルが見つかりません"},
+		{[]string{"--review-from", "", "--report-file", report, "--project", repo}, "作業フォルダーにありません"},
+		{[]string{"--review-from", "HEAD", "--report-file", report, "--project", repo}, "変更がありません"},
+		{[]string{"--review-from", "side", "--report-file", report, "--project", repo}, "HEAD より前"},
 		{[]string{"--next", "--project", filepath.Join(project, "none")}, "作業フォルダーがありません"},
 	} {
 		os.Remove(result)

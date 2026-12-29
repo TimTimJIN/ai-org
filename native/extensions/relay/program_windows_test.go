@@ -166,6 +166,128 @@ func TestProgramFixThenApprove(t *testing.T) {
 	}
 }
 
+// A review comes first, and each request after it opens a new conversation.
+func TestProgramReviewFirst(t *testing.T) {
+	const changes, approved = "ここが違う\n指摘の件数: ２\nRELAY: CHANGES_REQUESTED {id}", "よい\nRELAY: APPROVED {id}"
+	begin := func(claude, codex []string) (*fakeRelay, *bytes.Buffer) {
+		f, out := newRelay(t, claude, codex), &bytes.Buffer{}
+		f.Base, f.Report, f.Out = "start1", "元の報告", out
+		return f, out
+	}
+	f, out := begin(nil, []string{"長い本文\n指摘の件数: 0\nRELAY: APPROVED {id}"})
+	if err := f.Run(t.Context(), ""); err != nil {
+		t.Fatal(err)
+	}
+	if len(f.prompts) != 1 || f.implementer() != "Codex" || out.String() != "[ai-org relay] レビュー（Codex）：APPROVED　指摘の件数：0\n" {
+		t.Fatal(f.prompts, f.implementer(), out)
+	}
+	has := func(prompt string, want bool, texts ...string) {
+		t.Helper()
+		for _, text := range texts {
+			if strings.Contains(prompt, text) != want {
+				t.Errorf("%q: %v", text, !want)
+			}
+		}
+	}
+	has(f.prompts[0], true, "codex: ", "元の報告", "git diff start1..HEAD", reviewAll, countRule)
+	has(f.prompts[0], false, recheck)
+	if kinds := strings.Join(f.kinds(), " "); kinds != "start round route send reply review route turn done" {
+		t.Error(kinds)
+	}
+
+	f, out = begin([]string{"質問\nRELAY: CONSULT {id}", "直した\nRELAY: READY_FOR_REVIEW {id}"}, []string{changes, approved})
+	f.KeepRoles = true
+	f.Sides[codexSide].session = "old"
+	var resumed []bool
+	for _, side := range f.Sides {
+		send := side.Run
+		side.Run = func(ctx context.Context, dir string, argv, env []string, input string, out, problems io.Writer) error {
+			resumed = append(resumed, slices.Contains(argv, "--resume") || slices.Contains(argv, "resume"))
+			return send(ctx, dir, argv, env, input, out, problems)
+		}
+	}
+	if err := f.Run(t.Context(), ""); err != nil {
+		t.Fatal(err)
+	}
+	// Only the declined question goes on in its conversation, which holds the claim.
+	if len(f.prompts) != 4 || !slices.Equal(resumed, []bool{false, false, true, false}) || f.implementer() != "Claude Code" {
+		t.Fatal(len(f.prompts), resumed, f.implementer())
+	}
+	has(f.prompts[1], true, "claude-code: ", "ここが違う", "元の報告", "git diff start1..HEAD", "担当は入れ替えない")
+	has(f.prompts[1], false, "担当を入れ替える")
+	has(f.prompts[2], true, "断られました", "ここが違う")
+	has(f.prompts[2], false, "元の報告")
+	has(f.prompts[3], true, "直した", "元の報告", "ここが違う", recheck, countRule)
+	has(out.String(), true, "CHANGES_REQUESTED　指摘の件数：2\n", "APPROVED　指摘の件数：不明\n")
+	has(out.String(), false, "ここが違う")
+
+	for name, x := range map[string]struct {
+		set  func(*fakeRelay)
+		text string
+		sent int
+	}{
+		"limit": {func(f *fakeRelay) { f.MaxReviews = 1 }, "上限（1 回）", 1},
+		"chars": {func(f *fakeRelay) { f.MaxInputChars = 100 }, "累積入力", 0},
+		"time":  {func(f *fakeRelay) { f.Limit = time.Nanosecond }, "時間の上限", 0},
+		"stop":  {func(f *fakeRelay) { SetStop(f.cases, relayCase, true) }, "停止ファイル", 0},
+		"stopped": {func(f *fakeRelay) {
+			f.during = func(string, context.Context) error { return SetStop(f.cases, relayCase, true) }
+		}, "停止ファイル", 1},
+		"claimed": {func(f *fakeRelay) { f.manager(func(m *editing.Manager) { m.Acquire("別の会話") }) }, "別の会話", 0},
+		"pending": {func(f *fakeRelay) {
+			os.MkdirAll(filepath.Join(f.cases, relayCase, "relay"), 0700)
+			os.WriteFile(filepath.Join(f.cases, relayCase, "relay", "PENDING"), nil, 0600)
+		}, "未確認", 0},
+	} {
+		f, _ := begin(nil, []string{changes})
+		x.set(f)
+		if err := f.Run(t.Context(), ""); err == nil || !strings.Contains(err.Error(), x.text) || len(f.prompts) != x.sent || f.implementer() != "Claude Code" || f.exists("RUNNING") {
+			t.Error(name, err, len(f.prompts))
+		}
+	}
+	for i, set := range []func(*Program){
+		func(p *Program) { p.Base = "" }, func(p *Program) { p.Report = " " }, func(p *Program) { p.Report = "\xff" }, func(p *Program) { p.Rounds = 2 },
+	} {
+		f, _ := begin(nil, nil)
+		set(f.Program)
+		if err := f.Run(t.Context(), ""); err == nil || !strings.Contains(err.Error(), "設定が不正") || f.exists("") {
+			t.Error(i, err)
+		}
+	}
+	f, _ = begin(nil, nil)
+	if err := f.Run(t.Context(), "x"); err == nil || f.exists("") {
+		t.Error("took a task as well")
+	}
+}
+
+func TestProgramKeepsRoles(t *testing.T) {
+	for _, held := range []bool{false, true} {
+		f := newRelay(t, []string{"a\nRELAY: READY_FOR_REVIEW {id}"}, []string{"b\nRELAY: APPROVED {id}"})
+		f.KeepRoles = true
+		if held {
+			f.during = func(side string, _ context.Context) error {
+				if side == claudeSide {
+					f.manager(func(m *editing.Manager) { m.Acquire("Claude Code relay x") })
+				}
+				return nil
+			}
+		}
+		err := f.Run(t.Context(), "x")
+		if f.implementer() != "Claude Code" || held != (err != nil) || held && !strings.Contains(err.Error(), "持ったまま") {
+			t.Error(held, err)
+		}
+	}
+}
+
+func TestFindings(t *testing.T) {
+	for text, want := range map[string]any{"指摘の件数: 3": 3, "**指摘の件数：１２件**": 12, "指摘の件数: 1\r\nx\r\n`指摘の件数: 0`\r\n": 0,
+		"指摘の件数: <数>": nil, "本文に 指摘の件数: 3": nil, "": nil} {
+		if got := findings(text); got != want {
+			t.Error(text, got)
+		}
+	}
+}
+
 func TestProgramRoundsAlternate(t *testing.T) {
 	f := newRelay(t, []string{"a\nRELAY: READY_FOR_REVIEW {id}", "b\nRELAY: APPROVED {id}"}, []string{"c\nRELAY: APPROVED {id}", "d\nRELAY: READY_FOR_REVIEW {id}"})
 	f.Rounds, f.poll = 2, 0 // As in use.

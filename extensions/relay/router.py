@@ -61,6 +61,7 @@ class RoundState:
     consults: int = 0
     reviews: int = 0
     asked_by: tuple = None   # 相談した（ステップ, 行き先）。答えをそこへ返す
+    keep_roles: bool = False  # 承認されても担当予定を入れ替えない
 
 
 def other_vendor_chat(state, vendor):
@@ -80,6 +81,14 @@ def first_step(state):
             return Decision(PLAN, chat, f"実装担当が {label(impl)} なので、別の視点として{label(chat)}に先に計画を頼む。")
         return Decision(IMPLEMENT, impl, "チャットの AI が用意されていないので、計画を省いて実装から始める。")
     return Decision(IMPLEMENT, impl, "計画を省く設定なので、実装から始める。")
+
+
+def first_review(state):
+    """実装済みのコミットがあるとき：実装を飛ばして、レビューから始める。"""
+    impl, rev = CODE_ENDPOINT[state.implementer], CODE_ENDPOINT[state.reviewer]
+    if impl not in state.available or rev not in state.available:
+        return Decision(STOP, reason="担当予定の実装担当・レビュー担当の行き先が用意されていません。")
+    return Decision(REVIEW, rev, f"実装済みの変更を渡されたので、担当予定のレビュー担当 {label(rev)} から始める。")
 
 
 def after(state, step, marker, endpoint=None, max_reviews=4):
@@ -120,7 +129,8 @@ def after(state, step, marker, endpoint=None, max_reviews=4):
     if step == REVIEW:
         state.reviews += 1
         if marker == "APPROVED":
-            return Decision(DONE, reason=f"{label(rev)}が承認した。担当を入れ替えてラウンドを終える。")
+            turn = "担当は入れ替えずに" if state.keep_roles else "担当を入れ替えて"
+            return Decision(DONE, reason=f"{label(rev)}が承認した。{turn}ラウンドを終える。")
         if marker == "CHANGES_REQUESTED":
             if state.reviews >= max_reviews:
                 return Decision(STOP, reason=f"レビューの往復が上限（{max_reviews} 回）に達した。人の判断を待つ。")

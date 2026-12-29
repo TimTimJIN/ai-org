@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 )
 
 // The requests are those of the Python relay, word for word, except for how an
@@ -47,12 +48,16 @@ func (p *Program) steps(name, other string) string {
 	begin := fmt.Sprintf("1. 書き込みの前に `%s start --case %s --agent \"%s\" --token-file \"%s\"` を実行する。", p.Tool(name), p.Case, p.agent(name), token) +
 		"止められたら書き込まず、BLOCKED で理由を書く。\n"
 	commit := fmt.Sprintf("3. コミットは、git と同じコマンドの中で環境変数 AI_ORG_TOKEN_FILE を \"%s\" に設定して行う。push はしない。\n", token)
-	finish := fmt.Sprintf("5. `%s --token-file \"%s\"` で編集権を返す。承認されたら、中継が実装とレビューの担当を入れ替える。", p.Finish(name), token)
+	swap := "承認されたら、中継が実装とレビューの担当を入れ替える。"
+	if p.KeepRoles {
+		swap = "承認されても、担当は入れ替えない。"
+	}
+	finish := fmt.Sprintf("5. `%s --token-file \"%s\"` で編集権を返す。", p.Finish(name), token) + swap
 	if p.keeps(name) {
 		begin = fmt.Sprintf("1. 編集権は、中継があなたのために「%s」の名前で取得済み。ai-org の start と finish は実行しない（この手順を案件の AGENTS.md より優先する）。書き込みの前に `%s status --case %s` を実行し、", p.agent(name), p.Tool(name), p.Case) +
 			"状態が active で、保持者がこの名前であることを確かめる。違えば書き込まず、BLOCKED で理由を書く。\n"
 		commit = "3. コミットと push はしない（この環境では .git に書けない）。変更は未コミットのまま残す。レビューの前に中継がすべてコミットするので、不要なファイルは残さない。\n"
-		finish = "5. 編集権は、この返答の後に中継がコミットしてから返す。承認されたら、中継が実装とレビューの担当を入れ替える。"
+		finish = "5. 編集権は、この返答の後に中継がコミットしてから返す。" + swap
 	}
 	return "## 手順\n" + begin +
 		"2. 案件の AGENTS.md・STATUS.md と作業フォルダーの AGENTS.md（あれば）に従って作業し、検証する。\n" +
@@ -91,6 +96,31 @@ const reviewAll = "【1回で出し切る】見つけた時点で止めず、対
 	"1件見つけたら同じ種類の穴をほかの場所と入力でも探し、種類ごとにまとめる。" +
 	"指摘ごとに、場所・再現例・直す方向・実際に起こりうるか（実運用／記録の破損時だけ／作為的な入力だけ）を書く。" +
 	"最後に、確かめた観点と、確かめていないものを書く。"
+
+// Only a relay that begins with the review says these. Each of its requests
+// goes to a new conversation, so what came before is told again.
+const (
+	countRule = "返答の最後の行（RELAY: の行）の直前に、`指摘の件数: <数>` とだけ書いた行を置く（直してほしい指摘の数。なければ 0）。"
+	recheck   = "前回の指摘が解消したかを1件ずつ判定し、そのうえで変更の全体も確かめる。"
+)
+
+// context adds to note what a new conversation has to know.
+func (p *Program) context(step, review, note string, renewed bool) string {
+	var notes []string
+	if note != "" {
+		notes = append(notes, note)
+	}
+	if renewed && review != "" {
+		notes = append(notes, fmt.Sprintf("はじめの実装の報告（変更は `git diff %s..HEAD`）：\n<<<\n%s\n>>>", p.Base, p.Report))
+		if step == "review" {
+			notes = append(notes, "前回の指摘：\n<<<\n"+review+"\n>>>\n"+recheck)
+		}
+	}
+	if step == "review" {
+		notes = append(notes, countRule)
+	}
+	return strings.Join(notes, "\n")
+}
 
 func (p *Program) reviewPrompt(plan editing.Plan, n int, report, base, note string) string {
 	return p.header(plan.Reviewer, "レビュー担当", plan.Implementer, n) +

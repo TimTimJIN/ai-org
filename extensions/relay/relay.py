@@ -60,6 +60,10 @@ REVIEW_ALL = ("【1回で出し切る】見つけた時点で止めず、対象�
               "1件見つけたら同じ種類の穴をほかの場所と入力でも探し、種類ごとにまとめる。"
               "指摘ごとに、場所・再現例・直す方向・実際に起こりうるか（実運用／記録の破損時だけ／作為的な入力だけ）を書く。"
               "最後に、確かめた観点と、確かめていないものを書く。")
+# レビューから始める中継だけで使う文。毎回新しい会話に頼むので、前の内容を添える。
+COUNT_RULE = "返答の最後の行（RELAY: の行）の直前に、`指摘の件数: <数>` とだけ書いた行を置く（直してほしい指摘の数。なければ 0）。"
+RECHECK = "前回の指摘が解消したかを1件ずつ判定し、そのうえで変更の全体も確かめる。"
+FINDINGS = re.compile(r"^[ \t>*`]*指摘の件数[:：][ \t]*([0-9０-９]{1,6})[ \t]*件?[ \t*`]*$", re.M)
 READY, BLOCKED, APPROVED, CHANGES = "READY_FOR_REVIEW", "BLOCKED", "APPROVED", "CHANGES_REQUESTED"
 PLANNED, ANSWERED, ASK, REPLAN = "PLANNED", "ANSWERED", "CONSULT", "REPLAN"
 KNOWN = {READY, BLOCKED, APPROVED, CHANGES, PLANNED, ANSWERED, ASK, REPLAN}
@@ -121,6 +125,27 @@ def final_line_marker(text):
     last = lines[-1].strip()
     match = MARKER.match(last)
     return match.group(1) if match and match.group(1) in KNOWN and not last[match.end():].strip(" `*") else None
+
+
+def findings(text):
+    """レビュー担当が書いた指摘の件数。書かれていなければ None。"""
+    found = FINDINGS.findall(text or "")
+    return int(found[-1]) if found else None
+
+
+def review_base(project, commit):
+    """レビューの起点を確かめ、全桁のコミットIDにする。HEAD までに変更のコミットがなければ止める。"""
+    def git(*args):
+        return subprocess.run(["git", "-C", str(project), *args], capture_output=True, text=True, encoding="utf-8", errors="replace")
+    found = git("rev-parse", "--verify", "--quiet", "--end-of-options", f"{commit}^{{commit}}")
+    base = found.stdout.strip()
+    if not commit.strip() or found.returncode or not base:
+        raise RelayStopped("--review-from のコミットが作業フォルダーにありません。")
+    if git("merge-base", "--is-ancestor", base, "HEAD").returncode:
+        raise RelayStopped("--review-from のコミットは、HEAD より前のコミットを指定してください。")
+    if git("rev-parse", "HEAD").stdout.strip() == base:
+        raise RelayStopped("--review-from のコミットから HEAD までに変更がありません。変更をコミットし、その前のコミットを指定してください。")
+    return base
 
 
 def slug(side):
@@ -219,6 +244,10 @@ class CliAdapter:
     def __init__(self, side, project, writable_dirs, timeout=3600, runner=subprocess.run, unattended=False):
         self.side, self.project, self.writable_dirs = side, Path(project), [str(d) for d in writable_dirs]
         self.timeout, self.runner, self.session, self.unattended = timeout, runner, None, unattended
+
+    def new_conversation(self):
+        """次の1通を、履歴のない新しい会話で送る。"""
+        self.session = None
 
     def describe(self):
         return f"{self.side}（CLI{'・無人モード' if self.unattended else ''}）"
@@ -563,7 +592,8 @@ class AppAdapter:
 # 中継 ---------------------------------------------------------------------
 class Relay:
     def __init__(self, store, case_id, project, adapters, *, max_reviews=4, max_minutes=180,
-                 clock=time.monotonic, home=HOME, data=None, stamp=None, head=None, plan_first=True, max_input_chars=50000):
+                 clock=time.monotonic, home=HOME, data=None, stamp=None, head=None, plan_first=True, max_input_chars=50000,
+                 review_from=None, report=None, keep_roles=False):
         from case_editing import CaseEditing
 
         self.store, self.case_id, self.project = store, case_id, Path(project)
@@ -581,6 +611,10 @@ class Relay:
         if type(max_input_chars) is not int or max_input_chars <= 0:
             raise RelayStopped("累積入力文字数の上限は正の整数で指定してください。")
         self.max_input_chars = max_input_chars
+        # review_from：実装済みの変更の起点（コミット）。report：その実装の報告。両方あればレビューから始める。
+        if bool(review_from) != bool((report or "").strip()):
+            raise RelayStopped("レビューから始めるときは、起点のコミットと実装の報告の両方が必要です。")
+        self.review_from, self.report, self.keep_roles = review_from, report, keep_roles
         self.input_chars = 0
         self.count = 0
         # 会話ごとに最後に送った relay-id を、実行をまたいで覚える（サイドバーに同じ題名が複数あるとき、開いた会話を確かめる）。
@@ -795,7 +829,8 @@ class Relay:
                 f"3. コミットは、git と同じコマンドの中で環境変数 AI_ORG_TOKEN_FILE を \"{token}\" に設定して行う。push はしない。\n"
                 "4. 案件の STATUS.md（とリポジトリの記録があればそれも）の冒頭の「更新」行を今日にし、今回の変更・検証の結果と"
                 f"「{other} のレビュー待ち（中継 {self.run_id}）」を書く。\n"
-                f"5. `{self.finish_command(side)}` で編集権を返す。承認されたら、中継が実装とレビューの担当を入れ替える。"
+                f"5. `{self.finish_command(side)}` で編集権を返す。" +
+                ("承認されても、担当は入れ替えない。" if self.keep_roles else "承認されたら、中継が実装とレビューの担当を入れ替える。") +
                 "直す点があれば、もう一度依頼が届く。\n"
                 "6. 返答に、変更の要約・コミットID・検証の結果を書く。最後の行は、レビューに回せるなら "
                 f"`RELAY: {READY}`、進められないなら `RELAY: {BLOCKED}`。\n")
@@ -828,11 +863,16 @@ class Relay:
                 f"`RELAY: {APPROVED}`、直してほしい点があれば `RELAY: {CHANGES}`。\n")
 
     def complete_turn(self, implementer, expected_revision):
-        """承認されたラウンドを終える：実装担当が編集権を返していれば、中核の入れ替え（finish --turn-done と同じ処理）を行う。"""
+        """承認されたラウンドを終える：実装担当が編集権を返していれば、中核の入れ替え（finish --turn-done と同じ処理）を行う。
+        keep_roles のときは、編集権が返っていることだけを確かめる。"""
         with self.editing.guard():
             owner = self.editing.current()
             if owner is not None:
                 raise RelayStopped(f"承認されましたが、編集権を {owner['agent']} が持ったままです。担当予定は入れ替えていません。")
+            if self.keep_roles:
+                note = "入れ替えない指定なので、担当予定はそのまま。"
+                self.log("turn", text=note)
+                return note
             if self.store.roles(self.case_id)["revision"] != expected_revision:
                 raise RelayStopped("ラウンド開始後に担当予定が変更されたため、入れ替えていません。")
             note = self.store.rotate_roles(self.case_id, self.agent(implementer))
@@ -848,18 +888,36 @@ class Relay:
         """規則が決めた行き先と理由を記録・表示する（人が後から追えるように）。"""
         self.log("route", step=decision.step, to=router.label(decision.endpoint) if decision.endpoint else "",
                  text=decision.describe())
-        print(f"[ai-org relay] {decision.describe()}", flush=True)
+        if not self.review_from:
+            print(f"[ai-org relay] {decision.describe()}", flush=True)
+
+    def tell(self, step, side, marker, reply):
+        """レビューから始める中継：呼び出し元の画面には、印と指摘の件数だけを出す（全文は記録にある）。"""
+        name, count = "修正", ""
+        if step == REVIEW:
+            name, number = "レビュー", findings(reply)
+            self.log("review", marker=marker, findings=number)
+            if marker in (APPROVED, CHANGES):
+                count = f"　指摘の件数：{'不明' if number is None else number}"
+        print(f"[ai-org relay] {name}（{side}）：{marker}{count}", flush=True)
 
     def run_round(self, round_no, task, previous=None):
         roles = self.store.roles(self.case_id)
         if roles["warning"]:
             raise RelayStopped(roles["warning"])
         implementer, reviewer = ROLE_PLANS[roles["plan"]]
-        base = self.head()
+        base = self.review_from or self.head()
+        if self.review_from:
+            with self.editing.guard():
+                owner = self.editing.current()
+            if owner is not None:
+                raise RelayStopped(f"編集権を {owner['agent']} が持っています。返してから、レビューを始めてください。")
         self.log("round", round=round_no, implementer=implementer, reviewer=reviewer, base=base)
-        state = RoundState(implementer, reviewer, available=set(self.adapters), plan_first=self.plan_first)
-        decision = router.first_step(state)
-        plan = report = review = answer = replan_reason = None
+        state = RoundState(implementer, reviewer, available=set(self.adapters), plan_first=self.plan_first,
+                           keep_roles=self.keep_roles)
+        decision = router.first_review(state) if self.review_from else router.first_step(state)
+        report = self.report
+        plan = review = answer = replan_reason = None
         note = None          # 断った提案・相談の答えなど、次の依頼に添える文
         last_step = None
         for _ in range(MAX_HOPS):
@@ -870,6 +928,18 @@ class Relay:
                 self.complete_turn(implementer, roles["revision"])
                 return implementer, reviewer
             endpoint, step = decision.endpoint, decision.step
+            if self.review_from:
+                notes = [note] if note else []
+                if last_step != step:  # 相談を断って聞き直すときだけ、同じ会話を続ける。
+                    if hasattr(self.adapters[endpoint], "new_conversation"):
+                        self.adapters[endpoint].new_conversation()
+                    if review:
+                        notes.append(f"はじめの実装の報告（変更は `git diff {base}..HEAD`）：\n<<<\n{self.report}\n>>>")
+                        if step == REVIEW:
+                            notes.append(f"前回の指摘：\n<<<\n{review}\n>>>\n{RECHECK}")
+                if step == REVIEW:
+                    notes.append(COUNT_RULE)
+                note = "\n".join(notes)
             if step == PLAN:
                 reply, marker = self.ask(endpoint, "planner", self.plan_prompt(
                     endpoint, round_no, task, implementer, replan_reason))
@@ -883,7 +953,7 @@ class Relay:
                 if answer:
                     note = f"相談への答え（{answer[0]}）：\n<<<\n{answer[1]}\n>>>\n参考にして作業を続ける。"
                     answer = None
-                if review and last_step in (REVIEW, CONSULT) and state.reviews:
+                if review and (self.review_from or last_step in (REVIEW, CONSULT)) and state.reviews:
                     prompt = self.fix_prompt(implementer, reviewer, round_no, review, note)
                 else:
                     prompt = self.implement_prompt(implementer, reviewer, round_no, task,
@@ -905,6 +975,8 @@ class Relay:
                     replan_reason = reply
             else:
                 raise RelayStopped(f"未対応のステップです：{step}")
+            if self.review_from:
+                self.tell(step, router.label(endpoint), marker, reply)
             next_decision = router.after(state, step, marker, endpoint, self.max_reviews)
             if next_decision.step == step and next_decision.endpoint == endpoint and marker == ASK:
                 # 相談の提案を断ったとき：理由を添えて、同じ相手にもう一度送る。
@@ -912,7 +984,11 @@ class Relay:
             last_step, decision = step, next_decision
         raise RelayStopped(f"1ラウンドの送信が上限（{MAX_HOPS} 通）に達しました。人の判断を待ちます。")
 
-    def run(self, task, rounds=1):
+    def run(self, task=None, rounds=1):
+        if self.review_from:
+            if task or rounds != 1:
+                raise RelayStopped("レビューから始める中継は1ラウンドだけで、依頼の文は使いません。")
+            task = f"実装済みの変更（{self.review_from} から後）を、レビューから始めて仕上げる。"
         lock = self.relay_dir / "RUNNING"
         self.relay_dir.mkdir(exist_ok=True)
         if (self.relay_dir / "PENDING").exists():
@@ -976,7 +1052,11 @@ def main(argv=None):
     group = run.add_mutually_exclusive_group(required=True)
     group.add_argument("--task")
     group.add_argument("--task-file")
+    group.add_argument("--review-from", metavar="コミット",
+                       help="実装済みの変更をレビューから始める。変更の前のコミットを指定する（cli だけ。--report-file も必要）")
     group.add_argument("--next", action="store_true", help="案件の STATUS.md の「次の作業」から進める")
+    run.add_argument("--report-file", help="--review-from：実装の報告（UTF-8 のファイル）")
+    run.add_argument("--keep-roles", action="store_true", help="承認されても担当予定（ROLES.json）を入れ替えない")
     run.add_argument("--mode", choices=("app", "cli"), default="app")
     run.add_argument("--claude-code-title", "--claude-title", dest="claude_code_title",
                      help="app：Claude アプリの Claude Code の会話の名前（実装・コードレビュー）")
@@ -1062,26 +1142,42 @@ def main(argv=None):
             raise RelayStopped("--rounds は1〜20、--max-reviews は1〜10 で指定してください。")
         if args.unattended and args.mode != "cli":
             raise RelayStopped("--unattended は --mode cli のときだけ使えます。")
-        task = (NEXT_TASK if args.next else
-                Path(args.task_file).read_text(encoding="utf-8-sig") if args.task_file else args.task).strip()
-        if not task:
-            raise RelayStopped("依頼が空です。")
+        base = report = task = None
+        if (args.review_from is None) != (args.report_file is None):
+            raise RelayStopped("--review-from と --report-file は一緒に指定してください。")
+        if args.review_from is not None:
+            if args.mode != "cli" or args.rounds != 1:
+                raise RelayStopped("--review-from は --mode cli、1ラウンドのときだけ使えます。")
+            report = Path(args.report_file).read_text(encoding="utf-8-sig").strip()
+            if not report:
+                raise RelayStopped("実装の報告が空です。")
+            base = review_base(args.project, args.review_from)
+        else:
+            task = (NEXT_TASK if args.next else
+                    Path(args.task_file).read_text(encoding="utf-8-sig") if args.task_file else args.task).strip()
+            if not task:
+                raise RelayStopped("依頼が空です。")
         adapters = build_adapters(args, store, args.case)
         for adapter in adapters.values():
             adapter.check()
         relay = Relay(store, args.case, args.project, adapters, max_reviews=args.max_reviews, max_minutes=args.max_minutes,
-                      plan_first=not args.no_plan, max_input_chars=args.max_input_chars)
+                      plan_first=not args.no_plan, max_input_chars=args.max_input_chars,
+                      review_from=base, report=report, keep_roles=args.keep_roles)
         started = relay
         write_result(args, relay, "started", "", "")
         print(f"[ai-org relay] 開始：{relay.run_id}　記録：{relay.run_dir}")
-        print("[ai-org relay] 止めるとき：案件画面の「一時停止を要求」、または relay.py stop --case …")
+        if not base:
+            print("[ai-org relay] 止めるとき：案件画面の「一時停止を要求」、または relay.py stop --case …")
         relay.run(task, args.rounds)
         write_result(args, relay, "done", "done", "")
         print(f"[ai-org relay] 終了しました。記録：{relay.run_dir}")
         return 0
     except (RelayStopped, OSError, ValueError) as error:
         write_result(args, started, "stopped", classify(error), str(error))
-        print(f"[ai-org relay] 止まりました：{error}", file=sys.stderr)
+        text = str(error)
+        if started and started.review_from:  # 長い理由は記録にある。画面には1行だけ出す。
+            text = " ".join(text.split())[:300] + f"　記録：{started.run_dir}"
+        print(f"[ai-org relay] 止まりました：{text}", file=sys.stderr)
         return 1
     except KeyboardInterrupt:
         write_result(args, started, "stopped", "user_stop", "利用者の操作で止めました。")

@@ -102,7 +102,7 @@ func gitOnce(dir string, args ...string) (string, error) {
 // readsOnly tells whether the command may be run again without a side effect.
 func readsOnly(args []string) bool {
 	switch args[0] {
-	case "rev-parse", "ls-tree", "ls-files", "show", "status", "diff":
+	case "rev-parse", "merge-base", "ls-tree", "ls-files", "show", "status", "diff":
 		return true
 	case "symbolic-ref":
 		return len(args) == 3 && args[1] == "--quiet"
@@ -127,6 +127,22 @@ func unreadConfig(e error) bool {
 
 // Head is the commit checked out in dir.
 func Head(dir string) (string, error) { return git(dir, "rev-parse", "HEAD") }
+
+// ReviewBase is the full name of commit, which must come before HEAD.
+func ReviewBase(dir, commit string) (string, error) {
+	base, err := git(dir, "rev-parse", "--verify", "--quiet", "--end-of-options", commit+"^{commit}")
+	if strings.TrimSpace(commit) == "" || err != nil || base == "" {
+		return "", errors.New("--review-from のコミットが作業フォルダーにありません。")
+	}
+	if _, err = git(dir, "merge-base", "--is-ancestor", base, "HEAD"); err != nil {
+		return "", errors.New("--review-from のコミットは、HEAD より前のコミットを指定してください。")
+	}
+	head, err := Head(dir)
+	if err == nil && head == base {
+		err = errors.New("--review-from のコミットから HEAD までに変更がありません。変更をコミットし、その前のコミットを指定してください。")
+	}
+	return base, err
+}
 
 func decode(b []byte) (project, error) {
 	var p project

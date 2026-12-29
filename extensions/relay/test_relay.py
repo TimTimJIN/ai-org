@@ -1,8 +1,11 @@
 """relay 拡張のテスト。AI とアプリの画面は偽物に置き換える（実際には送らない）。"""
 import json
 import os
+from contextlib import redirect_stderr, redirect_stdout
+import io
 from pathlib import Path
 import re
+import subprocess
 import sys
 from tempfile import TemporaryDirectory
 import unittest
@@ -34,6 +37,11 @@ class FakeAI:
         if self.on_send:
             self.on_send(self)
         return self.replies.pop(0)
+
+
+class Screen(io.StringIO):
+    def reconfigure(self, **_values):
+        """main は標準出力の文字コードを変える。"""
 
 
 class Clock:
@@ -73,6 +81,164 @@ class RelayTests(unittest.TestCase):
         text = (Path(__file__).parents[2] / "native/extensions/relay/prompts_windows.go").read_text(encoding="utf-8")
         words = "".join(re.findall(r'"([^"]*)"', text.split("const reviewAll = ")[1].split("\n\n")[0]))
         self.assertEqual(words, REVIEW_ALL)
+        for name, value in (("countRule", relay.COUNT_RULE), ("recheck", relay.RECHECK)):
+            self.assertEqual(re.search(rf'\b{name}\s+= "([^"]*)"', text)[1], value)
+
+    # レビューから始める ------------------------------------------------------
+    def review_first(self, claude, codex, **options):
+        run = self.relay(claude, codex, review_from="start1", report="元の報告", **options)
+        out = io.StringIO()
+        try:
+            with redirect_stdout(out):
+                run.run()
+        finally:
+            self.screen = out.getvalue()
+            self.kinds = [json.loads(line) for line in (run.run_dir / "events.jsonl").read_text(encoding="utf-8").splitlines()]
+            self.assertFalse((run.relay_dir / "RUNNING").exists())
+        return run
+
+    def test_review_first_approved_at_once(self):
+        claude, codex = FakeAI(CLAUDE, []), FakeAI(CODEX, [f"長い返答の本文\n指摘の件数: 0\nRELAY: {APPROVED}"])
+        self.review_first(claude, codex)
+        (role, prompt), = codex.received
+        self.assertEqual((role, claude.received), ("reviewer", []))
+        for text in ("元の報告", "git diff start1..HEAD", REVIEW_ALL, relay.COUNT_RULE):
+            self.assertIn(text, prompt)
+        self.assertNotIn(relay.RECHECK, prompt)
+        self.assertEqual(self.store.roles(self.case_id)["plan"], "codex-implements")  # 指定がなければ入れ替える
+        self.assertEqual(self.screen, "[ai-org relay] レビュー（Codex）：APPROVED　指摘の件数：0\n")
+        self.assertEqual([(e["marker"], e["findings"]) for e in self.kinds if e["kind"] == "review"], [(APPROVED, 0)])
+        self.assertIn("長い返答の本文", str(self.kinds))
+
+    def test_review_first_fixes_in_new_conversations(self):
+        class Talk(FakeAI):
+            renewed = 0
+
+            def new_conversation(self):
+                self.renewed += 1
+        # 相談の提案を断って聞き直すときは、編集権を持ったままなので同じ会話を続ける。
+        claude = Talk(CLAUDE, ["質問\nRELAY: CONSULT", f"直した\nRELAY: {READY}"])
+        codex = Talk(CODEX, [f"ここが違う\n指摘の件数: ２\nRELAY: {CHANGES}", f"よい\nRELAY: {APPROVED}"])
+        self.review_first(claude, codex, keep_roles=True)
+        self.assertEqual((claude.renewed, codex.renewed, len(claude.received), len(codex.received)), (1, 2, 2, 2))
+        fix, again, recheck = claude.received[0][1], claude.received[1][1], codex.received[1][1]
+        for text in ("ここが違う", "元の報告", "git diff start1..HEAD", "担当は入れ替えない"):
+            self.assertIn(text, fix)
+        self.assertNotIn("担当を入れ替える", fix)
+        self.assertIn("断られました", again)
+        self.assertIn("ここが違う", again)
+        self.assertNotIn("元の報告", again)
+        for text in ("直した", "元の報告", "ここが違う", relay.RECHECK, "git diff start1..HEAD"):
+            self.assertIn(text, recheck)
+        self.assertEqual(self.store.roles(self.case_id)["plan"], "claude-implements")
+        self.assertIn("レビュー（Codex）：CHANGES_REQUESTED　指摘の件数：2\n", self.screen)
+        self.assertIn("APPROVED　指摘の件数：不明\n", self.screen)
+        self.assertNotIn("ここが違う", self.screen)
+        self.assertIn("担当は入れ替えずに", str(self.kinds))
+
+    def test_review_first_keeps_every_limit(self):
+        changes = f"b\nRELAY: {CHANGES}"
+        claude, codex = FakeAI(CLAUDE, [f"a\nRELAY: {READY}"]), FakeAI(CODEX, [changes] * 2)
+        with self.assertRaisesRegex(RelayStopped, "上限（2 回）"):
+            self.review_first(claude, codex, max_reviews=2)
+        self.assertEqual((len(claude.received), len(codex.received)), (1, 2))
+        with self.assertRaisesRegex(RelayStopped, "累積入力"):
+            self.review_first(FakeAI(CLAUDE, []), FakeAI(CODEX, []), max_input_chars=100)
+
+        def later(_ai):
+            self.clock.value += 10 * 60
+        claude = FakeAI(CLAUDE, [])
+        with self.assertRaises(relay.TimeLimit):
+            self.review_first(claude, FakeAI(CODEX, [changes], on_send=later), max_minutes=5)
+        for name in ("STOP", "PENDING", "RUNNING"):
+            codex = FakeAI(CODEX, [])
+            run = self.relay(claude, codex, review_from="start1", report="r")
+            (run.relay_dir / name).touch()
+            with self.assertRaises(RelayStopped):
+                run.run()
+            self.assertEqual(codex.received, [])
+            (run.relay_dir / name).unlink()
+
+        def pause(_ai):
+            CaseEditing(self.store, self.case_id).request_pause()
+        with self.assertRaisesRegex(relay.UserStop, "一時停止"):
+            self.review_first(claude, FakeAI(CODEX, [changes], on_send=pause))
+        self.assertEqual(claude.received, [])
+        self.assertEqual(self.store.roles(self.case_id)["plan"], "claude-implements")
+
+    def test_review_first_needs_a_free_case_and_both_inputs(self):
+        for bad in ({"review_from": "x"}, {"report": "x"}, {"review_from": "x", "report": " "}):
+            with self.assertRaisesRegex(RelayStopped, "両方"):
+                self.relay(FakeAI(CLAUDE, []), FakeAI(CODEX, []), **bad)
+        for args in (("依頼",), (None, 2)):
+            with self.assertRaisesRegex(RelayStopped, "1ラウンド"):
+                self.relay(FakeAI(CLAUDE, []), FakeAI(CODEX, []), review_from="x", report="r").run(*args)
+        CaseEditing(self.store, self.case_id).acquire("別の会話")
+        codex = FakeAI(CODEX, [])
+        with self.assertRaisesRegex(RelayStopped, "別の会話"):
+            self.review_first(FakeAI(CLAUDE, []), codex)
+        self.assertEqual(codex.received, [])
+
+    def test_kept_roles_still_need_the_returned_edit_right(self):
+        ready, approved = f"実装\nRELAY: {READY}", f"よい\nRELAY: {APPROVED}"
+        self.relay(FakeAI(CLAUDE, [ready]), FakeAI(CODEX, [approved]), keep_roles=True).run("x")
+        self.assertEqual(self.store.roles(self.case_id)["plan"], "claude-implements")
+
+        def keep_claim(ai):
+            CaseEditing(self.store, self.case_id).acquire(ai.side)
+        with self.assertRaisesRegex(RelayStopped, "持ったまま"):
+            self.relay(FakeAI(CLAUDE, [ready], on_send=keep_claim), FakeAI(CODEX, [approved]), keep_roles=True).run("x")
+
+    def test_findings(self):
+        for text, count in (("指摘の件数: 3", 3), ("**指摘の件数：１２件**", 12), ("指摘の件数: 1\nx\n`指摘の件数: 0`", 0),
+                            ("指摘の件数: <数>", None), ("本文に 指摘の件数: 3", None), ("", None)):
+            self.assertEqual(relay.findings(text), count, text)
+
+    def test_command_reviews_commits(self):
+        def git(*args):
+            return subprocess.run(["git", "-C", str(project), "-c", "user.name=t", "-c", "user.email=t@example.invalid",
+                                   "-c", "commit.gpgsign=false", "-c", f"core.hooksPath={project / 'none'}", *args],
+                                  check=True, capture_output=True, text=True).stdout.strip()
+        project, report = self.root / "p", self.root / "report.md"
+        project.mkdir()
+        git("init", "-q")
+        for name in ("one", "two"):
+            git("commit", "-q", "--allow-empty", "-m", name)
+        first, head = git("rev-parse", "HEAD~1"), git("rev-parse", "HEAD")
+        other = git("commit-tree", "HEAD^{tree}", "-m", "other")
+        report.write_text("\ufeff元の報告\n", encoding="utf-8")
+        empty = self.root / "empty.md"
+        empty.write_text("\n", encoding="utf-8")
+
+        def call(*extra, reply=f"長い本文\n指摘の件数: 1\nRELAY: {CHANGES}"):
+            codex, out, err = FakeAI(CODEX, [reply]), Screen(), Screen()
+            codex.check = lambda: None
+            claude = FakeAI(CLAUDE, [])
+            claude.check = lambda: None
+            with mock.patch("workspace_hub.CaseStore", return_value=self.store), redirect_stdout(out), redirect_stderr(err), \
+                    mock.patch.object(relay, "build_adapters", return_value={CLAUDE: claude, CODEX: codex}):
+                code = relay.main(["run", "--case", self.case_id, "--project", str(project), *extra])
+            return code, out.getvalue(), err.getvalue(), codex.received
+        good = ["--mode", "cli", "--review-from", "HEAD~1", "--report-file", str(report)]
+        code, out, err, received = call(*good, "--max-reviews", "1")
+        self.assertEqual((code, len(received)), (1, 1))
+        self.assertIn(f"git diff {first}..HEAD", received[0][1])  # 起点は全桁で固定する
+        self.assertIn("指摘の件数：1", out)
+        self.assertIn("上限（1 回）", err)
+        self.assertIn("記録：", err)
+        self.assertNotIn("長い本文", out + err)
+        self.assertLessEqual(len((out + err).strip().splitlines()), 3)
+        code, out, err, received = call(*good, "--keep-roles", reply=f"RELAY: {APPROVED}")
+        self.assertEqual((code, err), (0, ""))
+        self.assertEqual(self.store.roles(self.case_id)["plan"], "claude-implements")
+        for args, text in ((good[2:], "--mode cli"), ([*good, "--rounds", "2"], "1ラウンド"), (good[:4], "一緒に"),
+                           (["--mode", "cli", "--task", "x", *good[4:]], "一緒に"),
+                           ([*good[:5], str(empty)], "報告が空"),
+                           ([*good[:3], "none", *good[4:]], "ありません"), ([*good[:3], "", *good[4:]], "ありません"),
+                           ([*good[:3], other, *good[4:]], "HEAD より前"), ([*good[:3], head, *good[4:]], "変更がありません")):
+            code, out, err, received = call(*args)
+            self.assertEqual((code, received), (1, []), args)
+            self.assertIn(text, err, args)
 
     def test_cumulative_limit_before_send(self):
         claude = FakeAI(CLAUDE, [f"試験\nRELAY: {READY}"])
@@ -380,6 +546,13 @@ class CliAdapterTests(unittest.TestCase):
         self.assertNotIn("acceptEdits", second)
         self.assertEqual(second[second.index("--resume") + 1], "s1")
         self.assertEqual(self.calls[0][1], "実装して")  # 依頼は標準入力で渡す
+
+    def test_new_conversation_does_not_resume(self):
+        for side in (CLAUDE, CODEX):
+            cli = CliAdapter(side, ".", [])
+            cli.session = "old"
+            cli.new_conversation()
+            self.assertIsNone(cli.session)
 
     def test_codex_sandbox_by_role_and_resume(self):
         def runner(cmd, **kw):

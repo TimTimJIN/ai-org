@@ -161,6 +161,21 @@ python <使う版>/extensions/relay/relay.py run --case <案件ID> --project <�
 python <使う版>/extensions/relay/relay.py probe --side claude   （表示中の会話名と入力欄を見るだけ。送らない）
 ```
 
+実装済みのコミットを、レビューから始める（`--mode cli` だけ、1ラウンド）：
+
+```
+python <使う版>/extensions/relay/relay.py run --mode cli --case <案件ID> --project <作業フォルダー> ^
+  --review-from <変更の前のコミット> --report-file <実装の報告（UTF-8）> [--keep-roles] [--max-reviews 4]
+```
+
+- 修正と再レビューの往復を、長い会話の中で続けないための入口。呼び出す前に、変更をコミットし、`finish` で編集権を返しておく（誰かが編集権を持っていれば、送らずに止まる）。
+- レビューの対象は `git diff <コミット>..HEAD` と未コミットの変更。コミットは HEAD より前のものに限り、変更がなければ止まる。指摘があれば、いつもの「修正→レビュー」に続く。
+- 修正もレビューも、1通ごとに新しい CLI の会話で頼み、はじめの報告と前回の指摘を添える。相談の提案を断って聞き直すときだけ、同じ会話を続ける。
+- レビューだけで終えるなら `--max-reviews 1`（指摘があれば、往復の上限として終了コード1で止まる）。往復・時間・累積文字数の上限、停止、`RUNNING`・`PENDING` は通常の中継と同じ。
+- 画面には、記録の場所、返答の印、指摘の件数、止まった理由（300字まで）だけを出す。返答の全文は `relay\<実行ID>\` にある。件数はレビュー担当が書いた数で、書かれていなければ「不明」。
+- `--keep-roles`：承認されても担当予定（ROLES.json）を入れ替えない。編集権が返っていることは確かめる。通常の中継でも使える。
+- Go 版の `ai-org.exe relay run` も同じ指定を受け付けるが、いまは自動運転の予約からしか始められない。
+
 つなぎ方（`--mode`）：
 
 - `app`（既定）：Claude デスクトップアプリ（チャットと Claude Code）と ChatGPT アプリ（OpenAI.Codex の `ChatGPT.exe`。チャットと Codex）の画面に、Windows の UI Automation で書き込み、返答を読む。会話はアプリの履歴に残る。

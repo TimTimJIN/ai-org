@@ -38,6 +38,10 @@ type Program struct {
 	// up to the token file.
 	Tool, Finish func(agent string) string
 	Head         func() string // The commit the reviewer compares with.
+	// Base and Report, when set, begin with the review of what was committed
+	// after Base. Report is what its implementer says. Run then takes no task.
+	Base, Report string
+	KeepRoles    bool // An approval does not swap the two.
 	// Codex, when set, holds the claim for Codex and commits its changes. Its
 	// sandbox cannot write to .git, and runs as a user whose token file the
 	// relay cannot read. Without it Codex does both, like Claude Code.
@@ -78,6 +82,12 @@ func (p *Program) Run(ctx context.Context, task string) (err error) {
 	if p.run != "" || p.Sides[claudeSide] == nil || p.Sides[codexSide] == nil || p.Tool == nil || p.Finish == nil || p.Head == nil || p.Out == nil ||
 		p.Rounds < 1 || p.Rounds > 20 || p.MaxReviews < 1 || p.MaxReviews > 10 || p.MaxInputChars < 1 || p.Limit <= 0 || p.Turn <= 0 || !utf8.ValidString(task) {
 		return errors.New("中継の設定が不正です。")
+	}
+	if (p.Base == "") != (strings.TrimSpace(p.Report) == "") || !utf8.ValidString(p.Base+p.Report) || p.Base != "" && (p.Rounds != 1 || task != "") {
+		return errors.New("レビューから始める中継の設定が不正です。")
+	}
+	if p.Base != "" {
+		task = "実装済みの変更（" + p.Base + " から後）を、レビューから始めて仕上げる。"
 	}
 	if task = strings.TrimSpace(task); task == "" {
 		return errors.New("依頼が空です。")
@@ -177,22 +187,37 @@ func (p *Program) round(ctx context.Context, n int, task, previous string) (plan
 	if plan.Warning != "" {
 		return plan, errors.New(plan.Warning)
 	}
-	r := round{Options: Options{MaxReviews: p.MaxReviews}}
+	r := round{Options: Options{MaxReviews: p.MaxReviews}, keep: p.KeepRoles}
 	for side, name := range agentNames {
 		if name == plan.Implementer {
 			r.Implementer = side
 		}
 	}
-	base := p.Head()
+	base := p.Base
+	if base == "" {
+		base = p.Head()
+	} else if err = p.unclaimed("%s が編集権を持っています。返してから、レビューを始めてください。"); err != nil {
+		return plan, err
+	}
 	p.log("round", map[string]any{"round": n, "implementer": plan.Implementer, "reviewer": plan.Reviewer, "base": base})
 	target, why := r.first(), "チャットの AI が用意されていないので、計画を省いて実装から始める。"
-	report, review, note := "", "", ""
+	report, review, note, renewed := p.Report, "", "", true
+	if p.Base != "" && target == r.impl {
+		target, why = r.rev, "実装済みの変更を渡されたので、担当予定のレビュー担当 "+plan.Reviewer+" から始める。"
+	}
 	for hops := 0; ; hops++ {
 		p.route(target, why)
 		switch target.Step {
 		case "stop":
 			return plan, errors.New(why)
 		case "done":
+			if p.KeepRoles {
+				if err = p.unclaimed("承認されましたが、編集権を %s が持ったままです。"); err != nil {
+					return plan, err
+				}
+				p.log("turn", map[string]any{"text": "入れ替えない指定なので、担当予定はそのまま。"})
+				return plan, nil
+			}
 			swap, err := p.claims.CompleteTurn(p.agent(plan.Implementer), plan.Revision)
 			if err != nil {
 				return plan, err
@@ -205,6 +230,12 @@ func (p *Program) round(ctx context.Context, n int, task, previous string) (plan
 		}
 		if hops == maxHops {
 			return plan, fmt.Errorf("1ラウンドの送信が上限（%d 通）に達しました。人の判断を待ちます。", maxHops)
+		}
+		if p.Base != "" {
+			if renewed {
+				p.Sides[target.Endpoint].session = ""
+			}
+			note = p.context(target.Step, review, note, renewed)
 		}
 		prompt := ""
 		switch {
@@ -229,6 +260,9 @@ func (p *Program) round(ctx context.Context, n int, task, previous string) (plan
 		if err != nil {
 			return plan, err
 		}
+		if p.Base != "" {
+			p.tell(target, marker, reply)
+		}
 		if target.Step == "review" {
 			review = reply
 		} else {
@@ -248,7 +282,8 @@ func (p *Program) round(ctx context.Context, n int, task, previous string) (plan
 		}
 		next := r.next(target, marker)
 		why = r.why(target, marker, next)
-		if next == target {
+		renewed = next != target // A declined question goes on in its conversation.
+		if !renewed {
 			note = "相談の提案は、中継の規則で断られました（" + why + "）。自分の判断で進めてください。"
 		}
 		target = next
@@ -270,6 +305,9 @@ func (r *round) why(from Target, marker string, to Target) string {
 	case to == r.impl:
 		return rev + "が直してほしい点を挙げたので、" + impl + "に戻す。"
 	case to.Step == "done":
+		if r.keep {
+			return rev + "が承認した。担当は入れ替えずにラウンドを終える。"
+		}
 		return rev + "が承認した。担当を入れ替えてラウンドを終える。"
 	case marker == "CHANGES_REQUESTED" && from == r.rev:
 		return fmt.Sprintf("レビューの往復が上限（%d 回）に達した。人の判断を待つ。", r.MaxReviews)
@@ -287,7 +325,52 @@ func (p *Program) route(t Target, why string) {
 	}
 	text := "次は" + where + "「" + step + "」：" + why
 	p.log("route", map[string]any{"step": t.Step, "to": who, "text": text})
-	fmt.Fprintln(p.Out, "[ai-org relay] "+text)
+	if p.Base == "" {
+		fmt.Fprintln(p.Out, "[ai-org relay] "+text)
+	}
+}
+
+// unclaimed fails, naming the holder, while anybody holds the claim.
+func (p *Program) unclaimed(format string) error {
+	status, err := p.claims.Observe()
+	if err == nil && status.Owner != nil {
+		err = fmt.Errorf(format, *status.Owner)
+	}
+	return err
+}
+
+var findingsLine = regexp.MustCompile("(?m)^[ \\t>*`]*指摘の件数[:：][ \\t]*([0-9０-９]{1,6})[ \\t]*件?[ \\t*`]*$")
+
+// findings is how many the reviewer counted, or nil when it does not say.
+func findings(reply string) any {
+	all := findingsLine.FindAllStringSubmatch(strings.ReplaceAll(reply, "\r\n", "\n"), -1)
+	if len(all) == 0 {
+		return nil
+	}
+	n := 0
+	for _, d := range all[len(all)-1][1] {
+		if d >= '０' {
+			d -= '０' - '0'
+		}
+		n = n*10 + int(d-'0')
+	}
+	return n
+}
+
+// tell shows the mark and the number of findings. The rest is in the record.
+func (p *Program) tell(t Target, marker, reply string) {
+	name, count := "修正", ""
+	if t.Step == "review" {
+		name = "レビュー"
+		n := findings(reply)
+		p.log("review", map[string]any{"marker": marker, "findings": n})
+		if marker == "APPROVED" || marker == "CHANGES_REQUESTED" {
+			if count = "　指摘の件数：不明"; n != nil {
+				count = fmt.Sprintf("　指摘の件数：%d", n)
+			}
+		}
+	}
+	fmt.Fprintf(p.Out, "[ai-org relay] %s（%s）：%s%s\n", name, agentNames[t.Endpoint], marker, count)
 }
 
 // stop reports whether a person or the time limit ends the relay.
