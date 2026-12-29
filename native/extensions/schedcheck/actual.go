@@ -31,13 +31,13 @@ var (
 	beginCall = regexp.MustCompile(`^\s*(?:PYTHONUTF8=1` + gap + `)?(?:&` + gap + `)?(?:python(?:\.exe)?` + gap + `)?` +
 		`(?:"(?:[^"$` + "`" + `\n]*[\\/])?turn\.(?:exe|py)"|'(?:[^'\n]*[\\/])?turn\.(?:exe|py)'|(?:[\w:.~\\/-]*[\\/])?turn\.(?:exe|py))` +
 		`(?:` + gap + `--config` + gap + word + `)?` + gap + `begin` + gap + word + `(?:` + gap + `["']?([a-z0-9-]+)["']?)?\s*$`)
-	startLine = regexp.MustCompile(`(?m)^\s*<scheduled-task`)
+	startLine = regexp.MustCompile(`(?m)^[^\pL\pN\n]*<scheduled-task`)
 	// The other answers with WAIT tell that the session or the board was not
 	// usable. They do not tell whether there was work.
 	waited    = regexp.MustCompile(`^(?:利用枠|並行できる案件なし|他の会話が作業中)`)
 	beginWord = regexp.MustCompile(`(?i)\bbegin\b`)
-	turnWord  = regexp.MustCompile(`(?m)^[^\pL\pN\n]*(?:GO|REST|WAIT|PAUSE)(?:[^\pL\pN_]|$)`)
-	workWord  = regexp.MustCompile(`(?m)^[^\pL\pN\n]*GO[\s\pZ]*\{`)
+	workWord  = regexp.MustCompile(`\bGO[\s\pZ]*\{`)
+	color     = regexp.MustCompile("\x1b\\[[0-9;]*[A-Za-z]")
 )
 
 // eachLine fails on a line that is not JSON, because the record then proves
@@ -112,7 +112,7 @@ func ofUser(all string, blocks []*block) bool {
 		}
 	}
 	all = strings.TrimSpace(all)
-	return (all != "" || len(blocks) > 0) && !startLine.MatchString(all)
+	return (all != "" || len(blocks) > 0) && !strings.Contains(all, "<scheduled-task")
 }
 
 // begins tells whether a block calls the turn command to begin for a task. A
@@ -147,14 +147,14 @@ func (b block) begins(task, first string) (bool, error) {
 }
 
 // answer reads the result of a command. Only one text of a command that did not
-// fail shows an outcome. Turn tells whether any line looks like an answer, and
-// work whether one looks like GO.
-func (b block) answer() (kind, item string, turn, work bool, err error) {
+// fail shows an outcome. Work tells whether anything in
+// it looks like GO.
+func (b block) answer() (kind, item string, work bool, err error) {
 	all, blocks, err := parts(b.Content) // An error also if there is none.
 	if err != nil {
 		return
 	}
-	turn, work = turnWord.MatchString(all), workWord.MatchString(all)
+	work = workWord.MatchString(color.ReplaceAllString(all, ""))
 	if !b.Is_error && (len(blocks) == 0 || len(blocks) == 1 && blocks[0].Type == "text") {
 		kind, item = outcome(all)
 	}
@@ -170,8 +170,10 @@ func (b block) answer() (kind, item string, turn, work bool, err error) {
 func ClaudeRun(r io.Reader, first string) (a Actual, ok bool, err error) {
 	call, began, side, other := "", time.Time{}, false, false
 	open := map[string]bool{}  // By ID of a call, false after its result.
-	early := map[string]bool{} // The calls before the first begin.
-	work := false              // Another call than the first begin gave work.
+	soon := map[string]bool{}  // The calls so near to the launch that they show what was true then.
+	shell := map[string]bool{} // Those of them that may begin a turn.
+	early := false             // There was a call before the first begin.
+	again := false             // Another call than the first begin may have found work.
 	err = eachLine(r, func(line []byte) (bool, error) {
 		var kind struct {
 			Type, AgentId string
@@ -242,18 +244,23 @@ func ClaudeRun(r io.Reader, first string) (a Actual, ok bool, err error) {
 				if _, twice := open[b.Id]; twice { // Its result would fit two commands.
 					return false, errRecord
 				}
-				open[b.Id] = true
-				if call != "" {
-					continue // The first begin counts.
-				}
+				open[b.Id], soon[b.Id] = true, o.Timestamp.Sub(a.At) <= matchTime
+				shell[b.Id] = soon[b.Id] && (b.Name == "Bash" || b.Name == "PowerShell")
 				begin, err := b.begins(a.Task, first)
+				if call != "" { // The first begin counts.
+					again = again || soon[b.Id] && (begin || err != nil)
+					continue
+				}
 				if err != nil {
 					return false, err
 				}
-				if early[b.Id] = !begin; !begin {
+				if !begin {
+					early = true
 					continue
 				}
-				if o.Timestamp.Before(a.At) { // Also if it is missing.
+				// Every run begins with this call. One before it may have begun a
+				// turn in a way that nobody sees. The time may also be missing.
+				if early || o.Timestamp.Before(a.At) {
 					return false, errRecord
 				}
 				call, began = b.Id, o.Timestamp
@@ -262,15 +269,12 @@ func ClaudeRun(r io.Reader, first string) (a Actual, ok bool, err error) {
 					return false, errRecord
 				}
 				open[b.Tool_use_id] = false
-				kind, item, turn, gave, err := b.answer()
+				kind, item, work, err := b.answer()
 				if err != nil {
 					return false, err
 				}
 				if b.Tool_use_id != call {
-					if turn && early[b.Tool_use_id] {
-						return false, errRecord // A turn began in a way that was not seen.
-					}
-					work = work || gave
+					again = again || work && soon[b.Tool_use_id]
 					continue
 				}
 				if o.Timestamp.Before(began) {
@@ -290,14 +294,12 @@ func ClaudeRun(r io.Reader, first string) (a Actual, ok bool, err error) {
 	if err == nil && !ok && !side && !other {
 		err = errRecord
 	}
-	if err == nil && call != "" {
-		for id := range early {
-			if early[id] && open[id] {
-				err = errRecord // Nobody can tell whether it began a turn.
-			}
+	if err == nil && (a.Outcome == Wait || a.Outcome == Hold) {
+		for id := range open {
+			again = again || open[id] && shell[id] // Nobody saw its result.
 		}
-		if work && a.Outcome != Go && a.Outcome != "" {
-			err = errRecord // The run waited and still found work.
+		if again {
+			err = errRecord // The run waited and may still have found work.
 		}
 	}
 	return

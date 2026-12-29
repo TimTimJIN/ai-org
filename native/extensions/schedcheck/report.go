@@ -159,6 +159,9 @@ func Compare(e Evidence) []Compared {
 	return out
 }
 
+// over tells whether it was time to look again.
+func (v Verdict) over(at time.Time) bool { return v.Recheck != nil && !v.Recheck.After(at) }
+
 func (r Record) of(task string) Verdict {
 	return r.Verdicts[slices.IndexFunc(r.Verdicts, func(v Verdict) bool { return v.Task == task })]
 }
@@ -180,7 +183,7 @@ func (e Evidence) prediction(task string, launch time.Time) int {
 	p := e.Records[last]
 	for _, q := range e.Records {
 		a, b := p.of(task), q.of(task)
-		if before(q) && !q.done().Before(p.At) && (a.Verdict != b.Verdict || a.Launch != b.Launch) {
+		if before(q) && !q.done().Before(p.At) && (a.Verdict != b.Verdict || a.Launch != b.Launch || a.over(launch) != b.over(launch)) {
 			return -1
 		}
 	}
@@ -228,7 +231,7 @@ func (e Evidence) compare(task string) Compared {
 		var v Verdict
 		if i >= 0 && !used[i] && r.At.Sub(e.Records[i].At) <= matchTime {
 			v = e.Records[i].of(task)
-			if v.Recheck != nil && !v.Recheck.After(r.At) {
+			if v.over(r.At) {
 				v = Verdict{}
 			}
 			used[i] = true
