@@ -211,6 +211,29 @@ func TestNewestReadsEveryFormOfTheKey(t *testing.T) {
 	}
 }
 
+// The review: the rest of a broken line must not hide the time behind it.
+func TestNewestAfterABrokenTime(t *testing.T) {
+	t.Parallel()
+	now := time.Now()
+	c, o := world(t, now)
+	at, old := now.Add(-100*time.Hour-5*time.Minute+10*time.Second), now.Add(-90*24*time.Hour)
+	whole := fmt.Sprintf(`{"timestamp":%q}`, at.UTC().Format(time.RFC3339Nano))
+	path := filepath.Join(o.claude, "s50.jsonl")
+	for _, text := range []string{
+		`{"timestamp":"` + "\n" + whole, `{"timestamp":"` + whole, `{"timestamp":"2026-12` + whole, `{"timestamp":"\` + "\n" + whole, `{"timestamp":"\` + whole,
+		`{"timestamp":` + "\n" + whole[1:], `{"timestamp":` + whole[1:], `{"timestamp":` + whole, `{"timestamp"` + "\r\n" + whole, `{"x":"` + whole, `{"times` + whole,
+	} {
+		put(t, path, text+"\n", old)
+		info, _ := os.Stat(path)
+		if got := newest(path, info, now, now); !got.Equal(at) {
+			t.Errorf("%q: %v", text, got)
+		}
+		if x := made(t, c, o).Compared[0]; x.Passed || x.Unreadable != 1 {
+			t.Errorf("%q: %+v", text, x)
+		}
+	}
+}
+
 // The review: nobody knows what a call without a result would have shown.
 func TestWaitWithACallThatNeverAnswers(t *testing.T) {
 	t.Parallel()

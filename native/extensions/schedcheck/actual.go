@@ -271,6 +271,41 @@ func (b block) answer() (kind, item string, work, moved, empty bool, err error) 
 	return
 }
 
+// copies are the kinds of lines that repeat a message, or a part of it, which
+// also has a line of its own.
+var copies = []string{"api-request-blob", "call-started", "data-flow-records", "queue-operation"}
+
+// signs tells whether a line of an unknown kind has a message, a call or a
+// result, and whether it has a scheduled start. The keys count in every case.
+func signs(line []byte) (turn, start bool, err error) {
+	var all map[string]any
+	if err = json.Unmarshal(line, &all); err != nil {
+		return
+	}
+	var look func(any)
+	look = func(v any) {
+		switch v := v.(type) {
+		case string:
+			start = start || starts(v) > 0
+		case []any:
+			for _, v := range v {
+				look(v)
+			}
+		case map[string]any:
+			for key, v := range v {
+				kind, _ := v.(string)
+				turn = turn || fold(key) == "tool_use_id" || fold(key) == "type" && (strings.Contains(kind, "tool_use") || strings.Contains(kind, "tool_result"))
+				look(v)
+			}
+		}
+	}
+	look(all)
+	for key := range all {
+		turn = turn || fold(key) == "message"
+	}
+	return
+}
+
 // ClaudeRun reads the first turn command of a scheduled conversation. Its time
 // is the launch, because a check would have held that back. It returns false only
 // for what is surely another conversation, and keeps no text of it. Everything
@@ -284,7 +319,7 @@ func ClaudeRun(r io.Reader, first string) (a Actual, ok bool, err error) {
 	soon := map[str]bool{}  // The calls so near to the launch that they show what was true then.
 	shell := map[str]bool{} // Those of them that may begin a turn.
 	early := false          // There was a call before the first begin.
-	again := false          // Another call than the first begin may have found work.
+	again := false          // Something may have found work after the first answer, or in another call.
 	err = eachLine(r, func(line []byte) (bool, error) {
 		var kind struct {
 			Type, AgentId str
@@ -297,10 +332,18 @@ func ClaudeRun(r io.Reader, first string) (a Actual, ok bool, err error) {
 			return false, errRecord
 		}
 		if kind.Type != "user" && kind.Type != "assistant" {
-			return true, nil
+			if slices.Contains(copies, string(kind.Type)) {
+				return true, nil
+			}
+			turn, start, err := signs(line)
+			if err == nil && (start || turn && ok) {
+				err = errRecord // Its kind is lost, or nobody knows it.
+			}
+			return err == nil, err
 		}
 		if kind.IsSidechain {
 			side = true
+			again = again || ok // Another agent worked for this run.
 			return true, nil
 		}
 		var o struct {
@@ -378,7 +421,7 @@ func ClaudeRun(r io.Reader, first string) (a Actual, ok bool, err error) {
 				if early {
 					return false, errRecord
 				}
-				call = b.Id
+				call, again = b.Id, again || b.background()
 			case "tool_result":
 				if !open[b.Tool_use_id] || kind.Type != "user" { // The call is lost, or this is its second result.
 					return false, errRecord
@@ -395,6 +438,7 @@ func ClaudeRun(r io.Reader, first string) (a Actual, ok bool, err error) {
 					again = again || work && soon[b.Tool_use_id] || (empty || moved) && shell[b.Tool_use_id]
 					continue
 				}
+				again = again || moved
 				// A late answer does not show what was true at the launch.
 				if o.Timestamp.Sub(a.At) <= matchTime {
 					a.Outcome, a.Item, a.Shown = kind, item, o.Timestamp

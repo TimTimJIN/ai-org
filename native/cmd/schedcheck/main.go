@@ -359,9 +359,17 @@ func newest(path string, info fs.FileInfo, enough, now time.Time) time.Time {
 	if err != nil {
 		return now
 	}
-	for _, m := range stamp.FindAllSubmatch(raw, -1) {
+	// A broken value may reach into the next key, so the search goes on right
+	// after the start of each key and not after its value.
+	for {
+		m := stamp.FindSubmatchIndex(raw)
+		if m == nil {
+			break
+		}
 		var text string
-		if json.Unmarshal(m[1], &text) != nil {
+		err := json.Unmarshal(raw[m[2]:m[3]], &text)
+		raw = raw[m[0]+1:]
+		if err != nil {
 			continue
 		}
 		if at, err := time.Parse(time.RFC3339, text); err == nil && at.After(last) {
