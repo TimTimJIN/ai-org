@@ -69,7 +69,6 @@ ITEM = r"(?:[0-9①-⑳]{1,3} ?)?"  # 箇条書きの番号
 FINDINGS = re.compile(ITEM + r"指摘の件数 ?: ?([0-9]{1,6}) ?件?")
 ASKED = re.compile(ITEM + r"(?:指摘の件数 ?: ?[0-9]{1,6} ?件?|RELAY ?: ?[A-Z]+(?: (?i:relay-id) ?:)?(?: [0-9A-Za-z-]+)?|(?i:relay-id) ?:(?: ?[0-9A-Za-z-]+)?) ?")
 MARK_TAIL = " \t\u3000\u00a0*_`~\\|\"'」』）)]】.。"  # 印の後に付いていてよい飾り
-MARK_LINE = re.compile(ITEM + r"RELAY ?: ?[A-Z]{3,}")
 FENCE = re.compile(r"[ \t>]*(?:`{3,}|~{3,})[ \t]*[0-9A-Za-z_+-]*[ \t]*")
 READY, BLOCKED, APPROVED, CHANGES = "READY_FOR_REVIEW", "BLOCKED", "APPROVED", "CHANGES_REQUESTED"
 PLANNED, ANSWERED, ASK, REPLAN = "PLANNED", "ANSWERED", "CONSULT", "REPLAN"
@@ -176,17 +175,15 @@ def has_body(text):
 
 
 def own_marker(text, nonce):
-    """レビューから始める中継の印。最後の印の行だけを見る。別の依頼の relay-id や、読み切れない形なら None。
+    """レビューから始める中継の印。返答の最後の空でない行だけを見て、前の行には戻らない。
 
-    印の後に飾りのほかの文字が続く行（「… は例です」など）も受け取らない。
-    relay-id のない印は、返答の最後の行のときだけ受け取る。Go 版の ownMark と同じ規則。"""
-    lines = [line for line in reply_lines(text) if line.strip()]
-    at = next((i for i in reversed(range(len(lines))) if MARK_LINE.match(plain(lines[i]))), None)
-    match = MARKER.match(lines[at]) if at is not None else None
-    if match is None or match.group(1) not in KNOWN or lines[at][match.end():].strip(MARK_TAIL):
+    前の行の印は引用や例のことがあるので、最後の行が正規の印でなければ None（中継は止まる）。
+    別の依頼の relay-id や、印の後に飾りのほかの文字が続く行も受け取らない。Go 版の ownMark と同じ規則。"""
+    last = next((line for line in reversed(reply_lines(text)) if line.strip()), "")
+    match = MARKER.match(last)
+    if match is None or match.group(1) not in KNOWN or match.group(2) not in (None, nonce) or last[match.end():].strip(MARK_TAIL):
         return None
-    ours = at == len(lines) - 1 if match.group(2) is None else match.group(2) == nonce
-    return match.group(1) if ours else None
+    return match.group(1)
 
 
 def review_base(project, commit):

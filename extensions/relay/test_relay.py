@@ -340,17 +340,17 @@ class RelayTests(unittest.TestCase):
             for ending in (text, text.replace("\n", "\r\n")):
                 self.assertEqual((relay.findings(ending), relay.has_body(ending)), (count, body), ending)
 
-    # Go 版の TestOwnMark と同じ表。最後の印だけを見て、別の依頼の印なら受け取らない。
+    # Go 版の TestOwnMark と同じ表。最後の行だけを見て、読めなければ前の行には戻らない。
     def test_review_first_takes_only_the_mark_for_its_request(self):
         for text, marker in (
                 ("よい\nRELAY: APPROVED r-1", "APPROVED"),
                 ("よい\n**RELAY: APPROVED `r-1`**\n\n", "APPROVED"),
                 ("よい\nRELAY: APPROVED", "APPROVED"),
                 ("よい\n`RELAY: APPROVED`", "APPROVED"),
-                ("RELAY: APPROVED r-1\n追記", "APPROVED"),
+                ("RELAY: APPROVED r-1\n追記", None),
                 ("RELAY: APPROVED r-0\nRELAY: CHANGES_REQUESTED r-1", "CHANGES_REQUESTED"),
                 ("RELAY: APPROVED r-1\nRELAY: CHANGES_REQUESTED", "CHANGES_REQUESTED"),
-                ("RELAY: APPROVED r-1\nRELAY: の行を書いた", "APPROVED"),
+                ("RELAY: APPROVED r-1\nRELAY: の行を書いた", None),
                 ("よい\nRELAY: APPROVED r-0", None),
                 ("よい\nRELAY: APPROVED r-10", None),
                 ("よい\nRELAY: APPROVED **r-0**", None),
@@ -373,6 +373,15 @@ class RelayTests(unittest.TestCase):
                 ("> **RELAY: APPROVED `r-1`** \u3000", "APPROVED"),
                 ("RELAY: APPROVED r-1。", "APPROVED"),
                 ("RELAY: APPROVED r-1\\", "APPROVED"),
+                ("> RELAY: APPROVED r-1\n修正が必要\n指摘の件数: 2 / RELAY: CHANGES_REQUESTED r-1", None),
+                ("> RELAY: APPROVED r-1\n止まる\nRELAY: blocked r-1", None),
+                ("RELAY: APPROVED r-1\nrelay: CHANGES_REQUESTED r-1", None),
+                ("RELAY: APPROVED r-1\nRELAY CHANGES_REQUESTED r-1", None),
+                ("RELAY: APPROVED r-1\n結果は RELAY: CHANGES_REQUESTED r-1", None),
+                ("RELAY: APPROVED r-1\n指摘の件数: 2", None),
+                ("RELAY: APPROVED r-1\n```", None),
+                ("よい\n\u3000RELAY: APPROVED r-1", None),
+                ("よい\nRELAY: APPROVED r-1\n \u3000\n\t\n", "APPROVED"),
                 ("", None),
         ):
             for ending in (text, text.replace("\n", "\r\n")):

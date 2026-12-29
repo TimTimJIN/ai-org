@@ -628,7 +628,7 @@ func TestClosing(t *testing.T) {
 	}
 }
 
-// The same table as in Python: the last mark decides, and never one for
+// The same table as in Python: only the final line decides, and never one for
 // another request.
 func TestOwnMark(t *testing.T) {
 	for _, x := range [][2]string{
@@ -636,10 +636,10 @@ func TestOwnMark(t *testing.T) {
 		{"よい\n**RELAY: APPROVED `r-1`**\n\n", "APPROVED"},
 		{"よい\nRELAY: APPROVED", "APPROVED"},
 		{"よい\n`RELAY: APPROVED`", "APPROVED"},
-		{"RELAY: APPROVED r-1\n追記", "APPROVED"},
+		{"RELAY: APPROVED r-1\n追記", ""},
 		{"RELAY: APPROVED r-0\nRELAY: CHANGES_REQUESTED r-1", "CHANGES_REQUESTED"},
 		{"RELAY: APPROVED r-1\nRELAY: CHANGES_REQUESTED", "CHANGES_REQUESTED"},
-		{"RELAY: APPROVED r-1\nRELAY: の行を書いた", "APPROVED"},
+		{"RELAY: APPROVED r-1\nRELAY: の行を書いた", ""},
 		{"よい\nRELAY: APPROVED r-0", ""},
 		{"よい\nRELAY: APPROVED r-10", ""},
 		{"よい\nRELAY: APPROVED **r-0**", ""},
@@ -662,6 +662,15 @@ func TestOwnMark(t *testing.T) {
 		{"> **RELAY: APPROVED `r-1`** \u3000", "APPROVED"},
 		{"RELAY: APPROVED r-1。", "APPROVED"},
 		{"RELAY: APPROVED r-1\\", "APPROVED"},
+		{"> RELAY: APPROVED r-1\n修正が必要\n指摘の件数: 2 / RELAY: CHANGES_REQUESTED r-1", ""},
+		{"> RELAY: APPROVED r-1\n止まる\nRELAY: blocked r-1", ""},
+		{"RELAY: APPROVED r-1\nrelay: CHANGES_REQUESTED r-1", ""},
+		{"RELAY: APPROVED r-1\nRELAY CHANGES_REQUESTED r-1", ""},
+		{"RELAY: APPROVED r-1\n結果は RELAY: CHANGES_REQUESTED r-1", ""},
+		{"RELAY: APPROVED r-1\n指摘の件数: 2", ""},
+		{"RELAY: APPROVED r-1\n```", ""},
+		{"よい\n\u3000RELAY: APPROVED r-1", ""},
+		{"よい\nRELAY: APPROVED r-1\n \u3000\n\t\n", "APPROVED"},
 		{"", ""},
 	} {
 		for _, text := range []string{x[0], strings.ReplaceAll(x[0], "\n", "\r\n")} {

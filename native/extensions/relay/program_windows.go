@@ -377,7 +377,6 @@ const listItem = `(?:[0-9①-⑳]{1,3} ?)?` // Its number in a list.
 var (
 	findingsLine = regexp.MustCompile("^" + listItem + `指摘の件数 ?: ?([0-9]{1,6}) ?件?$`)
 	askedLine    = regexp.MustCompile("^" + listItem + `(?:指摘の件数 ?: ?[0-9]{1,6} ?件?|RELAY ?: ?[A-Z]+(?: (?i:relay-id) ?:)?(?: [0-9A-Za-z-]+)?|(?i:relay-id) ?:(?: ?[0-9A-Za-z-]+)?) ?`)
-	markLine     = regexp.MustCompile("^" + listItem + `RELAY ?: ?[A-Z]{3,}`)
 	fenceLine    = regexp.MustCompile("^[ \\t>]*(?:`{3,}|~{3,})[ \\t]*[0-9A-Za-z_+-]*[ \\t]*$")
 )
 
@@ -594,20 +593,17 @@ const markTail = " \t\u3000\u00a0*_`~\\|\"'」』）)]】.。"
 
 var known = []string{"READY_FOR_REVIEW", "BLOCKED", "APPROVED", "CHANGES_REQUESTED", "PLANNED", "ANSWERED", "CONSULT", "REPLAN"}
 
-// ownMark is the mark of a relay that starts with the review: the last line
-// that looks like one decides. It is none when it names another request or
-// cannot be read whole, and none when anything but decoration follows it.
-// Without a relay-id it has to be the final line.
+// ownMark is the mark of a relay that starts with the review. Only the final
+// line that is not blank counts: a mark further up may be a quote or an
+// example. It is none when that line names another request, or when it holds
+// anything but the mark and decoration.
 func ownMark(reply, id string) string {
-	lines := slices.DeleteFunc(replyLines(reply), func(line string) bool { return strings.TrimSpace(line) == "" })
-	for i, line := range slices.Backward(lines) {
-		if !markLine.MatchString(plain(line)) {
+	for _, line := range slices.Backward(replyLines(reply)) {
+		if strings.TrimSpace(line) == "" {
 			continue
 		}
-		line = strings.TrimSpace(line)
 		m := closingMark.FindStringSubmatch(line)
-		if m == nil || !slices.Contains(known, m[1]) || m[2] != "" && m[2] != id ||
-			m[2] == "" && i != len(lines)-1 || strings.Trim(line[len(m[0]):], markTail) != "" {
+		if m == nil || !slices.Contains(known, m[1]) || m[2] != "" && m[2] != id || strings.Trim(line[len(m[0]):], markTail) != "" {
 			return ""
 		}
 		return m[1]
