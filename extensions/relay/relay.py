@@ -40,6 +40,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import unicodedata
 
 HERE = Path(__file__).resolve().parent
 HOME = HERE.parent.parent
@@ -63,8 +64,11 @@ REVIEW_ALL = ("【1回で出し切る】見つけた時点で止めず、対象�
 # レビューから始める中継だけで使う文。毎回新しい会話に頼むので、前の内容を添える。
 COUNT_RULE = "返答の最後の行（RELAY: の行）の直前に、`指摘の件数: <数>` とだけ書いた行を置く（直してほしい指摘の数。なければ 0）。"
 RECHECK = "前回の指摘が解消したかを1件ずつ判定し、そのうえで変更の全体も確かめる。"
-FINDINGS = re.compile(r"^[ \t>*`]*指摘の件数[:：][ \t]*([0-9０-９]{1,6})[ \t]*件?[ \t*`]*$", re.M)
-RELAY_ID = re.compile(r"^[ \t>*`]*relay-id:.*$", re.M)
+# 中継が決めた行（指摘の件数、印、relay-id）。plain() で飾りを除いた1行の全体と比べる。Go 版の program_windows.go と同じ規則。
+ITEM = r"[- ]*(?:[0-9①-⑳]{1,3}[- ]*)?"  # 箇条書きの記号と番号
+FINDINGS = re.compile(ITEM + r"指摘の件数 ?: ?([0-9]{1,6}) ?件?[- ]*")
+ASKED = re.compile(ITEM + r"(?:RELAY ?: ?[A-Z]+(?: (?i:relay-id) ?:)?(?: [0-9A-Za-z-]+)?|(?i:relay-id) ?:(?: ?[0-9A-Za-z-]+)?)[- ]*")
+FENCE = re.compile(r"[ \t>]*(?:`{3,}|~{3,})[ \t]*[0-9A-Za-z_+-]*[ \t]*")
 READY, BLOCKED, APPROVED, CHANGES = "READY_FOR_REVIEW", "BLOCKED", "APPROVED", "CHANGES_REQUESTED"
 PLANNED, ANSWERED, ASK, REPLAN = "PLANNED", "ANSWERED", "CONSULT", "REPLAN"
 KNOWN = {READY, BLOCKED, APPROVED, CHANGES, PLANNED, ANSWERED, ASK, REPLAN}
@@ -128,18 +132,38 @@ def final_line_marker(text):
     return match.group(1) if match and match.group(1) in KNOWN and not last[match.end():].strip(" `*") else None
 
 
+def plain(line):
+    """1行から飾り（太字、引用、箇条書き、かっこなど）を除き、全角の英数字・記号と空白をそろえる。"""
+    kept = []
+    for char in line:
+        if "！" <= char <= "～":
+            char = chr(ord(char) - 0xFEE0)
+        if char in "_\\" or unicodedata.category(char) in ("Cf", "Mn", "Me"):  # 見えない文字も除く。
+            continue
+        if "‐" <= char <= "―" or char == "−":
+            char = "-"
+        kept.append(char if char.isalnum() or char in ":-" else " ")
+    return " ".join("".join(kept).split())
+
+
+def reply_lines(text):
+    return (text or "").replace("\r\n", "\n").replace("\r", "\n").split("\n")
+
+
 def findings(text):
     """レビュー担当が書いた指摘の件数。書かれていなければ None。"""
-    found = FINDINGS.findall(text or "")
-    return int(found[-1]) if found else None
+    found = [match for line in reply_lines(text) if (match := FINDINGS.fullmatch(plain(line)))]
+    return int(found[-1].group(1)) if found else None
 
 
 def has_body(text):
-    """中継が決めた行（印、指摘の件数、relay-id）のほかに、読める中身があるか。"""
-    text = (text or "").replace("\r\n", "\n")
-    for line in (MARKER, FINDINGS, RELAY_ID):
-        text = line.sub("", text)
-    return any(char.isalnum() for char in text)
+    """中継が決めた行（印、指摘の件数、relay-id）のほかに、読める中身があるか。中身が続く行は本文とする。"""
+    for line in reply_lines(text):
+        words = plain(line)
+        if (any(char.isalnum() for char in words) and not FENCE.fullmatch(line)
+                and not FINDINGS.fullmatch(words) and not ASKED.fullmatch(words)):
+            return True
+    return False
 
 
 def review_base(project, commit):

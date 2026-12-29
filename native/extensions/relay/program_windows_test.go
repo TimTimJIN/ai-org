@@ -363,7 +363,7 @@ func TestProgramReviewFirstChecksEveryReview(t *testing.T) {
 func TestProgramReviewFirstPassesOnNothingEmpty(t *testing.T) {
 	const changes, ready = "RELAY: CHANGES_REQUESTED {id}", "RELAY: READY_FOR_REVIEW {id}"
 	for _, reply := range []string{changes, "\n \n**" + changes + "**", "指摘の件数: 2\n" + changes, "指摘の件数: ２\r\n\r\n`" + changes + "`",
-		"```\nrelay-id: {id}\n```\n---\n" + changes} {
+		"```\nrelay-id: {id}\n```\n---\n" + changes, "指摘の件数: **2**\n" + changes, "\u3000指摘の件数: 2\n" + changes, "- 指摘の件数: 2\n" + changes} {
 		f := newRelay(t, nil, []string{reply})
 		f.Base, f.Report = "start1", "元の報告"
 		if err := f.Run(t.Context(), ""); err == nil || !strings.Contains(err.Error(), "Codex の返答に指摘の本文がない") || len(f.prompts) != 1 {
@@ -408,6 +408,52 @@ func TestFindings(t *testing.T) {
 		"指摘の件数: <数>": nil, "本文に 指摘の件数: 3": nil, "": nil} {
 		if got := findings(text); got != want {
 			t.Error(text, got)
+		}
+	}
+}
+
+// The same table as test_lines_the_relay_asks_for in Python.
+func TestRelayLines(t *testing.T) {
+	for _, x := range []struct {
+		text  string
+		count any
+		body  bool
+	}{
+		{"指摘の件数: **2**", 2, false},
+		{"\u3000指摘の件数: 2", 2, false},
+		{"- 指摘の件数: 2", 2, false},
+		{"1. **指摘の件数**： `２` 件。", 2, false},
+		{"## 指摘の件数 : 12件", 12, false},
+		{"> * __指摘の件数:__ 2\\", 2, false},
+		{"・指摘の件数：\u00a0２\u3000", 2, false},
+		{"「指摘の件数: 2」", 2, false},
+		{"| 指摘の件数: 2 |", 2, false},
+		{"\u200b指摘の件数: 2\ufeff", 2, false},
+		{"```text\n指摘の件数: 2\n```", 2, false},
+		{"- RELAY: **CHANGES_REQUESTED** x-1", nil, false},
+		{"\u3000**RELAY:** CHANGES\\_REQUESTED `x-1`", nil, false},
+		{"「ＲＥＬＡＹ： CHANGES_REQUESTED」", nil, false},
+		{"1) RELAY: CHANGES_REQUESTED relay-id: x-1", nil, false},
+		{"- relay-id: **x-1**", nil, false},
+		{"\u3000relay\u2011id： `x-1`", nil, false},
+		{"**Relay-ID**: x-1", nil, false},
+		{"***\n- \n\u3000", nil, false},
+		{"指摘の件数: 2 a.py:3 が違う", nil, true},
+		{"指摘の件数: 2（a.py:3）", nil, true},
+		{"- 指摘の件数: 1/2", nil, true},
+		{"本文に 指摘の件数: 3", nil, true},
+		{"指摘の件数: 2\n- a.py:3", 2, true},
+		{"- RELAY: CHANGES_REQUESTED x-1 a.py:3 が違う", nil, true},
+		{"relay-id: x-1 の扱いが違う", nil, true},
+		{"relay-id の扱いが違う", nil, true},
+		{"```a.py```", nil, true},
+		{"①", nil, true},
+		{"2件", nil, true},
+	} {
+		for _, text := range []string{x.text, strings.ReplaceAll(x.text, "\n", "\r\n")} {
+			if n, b := findings(text), hasBody(text); n != x.count || b != x.body {
+				t.Errorf("%q %v %v", text, n, b)
+			}
 		}
 	}
 }

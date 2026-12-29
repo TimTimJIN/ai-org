@@ -244,7 +244,8 @@ class RelayTests(unittest.TestCase):
     def test_review_first_never_passes_on_an_empty_reply(self):
         marks = "指摘の件数: 2\n"
         for mark in (f"RELAY: {CHANGES}", f"\n \n**RELAY: {CHANGES}**", f"{marks}RELAY: {CHANGES}", f"{marks}\n`RELAY: {CHANGES}`",
-                     f"```\nrelay-id: x\n```\n---\nRELAY: {CHANGES}"):
+                     f"```\nrelay-id: x\n```\n---\nRELAY: {CHANGES}", f"指摘の件数: **2**\nRELAY: {CHANGES}",
+                     f"\u3000指摘の件数: 2\nRELAY: {CHANGES}", f"- 指摘の件数: 2\nRELAY: {CHANGES}"):
             claude, codex = FakeAI(CLAUDE, []), FakeAI(CODEX, [mark])
             with self.assertRaisesRegex(RelayStopped, "Codex の返答に指摘の本文がない"):
                 self.review_first(claude, codex)
@@ -295,6 +296,43 @@ class RelayTests(unittest.TestCase):
         for text, count in (("指摘の件数: 3", 3), ("**指摘の件数：１２件**", 12), ("指摘の件数: 1\nx\n`指摘の件数: 0`", 0),
                             ("指摘の件数: <数>", None), ("本文に 指摘の件数: 3", None), ("", None)):
             self.assertEqual(relay.findings(text), count, text)
+
+    # Go 版の TestRelayLines と同じ表。
+    def test_lines_the_relay_asks_for(self):
+        for text, count, body in (
+                ("指摘の件数: **2**", 2, False),
+                ("\u3000指摘の件数: 2", 2, False),
+                ("- 指摘の件数: 2", 2, False),
+                ("1. **指摘の件数**： `２` 件。", 2, False),
+                ("## 指摘の件数 : 12件", 12, False),
+                ("> * __指摘の件数:__ 2\\", 2, False),
+                ("・指摘の件数：\u00a0２\u3000", 2, False),
+                ("「指摘の件数: 2」", 2, False),
+                ("| 指摘の件数: 2 |", 2, False),
+                ("\u200b指摘の件数: 2\ufeff", 2, False),
+                ("```text\n指摘の件数: 2\n```", 2, False),
+                ("- RELAY: **CHANGES_REQUESTED** x-1", None, False),
+                ("\u3000**RELAY:** CHANGES\\_REQUESTED `x-1`", None, False),
+                ("「ＲＥＬＡＹ： CHANGES_REQUESTED」", None, False),
+                ("1) RELAY: CHANGES_REQUESTED relay-id: x-1", None, False),
+                ("- relay-id: **x-1**", None, False),
+                ("\u3000relay\u2011id： `x-1`", None, False),
+                ("**Relay-ID**: x-1", None, False),
+                ("***\n- \n\u3000", None, False),
+                ("指摘の件数: 2 a.py:3 が違う", None, True),
+                ("指摘の件数: 2（a.py:3）", None, True),
+                ("- 指摘の件数: 1/2", None, True),
+                ("本文に 指摘の件数: 3", None, True),
+                ("指摘の件数: 2\n- a.py:3", 2, True),
+                ("- RELAY: CHANGES_REQUESTED x-1 a.py:3 が違う", None, True),
+                ("relay-id: x-1 の扱いが違う", None, True),
+                ("relay-id の扱いが違う", None, True),
+                ("```a.py```", None, True),
+                ("①", None, True),
+                ("2件", None, True),
+        ):
+            for ending in (text, text.replace("\n", "\r\n")):
+                self.assertEqual((relay.findings(ending), relay.has_body(ending)), (count, body), ending)
 
     def test_command_reviews_commits(self):
         def git(*args):

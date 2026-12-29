@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 	"unicode"
@@ -368,34 +369,62 @@ func (p *Program) unclaimed(format string) error {
 	return err
 }
 
-var findingsLine = regexp.MustCompile("(?m)^[ \\t>*`]*指摘の件数[:：][ \\t]*([0-9０-９]{1,6})[ \\t]*件?[ \\t*`]*$")
+// The lines the relay asks for: the number of findings, the mark and the
+// relay-id. Each is compared with a whole line from plain. relay.py has the
+// same rules.
+const listItem = `^[- ]*(?:[0-9①-⑳]{1,3}[- ]*)?` // Its bullet and number.
+
+var (
+	findingsLine = regexp.MustCompile(listItem + `指摘の件数 ?: ?([0-9]{1,6}) ?件?[- ]*$`)
+	askedLine    = regexp.MustCompile(listItem + `(?:RELAY ?: ?[A-Z]+(?: (?i:relay-id) ?:)?(?: [0-9A-Za-z-]+)?|(?i:relay-id) ?:(?: ?[0-9A-Za-z-]+)?)[- ]*$`)
+	fenceLine    = regexp.MustCompile("^[ \\t>]*(?:`{3,}|~{3,})[ \\t]*[0-9A-Za-z_+-]*[ \\t]*$")
+)
+
+func alnum(r rune) bool { return unicode.IsLetter(r) || unicode.IsNumber(r) }
+
+// plain drops the decoration of one line (bold, quotes, bullets, brackets) and
+// makes full-width letters, digits, signs and blanks ordinary ones.
+func plain(line string) string {
+	line = strings.Map(func(r rune) rune {
+		if r >= '！' && r <= '～' {
+			r -= 0xFEE0
+		}
+		switch {
+		case r == '_' || r == '\\' || unicode.In(r, unicode.Cf, unicode.Mn, unicode.Me): // Unseen ones too.
+			return -1
+		case r >= '\u2010' && r <= '\u2015' || r == '\u2212':
+			return '-'
+		case alnum(r) || r == ':' || r == '-':
+			return r
+		}
+		return ' '
+	}, line)
+	return strings.Join(strings.Fields(line), " ")
+}
+
+func replyLines(reply string) []string {
+	return strings.Split(strings.NewReplacer("\r\n", "\n", "\r", "\n").Replace(reply), "\n")
+}
 
 // findings is how many the reviewer counted, or nil when it does not say.
 func findings(reply string) any {
-	all := findingsLine.FindAllStringSubmatch(strings.ReplaceAll(reply, "\r\n", "\n"), -1)
-	if len(all) == 0 {
-		return nil
-	}
-	n := 0
-	for _, d := range all[len(all)-1][1] {
-		if d >= '０' {
-			d -= '０' - '0'
+	var found any
+	for _, line := range replyLines(reply) {
+		if m := findingsLine.FindStringSubmatch(plain(line)); m != nil {
+			found, _ = strconv.Atoi(m[1])
 		}
-		n = n*10 + int(d-'0')
 	}
-	return n
+	return found
 }
 
-var idLine = regexp.MustCompile("(?m)^[ \\t>*`]*relay-id:.*$")
-
 // hasBody reports whether a reply says anything beside the lines the relay
-// itself asks for: the mark, the number of findings and the relay-id.
+// itself asks for: the mark, the number of findings and the relay-id. Such a
+// line with more after it is part of the body.
 func hasBody(reply string) bool {
-	reply = strings.ReplaceAll(reply, "\r\n", "\n")
-	for _, line := range []*regexp.Regexp{closingMark, findingsLine, idLine} {
-		reply = line.ReplaceAllString(reply, "")
-	}
-	return strings.ContainsFunc(reply, func(r rune) bool { return unicode.IsLetter(r) || unicode.IsNumber(r) })
+	return slices.ContainsFunc(replyLines(reply), func(line string) bool {
+		words := plain(line)
+		return strings.ContainsFunc(words, alnum) && !fenceLine.MatchString(line) && !findingsLine.MatchString(words) && !askedLine.MatchString(words)
+	})
 }
 
 // tell shows the mark and the number of findings. The rest is in the record.
