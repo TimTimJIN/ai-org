@@ -1,5 +1,9 @@
 # ai-org 開発状況
 
+更新: 2026-12-30 05:57（Codex ai-org P2-42 再照合0556）
+
+P2-42（S・未受入）ec063a9。子 outputs/gate_windows_test.go で復旧記録・予約情報の差替と欠落による旧情報の誤受入を24/24再現。WithLock内で両ファイルを読み直し、元の内容と一致しなければ模擬回収を拒否。gate.ps1 -Native <repo>\native 全3回成功、24/24拒否、後任競合6/6成功（reload-before.txt、reload.txt）。05:56 review-display off、Gemini未依頼、Claude未審査。本体未統合・実回収なし。次は内容が同一の別の予約ディレクトリへの置換を隔離検証。
+
 更新: 2026-12-30 05:42（Codex ai-org P2-42 排他0541）
 
 P2-42（S・未受入）157b5fd。子 outputs/gate_windows_test.go で復旧照合直後に別のStoreから編集権を取得できる競合を6/6再現。照合から模擬回収までstore.WithLock内に収め、Claude・Codex両段階で6/6 ErrBusy、解除後の後任取得成功、診断ロックと予約保持。gate.ps1 -Native <repo>\native 全3回成功（race-before.txt、race.txt）。05:42 review-display off、Gemini未依頼、Claude未審査。本体未統合・実回収なし。次は照合前に読み込んだ復旧記録と予約情報の差し替えを隔離検証。
@@ -27,7 +31,3 @@ P2-42（S・未受入）49f4291。子 outputs/gate.ps1 -Native <repo>\native で
 更新: 2026-12-30 04:11（Codex ai-org P2-42 既存0411）
 
 P2-42（S・未受入）8ff3fef。子 outputs/gate.ps1 -Native <repo>\native で1年前の所有者不明ファイル・旧形式ディレクトリを検証。別プロセス各2回×3組、計12回すべて診断拒否、模擬呼出し0、同一物・更新時刻・内容を保全。旧形式のアクセス拒否を区別して試験を修正、10項目各3/3合格（existing.txt）。04:11 review-display off、Gemini未依頼、Claude未審査。本体未統合。次は正規recoverと診断ロックの接続条件を照合。
-
-更新: 2026-12-30 03:56（Codex ai-org P2-42 置換0356）
-
-P2-42（S・未受入）528e9a6。子 outputs/gate.ps1 -Native <repo>\native で診断中のロック置換後に後任のファイルを誤削除する事象を6/6再現。隔離試作で排他的にファイルを新規作成し、置換を拒否。正常時のみ取得ハンドルで削除。両段階の置換・異常終了など8項目各3/3合格（replace-before.txt、replace.txt）。03:56 review-display off、Gemini未依頼、Claude未審査。本体未統合。次は既存の所有者不明ファイル・旧形式ディレクトリで呼出し0と内容保全を確認。
