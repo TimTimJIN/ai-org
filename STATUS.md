@@ -1,5 +1,9 @@
 # ai-org 開発状況
 
+更新: 2026-12-30 04:26（Codex ai-org P2-42 回復0426）
+
+P2-42（S・未受入）49f4291。子 outputs/gate.ps1 -Native <repo>\native で隔離した模擬案件の編集権と診断ロックを照合。両段階で異常終了後、誤った編集権IDの拒否・正規Recover成功・後任取得後の旧ID再利用拒否の各時点で再診断18/18拒否、呼出し0、同一ロック・予約を保持。12項目各3/3合格（recover-gate.txt）。04:26 review-display off、Gemini未依頼、Claude未審査。本体未統合・実案件の復旧なし。次は復旧記録と診断試行の対応が欠けた場合・別試行の場合の解除拒否を隔離検証。
+
 更新: 2026-12-30 04:11（Codex ai-org P2-42 既存0411）
 
 P2-42（S・未受入）8ff3fef。子 outputs/gate.ps1 -Native <repo>\native で1年前の所有者不明ファイル・旧形式ディレクトリを検証。別プロセス各2回×3組、計12回すべて診断拒否、模擬呼出し0、同一物・更新時刻・内容を保全。旧形式のアクセス拒否を区別して試験を修正、10項目各3/3合格（existing.txt）。04:11 review-display off、Gemini未依頼、Claude未審査。本体未統合。次は正規recoverと診断ロックの接続条件を照合。
@@ -27,7 +31,3 @@ P2-42（S・未受入）3c86fd5。子 outputs/acceptance.md に受入条件を�
 更新: 2026-12-30 02:42（Codex ai-org P2-42 直前交代0241）
 
 P2-42（S・未受入）eb2d117 と子 outputs/pause_windows_test.go。duringSuccessorSwapLate・issuePauseSuccessorSwapLate 各3/3で事前点検通過後、模擬復旧直前に同じ停止世代で第三者へ交代。旧承認を拒否、第三者の編集権を維持。返却後の再試行も復旧記録1件不変・許可発行0。子 pause.ps1 -Native <repo>\native 20試験各3回合格。02:41 review-display off、Gemini未依頼、Claude未審査。本体未統合・実復旧なし。次はTASKの受入条件と隔離試験を照合し、本体統合に必要な未検証点を絞る。
-
-更新: 2026-12-30 02:26（Codex ai-org P2-42 交代0226）
-
-P2-42（S・未受入）3c056b2 と子 outputs/pause_windows_test.go。duringSuccessorSwap・issuePauseSuccessorSwap 各3/3で後任承認後に同じ停止世代で第三者へ交代。古い承認による模擬復旧を第三者の保有中・返却後とも拒否し、編集権を保護。復旧記録1件不変・許可発行0。子 pause.ps1 20試験各3回合格。02:25 review-display off、Gemini未依頼、Claude未審査。本体未統合・実復旧なし。次は事前点検後から復旧直前の間に交代を挿入し、復旧処理自体の再照合を検証。
