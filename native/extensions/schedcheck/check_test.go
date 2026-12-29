@@ -170,6 +170,24 @@ func TestCheckFailsOpen(t *testing.T) {
 	}
 }
 
+// A key twice in any file of the board may hide work, so nothing is held back.
+func TestBoardWithAKeyTwice(t *testing.T) {
+	const end = `{"event":"start","event":"end","at":"2999-01-01T00:00:00Z"}`
+	for name, text := range map[string]string{"queue.json": `[{"item":"a","item":"b"}]`, "turn.json": `[{"at":1,"At":2}]`, "usage.json": `{"percent":1,"percent":99}`, "fails.json": `{"stop":"","stop":"x"}`, "data/cases/" + id(1) + "/autopilot.jsonl": end} {
+		files := object{"queue.json": []object{order(1, "autopilot")}}
+		if name != "queue.json" {
+			files[name] = text
+		}
+		c, _ := board(t, files)
+		if name == "queue.json" {
+			write(t, filepath.Join(c.Folder(), name), []byte(text))
+		}
+		if r := Check(c, time.Now, closed); r.Error != "unreadable" || !r.Verdicts[0].Launch {
+			t.Errorf("%s: %+v", name, r)
+		}
+	}
+}
+
 func TestGeminiUnchecked(t *testing.T) {
 	failed := func() (bool, error) { return true, errors.New("x") }
 	waits := order(1, "ready", "wait", "gemini")
@@ -280,5 +298,9 @@ func TestReadConfigNames(t *testing.T) {
 		if _, err := ReadConfig(path); err == nil {
 			t.Fatal(bad)
 		}
+	}
+	write(t, path, []byte(strings.Replace(string(raw), "{", `{"Data":"C:/x",`, 1)))
+	if _, err := ReadConfig(path); err == nil {
+		t.Fatal("a key twice")
 	}
 }

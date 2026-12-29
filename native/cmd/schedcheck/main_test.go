@@ -53,7 +53,7 @@ func world(t *testing.T, now time.Time) (schedcheck.Config, options) {
 	o := options{log: filepath.Join(root, "log.jsonl"), claude: filepath.Join(root, "claude"), codex: filepath.Join(root, "codex"), codexTask: target, days: 7, now: now}
 	var log bytes.Buffer
 	for i := range 108 {
-		at := now.Add(-time.Duration(i)*2*time.Hour - time.Minute)
+		at := now.Add(-time.Duration(i)*2*time.Hour - 5*time.Minute)
 		v := schedcheck.Verdict{Task: "first", Verdict: schedcheck.Go, Launch: true}
 		result := `GO {"item":"P1"}`
 		if i%2 == 0 {
@@ -84,6 +84,7 @@ func made(t *testing.T, c schedcheck.Config, o options) (r result) {
 }
 
 func TestPeriodsAreSeparate(t *testing.T) {
+	t.Parallel()
 	now := time.Now()
 	c, o := world(t, now)
 	for _, days := range []int{1, 7} {
@@ -103,6 +104,7 @@ func TestPeriodsAreSeparate(t *testing.T) {
 }
 
 func TestLostEvidence(t *testing.T) {
+	t.Parallel()
 	now := time.Now()
 	c, o := world(t, now)
 	broken := filepath.Join(o.claude, "s50.jsonl")
@@ -122,6 +124,7 @@ func TestLostEvidence(t *testing.T) {
 
 // A broken file from before the first prediction changes the daily totals only.
 func TestUnreadablePeriods(t *testing.T) {
+	t.Parallel()
 	now := time.Now()
 	c, o := world(t, now)
 	old, late := filepath.Join(o.claude, "old.jsonl"), filepath.Join(o.claude, "late.jsonl")
@@ -142,7 +145,44 @@ func TestUnreadablePeriods(t *testing.T) {
 	}
 }
 
+// The review: the time of a file may be older than what it holds.
+func TestOldFilesWithNewRuns(t *testing.T) {
+	t.Parallel()
+	now := time.Now()
+	c, o := world(t, now)
+	at := now.Add(-100*time.Hour - 5*time.Minute + 10*time.Second)
+	old := now.Add(-90 * 24 * time.Hour)
+	good := claudeLog("s50", at, `GO {"item":"P1"}`)
+	for _, days := range []int{1, 60} {
+		o.days = days
+		put(t, filepath.Join(o.claude, "s50.jsonl"), good, old)
+		if x := made(t, c, o).Compared[0]; x.Passed || x.Missed != 1 {
+			t.Errorf("days %d: %+v", days, x)
+		}
+		put(t, filepath.Join(o.claude, "s50.jsonl"), good+"{x\n", old)
+		if x := made(t, c, o).Compared[0]; x.Passed || x.Unreadable != 1 {
+			t.Errorf("days %d, broken: %+v", days, x)
+		}
+	}
+	codex := filepath.Join(o.codex, "sessions", "a.jsonl")
+	put(t, codex, codexLog("a", target, at), old)
+	if x := made(t, c, o).Compared[1]; x.Runs != 1 {
+		t.Errorf("%+v", x)
+	}
+	// Codex compresses its old conversations.
+	os.Remove(codex)
+	put(t, codex+".zst", "x", at)
+	if x := made(t, c, o).Compared[1]; x.Unreadable != 1 {
+		t.Errorf("%+v", x)
+	}
+	put(t, codex+".zst", "x", old)
+	if x := made(t, c, o).Compared[1]; x.Unreadable != 0 {
+		t.Errorf("%+v", x)
+	}
+}
+
 func TestRunWithoutTime(t *testing.T) {
+	t.Parallel()
 	now := time.Now()
 	c, o := world(t, now)
 	at := now.Add(-50 * time.Hour)
@@ -157,9 +197,10 @@ func TestRunWithoutTime(t *testing.T) {
 
 // A wait was predicted for this run, but it found work.
 func TestRunWithoutStartIsNotDropped(t *testing.T) {
+	t.Parallel()
 	now := time.Now()
 	c, o := world(t, now)
-	at := now.Add(-100 * time.Hour)
+	at := now.Add(-100*time.Hour - 5*time.Minute + 10*time.Second)
 	text := claudeLog("s50", at, `GO {"item":"P1"}`)
 	put(t, filepath.Join(o.claude, "s50.jsonl"), text, at)
 	if x := made(t, c, o).Compared[0]; x.Passed || x.Missed != 1 {
@@ -175,6 +216,7 @@ func TestRunWithoutStartIsNotDropped(t *testing.T) {
 
 // The check began to work only after a run of the demanded period.
 func TestRunBeforeTheFirstPrediction(t *testing.T) {
+	t.Parallel()
 	now := time.Now()
 	c, o := world(t, now)
 	at := now.Add(-220 * time.Hour)
@@ -200,6 +242,7 @@ func TestRunBeforeTheFirstPrediction(t *testing.T) {
 }
 
 func TestPredictionWithoutTime(t *testing.T) {
+	t.Parallel()
 	now := time.Now()
 	c, o := world(t, now)
 	raw, _ := os.ReadFile(o.log)
@@ -213,6 +256,7 @@ func TestPredictionWithoutTime(t *testing.T) {
 // A conversation that moved in the last ten minutes may still show its outcome,
 // so nothing passes before that.
 func TestUnsettledRunsHoldTheResult(t *testing.T) {
+	t.Parallel()
 	now := time.Now()
 	good := claudeLog("new", now.Add(-5*time.Second), `GO {"item":"P1"}`)
 	lines := strings.SplitAfter(good, "\n")
@@ -239,8 +283,9 @@ func TestUnsettledRunsHoldTheResult(t *testing.T) {
 
 // Each of these made a wrong pass possible: 40 runs with work are needed.
 func TestDoubtfulEvidenceNeverPasses(t *testing.T) {
+	t.Parallel()
 	now := time.Now()
-	at := now.Add(-102*time.Hour - time.Minute) // A run with work and its prediction.
+	at := now.Add(-102*time.Hour - 5*time.Minute) // A run with work and its prediction.
 	for _, x := range []struct {
 		name   string
 		change func(log string, c options) string
@@ -285,6 +330,7 @@ func TestDoubtfulEvidenceNeverPasses(t *testing.T) {
 }
 
 func TestOnlyTheNamedAutomation(t *testing.T) {
+	t.Parallel()
 	now := time.Now()
 	c, o := world(t, now)
 	at := now.Add(-3 * time.Hour)
@@ -314,6 +360,7 @@ func TestOnlyTheNamedAutomation(t *testing.T) {
 }
 
 func TestHealthAndArguments(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	config, log := filepath.Join(root, "c.json"), filepath.Join(root, "log.jsonl")
 	raw, _ := json.Marshal(map[string]any{"data": root, "local": root, "root_case": id, "child_case": id, "codex_hold": "x", "schedules": []any{map[string]any{"name": "first"}}})

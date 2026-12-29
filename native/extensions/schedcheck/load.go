@@ -35,7 +35,7 @@ var (
 func ReadConfig(path string) (c Config, err error) {
 	raw, err := os.ReadFile(path)
 	if err == nil {
-		err = json.Unmarshal(raw, &c)
+		err = decode(raw, &c)
 	}
 	if err == nil && (!filepath.IsAbs(c.Data) || !filepath.IsAbs(c.Local) || !caseID.MatchString(c.RootCase) || !caseID.MatchString(c.ChildCase) || c.CodexHold == "" || len(c.Schedules) == 0) {
 		err = errRecord
@@ -103,7 +103,7 @@ func read(path string, into any, needed bool) error {
 	if bytes.Equal(bytes.TrimSpace(raw), []byte("null")) {
 		return errRecord
 	}
-	return json.Unmarshal(raw, into)
+	return decode(raw, into)
 }
 
 // whole refuses rows with a null in one of the fields, or in any if none is
@@ -166,7 +166,12 @@ func (c Config) load(now time.Time, geminiOpen func() (bool, error)) (State, err
 		if q.Lead != nil {
 			r.Lead = *q.Lead
 		}
-		r.Finished = r.State == "autopilot" && c.finished(r, now)
+		if r.State == "autopilot" {
+			var err error
+			if r.Finished, err = c.finished(r, now); err != nil {
+				return s, err
+			}
+		}
 		gemini = gemini || r.State == "ready" && r.Wait == "gemini"
 		s.Queue = append(s.Queue, r)
 	}
@@ -267,17 +272,23 @@ func (c Config) owner(s *State) error {
 	return nil
 }
 
-func (c Config) finished(r Row, now time.Time) bool {
+// finished takes a line that is no JSON as no end, like the turn command, but a
+// line with a key twice proves neither.
+func (c Config) finished(r Row, now time.Time) (bool, error) {
 	if at := clock(r.Since, now.Location()); !at.IsZero() && now.Sub(at) > orderLife {
-		return true
+		return true, nil
 	}
 	raw, err := os.ReadFile(filepath.Join(c.Data, "cases", r.Case, "autopilot.jsonl"))
 	if err != nil {
-		return false
+		return false, nil
 	}
 	raw = bytes.TrimRight(raw, "\r\n")
+	raw = raw[bytes.LastIndexByte(raw, '\n')+1:]
 	var last struct{ Event, At string }
-	return json.Unmarshal(raw[bytes.LastIndexByte(raw, '\n')+1:], &last) == nil && last.Event == "end" && last.At != "" && last.At >= r.Since
+	if json.Unmarshal(raw, &last) != nil {
+		return false, nil
+	}
+	return last.Event == "end" && last.At != "" && last.At >= r.Since, unique(raw)
 }
 
 // Record is one line of the log of predictions. It holds no text of a case.
@@ -292,7 +303,7 @@ type Record struct {
 // look like a value, for example like a launch that was not proposed, so such a
 // record keeps only its time and is not sound.
 func ReadRecord(line []byte) (r Record, err error) {
-	if err = json.Unmarshal(line, &r); err != nil {
+	if err = decode(line, &r); err != nil {
 		return
 	}
 	type fields = map[string]json.RawMessage

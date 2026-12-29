@@ -249,7 +249,7 @@ func (r *result) collect(o options, from time.Time, names []string, unreadable f
 			if err != nil {
 				return err
 			}
-			if e.IsDir() || !strings.HasSuffix(path, ".jsonl") {
+			if e.IsDir() || !strings.HasSuffix(path, ".jsonl") && !packed(path) {
 				return nil
 			}
 			// The folder entry may be late while a tool keeps the file open.
@@ -257,12 +257,13 @@ func (r *result) collect(o options, from time.Time, names []string, unreadable f
 			if err != nil {
 				return err
 			}
-			if !info.ModTime().Before(from) {
+			if !newest(path, info, from, o.now).Before(from) {
 				use(path, info)
 			}
 			return nil
 		})
 	}
+	// Without a readable run, any time in the file may be the one of a run.
 	lost := func(info fs.FileInfo, at time.Time, tasks ...string) {
 		for _, t := range tasks { // Its next line may still be being written.
 			unreadable(at, t, o.now.Sub(info.ModTime()) < quietTime)
@@ -277,7 +278,7 @@ func (r *result) collect(o options, from time.Time, names []string, unreadable f
 				return
 			})
 			if err != nil {
-				lost(info, info.ModTime(), names[:len(names)-1]...) // It may be a run of any schedule.
+				lost(info, newest(path, info, o.now, o.now), names[:len(names)-1]...) // It may be a run of any schedule.
 			} else if ok && !s.At.Before(from) && slices.Contains(names[:len(names)-1], s.Task) {
 				r.SkippedLines += skipped
 				s.Running = o.now.Sub(info.ModTime()) < quietTime
@@ -303,16 +304,16 @@ func (r *result) collect(o options, from time.Time, names []string, unreadable f
 				return
 			})
 			if err != nil {
-				lost(info, info.ModTime(), schedcheck.CodexTask)
+				lost(info, newest(path, info, o.now, o.now), schedcheck.CodexTask)
 				return
 			}
 			if by == "?" {
 				lost(info, doubt, schedcheck.CodexTask)
 			}
-			s.Task = ""
+			s.Task, s.Running = "", o.now.Sub(info.ModTime()) < quietTime
 			if by == o.codexTask && !s.At.Before(from) {
 				r.SkippedLines += skipped
-				s.Task, s.Running = schedcheck.CodexTask, o.now.Sub(info.ModTime()) < quietTime
+				s.Task = schedcheck.CodexTask
 			}
 			codex = append(codex, s)
 		}); err != nil {
@@ -322,7 +323,37 @@ func (r *result) collect(o options, from time.Time, names []string, unreadable f
 	return
 }
 
+// packed tells whether a file is a conversation that Codex has compressed. It
+// does so after some days. Nothing here can read one, so it counts as unreadable.
+func packed(path string) bool { return strings.HasSuffix(path, ".jsonl.zst") }
+
+var stamp = regexp.MustCompile(`"timestamp"\s*:\s*"([^"]+)"`)
+
+// newest is the last time that a file shows, by its change or by a line in it. A
+// copy or a wrong clock can make the change older than the lines. It reads the
+// lines only if the change is before enough. A file that cannot be read may hold
+// anything up to now.
+func newest(path string, info fs.FileInfo, enough, now time.Time) time.Time {
+	last := info.ModTime()
+	if !last.Before(enough) || packed(path) {
+		return last
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return now
+	}
+	for _, m := range stamp.FindAllSubmatch(raw, -1) {
+		if at, err := time.Parse(time.RFC3339, string(m[1])); err == nil && at.After(last) {
+			last = at
+		}
+	}
+	return last
+}
+
 func session(path string, read func(io.Reader) ([]progress.Call, int, error), s *schedcheck.Session, first func(io.Reader) error) (skipped int, err error) {
+	if packed(path) {
+		return 0, errors.New("compressed")
+	}
 	h, err := os.Open(path)
 	if err != nil {
 		return 0, err

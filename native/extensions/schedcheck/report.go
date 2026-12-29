@@ -15,6 +15,7 @@ const (
 	mostUnknown  = 0.05
 	leastFound   = 0.80
 	matchTime    = 2 * time.Minute
+	settleTime   = matchTime + time.Minute // A wait may still turn into work, and its record may be late.
 	longestCheck = time.Minute
 	staleRecord  = time.Hour      // The runs start every 5 minutes.
 	staleRun     = 24 * time.Hour // Of one schedule.
@@ -192,6 +193,20 @@ func (e Evidence) prediction(task string, launch time.Time) int {
 	return last
 }
 
+// unsettled tells whether a later look at the record may show something else, or
+// whether its times cannot be true yet.
+func (a Actual) unsettled(now time.Time) bool {
+	switch {
+	case a.At.After(now) || a.Shown.After(now):
+		return true
+	case a.Outcome == "":
+		return a.Running
+	case a.Outcome == Go:
+		return false
+	}
+	return now.Sub(a.At) <= settleTime || a.Running && a.Open
+}
+
 func (e Evidence) compare(task string) Compared {
 	c := Compared{Task: task, Pairs: map[string]int{}, Open: []string{}, Unreadable: e.Unreadable[task], Running: e.Pending[task]}
 	if e.Since.IsZero() && len(e.Records) > 0 {
@@ -219,12 +234,12 @@ func (e Evidence) compare(task string) Compared {
 	var first, last time.Time
 	for _, r := range runs {
 		c.Runs++
+		if r.unsettled(e.Now) {
+			c.Running++
+			continue
+		}
 		if r.Outcome == "" {
-			if r.Running {
-				c.Running++
-			} else {
-				c.NotShown++
-			}
+			c.NotShown++
 			continue
 		}
 		shown++

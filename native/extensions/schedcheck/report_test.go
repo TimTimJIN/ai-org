@@ -205,6 +205,20 @@ func TestClaudeRunHidesNothing(t *testing.T) {
 		{"a second scheduled start", head + begin + found + head + second},
 		{"a second scheduled start that is broken", head + begin + found + `{"type":"user","message":{"content":"<scheduled-task name=`},
 		{"a scheduled start after the user", line(user, "", `"x"`) + head + begin + found},
+		{"the review: a mark inside work after a wait", head + begin + rest + next + answer(`"n"`, "G\u200bO {\"item\":\"P1\"}")},
+		{"the review: work in two blocks after a wait", head + begin + rest + next + strings.Replace(bare, `"n"}`, `"n","content":[{"type":"text","text":"G"},{"type":"text","text":"O {}"}]}`, 1)},
+		{"work of another tool in two blocks after a wait", head + begin + rest + use(`"n"`, `"x"`, `{}`) + strings.Replace(bare, `"n"}`, `"n","content":[{"type":"text","text":"GO"},{"type":"text","text":"{}"}]}`, 1)},
+		{"an accent inside work after a wait", head + begin + rest + next + answer(`"n"`, "G\u0301O {}")},
+		{"work written over after a wait", head + begin + rest + next + answer(`"n"`, "GX\bO {}")},
+		{"a command in the background after a wait", head + begin + rest + use(`"n"`, `"Bash"`, `{"command":"./next.sh","run_in_background":true}`) + answer(`"n"`, "started")},
+		{"a command in the background before a wait", head + use(`"n"`, `"Bash"`, `{"command":"./next.sh","run_in_background":true}`) + answer(`"n"`, "started") + begin + rest},
+		{"a mark inside a start", line(user, "", `"<scheduled\u200b-task name=\"ai-org-next-case\">"`) + begin + found},
+		{"a start in two blocks", line(user, "", `[{"type":"text","text":"<scheduled"},{"type":"text","text":"-task name=\"ai-org-next-case\">"}]`) + begin + found},
+		{"a mark inside a second start", head + begin + found + line(user, "", `"<sched\u200buled-task name=\"x\">"`)},
+		{"the review: a result with its content twice", head + begin + strings.Replace(found, `"content":"GO`, `"content":"WAIT 利用枠 80%","content":"GO`, 1)},
+		{"a result with its content twice in another case", head + begin + strings.Replace(found, `"content":"GO`, `"Content":"WAIT 利用枠 80%","content":"GO`, 1)},
+		{"a result with its content twice with an escape", head + begin + strings.Replace(found, `"content":"GO`, `"c\u006fntent" : "WAIT 利用枠 80%","content":"GO`, 1)},
+		{"an item twice", head + begin + strings.Replace(found, `"timestamp"`, `"TIMESTAMP":"2026-12-28T01:00:00Z","timestamp"`, 1)},
 		{"result without its ID", head + begin + answer("null", `GO {}`) + second},
 	} {
 		if a, ok, err := claudeRun(strings.NewReader(x.log)); err == nil {
@@ -290,7 +304,7 @@ func TestOutcome(t *testing.T) {
 func TestRunBeginsAtItsLaunch(t *testing.T) {
 	log := conversation(`<scheduled-task name="ai-org-next-case">`, "turn.exe begin x", `"WAIT 利用枠 80%"`)
 	a, ok, err := claudeRun(strings.NewReader(strings.Replace(log, "01:00:05Z", "01:00:06Z", 1)))
-	if err != nil || !ok || a.Outcome != Wait || !a.At.Equal(time.Date(2026, 12, 28, 1, 0, 0, 0, time.UTC)) {
+	if err != nil || !ok || a.Outcome != Wait || !a.At.Equal(time.Date(2026, 12, 28, 1, 0, 0, 0, time.UTC)) || !a.Shown.Equal(a.At.Add(6*time.Second)) {
 		t.Fatalf("%+v %v %v", a, ok, err)
 	}
 }
@@ -386,6 +400,10 @@ func TestCodexRunNamesOneAutomation(t *testing.T) {
 		{"scheduled inside a conversation of the user", codexStart("composer", early) + codexStart(cron, late) + codexOutput("Automation ID: "+target, late), "?", late},
 		{"a name in a conversation of the user", codexStart("composer", early) + id, "?", "2026-12-28T01:00:02Z"},
 		{"second output without a name", start + id + codexOutput("x"), "?", named},
+		{"an output that cannot be read in a conversation of the user", codexStart("composer", early) + strings.Replace(codexOutput("x"), `"output":"x"`, `"output":null`, 1), "?", named},
+		{"a mark in the name in a conversation of the user", codexStart("composer", early) + codexOutput("Automation\u200b ID: "+target), "?", named},
+		{"scheduled before the conversation", codexStart(cron, "2026-12-28T00:59:59Z") + id, "?", named},
+		{"scheduled long after the start", codexStart(cron, "2026-12-28T01:02:01Z") + codexOutput("Automation ID: "+target, late), "?", late},
 	} {
 		a, by, doubt, err := CodexRun(strings.NewReader(meta + x.log))
 		want, _ := time.Parse(time.RFC3339, x.doubt)
@@ -407,6 +425,49 @@ func TestCodexRunReadsEscapes(t *testing.T) {
 	log := plain + strings.ReplaceAll(codexStart("automation_cron_scheduled", "2026-12-28T02:00:00Z"), "task_started", `task\u005fstarted`)
 	if _, by, _, err := CodexRun(strings.NewReader(log)); err != nil || by != "?" {
 		t.Fatalf("%q %v", by, err)
+	}
+}
+
+// The decoder would keep only the last of two keys.
+func TestUnique(t *testing.T) {
+	for raw, ok := range map[string]bool{
+		`{"a":1,"b":{"a":1},"c":[{"a":1},{"a":1}],"d":"a","e":"\"a\":"}`: true, `[]`: true, `"a"`: true, `{"a":["a","a"],"":0}`: true,
+		`{"a":1,"a":1}`: false, `{"a":1,"A":1}`: false, `{"a":{},"\u0061" :1}`: false, `[{"x":{"a":[],"a":1}}]`: false, `{"k":1,"\u212a":1}`: false, `{"s":1,"ſ":1}`: false,
+		`{"a":1,"a"` + strings.Repeat(" ", 99) + `:1}`: false, `{"":1,"":1}`: false, `{"\\":1,"\\":1}`: false,
+	} {
+		if !json.Valid([]byte(raw)) || (unique([]byte(raw)) == nil) != ok {
+			t.Error(raw)
+		}
+	}
+	at := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	raw, _ := json.Marshal(Record{At: at, Verdicts: []Verdict{said(Go, at)}})
+	for _, x := range [][2]string{{`"verdict":`, `"verdict":"WAIT","verdict":`}, {`"launch":`, `"Launch":false,"launch":`}, {`"ms":`, `"ms":1,"ms":`}} {
+		text := strings.Replace(string(raw), x[0], x[1], 1)
+		if _, err := ReadRecord([]byte(text)); err == nil || text == string(raw) {
+			t.Error(text)
+		}
+	}
+	if _, err := Ledger(strings.NewReader(`{"item":"P2-1","model":"Codex","event":"end","event":"start","at":"2026-12-28T10:00:00+09:00"}`)); err == nil {
+		t.Error("ledger")
+	}
+	if kind, _ := outcome(`GO {"item":"P1","item":"P2"}`); kind != "" {
+		t.Error("the answer of the turn command")
+	}
+}
+
+// Nobody knows yet whether a conversation that still moves ran at that time.
+func TestSettleWaitsForMovingConversations(t *testing.T) {
+	at := time.Date(2026, 12, 28, 10, 0, 0, 0, time.UTC)
+	for _, moving := range []bool{false, true} {
+		all := []Session{{Actual: Actual{Task: CodexTask, At: at}, End: at.Add(time.Hour)}, {Actual: Actual{At: at, Running: moving}, End: at.Add(time.Minute)}}
+		Settle(all, []Work{{"P1", at.Add(2 * time.Minute)}})
+		if (all[0].Outcome == Go) == moving || !moving && !all[0].Shown.Equal(at.Add(2*time.Minute)) {
+			t.Errorf("%v: %+v", moving, all[0])
+		}
+	}
+	all := []Session{{Actual: Actual{Task: CodexTask, At: at, Running: true}, End: at.Add(time.Minute)}}
+	if Settle(all, []Work{{"P1", at.Add(2 * time.Minute)}}); all[0].Outcome != "" {
+		t.Error("a start after the last sign of a conversation")
 	}
 }
 
@@ -456,7 +517,7 @@ func shadow(gos, waits int, every time.Duration) (records []Record, runs []Actua
 		}
 		records = append(records, Record{At: at, Verdicts: []Verdict{said(kind, at)}})
 		runs = append(runs, Actual{Task: one, Session: fmt.Sprint(i), Outcome: kind, At: at.Add(10 * time.Second)})
-		now = at.Add(time.Minute)
+		now = at.Add(5 * time.Minute)
 		at = at.Add(every)
 	}
 	return
@@ -519,6 +580,17 @@ func TestCompare(t *testing.T) {
 		{"still running", false, "確定していない回1件", func(w *world) {
 			w.a = append(w.a, Actual{Task: one, Session: "now", Running: true, At: w.now})
 		}},
+		{"the review: a wait that may still find work", false, "確定していない回1件", func(w *world) { w.now = w.a[99].At.Add(30 * time.Second) }},
+		{"a stop that may still find work", false, "確定していない回1件", func(w *world) {
+			w.a[99].Outcome, w.now = Hold, w.a[99].At.Add(settleTime)
+		}},
+		{"a wait after its time", true, "", func(w *world) { w.now = w.a[99].At.Add(settleTime + 1) }},
+		{"a wait with a command that still runs", false, "確定していない回1件", func(w *world) { w.a[60].Running, w.a[60].Open = true, true }},
+		{"a command that never ended", true, "", func(w *world) { w.a[60].Open = true }},
+		{"a wait in a conversation that still moves", true, "", func(w *world) { w.a[60].Running = true }},
+		{"the review: a run from the future", false, "確定していない回1件", func(w *world) { w.a[3].At = w.now.Add(1) }},
+		{"a result from the future", false, "確定していない回1件", func(w *world) { w.a[3].Shown = w.now.Add(1) }},
+		{"a result right now", true, "", func(w *world) { w.a[3].Shown = w.now }},
 		{"same conversation twice", false, "重複した実績1件", func(w *world) { w.a = append(w.a, w.a[60]) }},
 		{"unreadable run", false, "読めない実績1件", func(w *world) { w.bad = 1 }},
 		{"unreadable, but perhaps still being written", false, "確定していない回1件", func(w *world) { w.wait = 1 }},

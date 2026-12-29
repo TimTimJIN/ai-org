@@ -16,7 +16,9 @@ import (
 type Actual struct {
 	Task, Session, Outcome, Item string
 	At                           time.Time
-	Running                      bool // It may still show its outcome.
+	Shown                        time.Time // When the record showed the outcome.
+	Running                      bool      // It may still show its outcome.
+	Open                         bool      // A command from near the launch has no result yet.
 }
 
 const (
@@ -38,15 +40,82 @@ var (
 	// usable. They do not tell whether there was work.
 	waited    = regexp.MustCompile(`^(?:利用枠|並行できる案件なし|他の会話が作業中)`)
 	beginWord = regexp.MustCompile(`(?i)\bbegin\b`)
-	workWord  = regexp.MustCompile(`GO[^\pL\pN{]*\{`)
 	cronLine  = regexp.MustCompile(`^CRON [a-z0-9-]+(?: [0-9*/,-]+){5}$`)
 	hidden    = regexp.MustCompile(`[^\PC\t\n]`) // Control and format characters.
 	aWord     = regexp.MustCompile(`[\pL\pN]`)
 	color     = regexp.MustCompile("\x1b\\[[0-9;]*[A-Za-z]")
+	noWork    = regexp.MustCompile(`[^\pL\pN{]+`)
+	unseen    = regexp.MustCompile(`[\pC\pZ\pM\s]+`)
+	control   = regexp.MustCompile(`[^\P{Cc}\t\r\n]`)
 )
 
-// eachLine fails on a line that is not JSON, because the record then proves
-// nothing. A last line without its end may still be being written.
+// mayWork tells whether a text looks like GO, also if marks or the end of a
+// block stand inside the word. What a control character hides is not known.
+func mayWork(s string) bool {
+	s = color.ReplaceAllString(s, "")
+	return control.MatchString(s) || strings.Contains(noWork.ReplaceAllString(s, ""), "GO{")
+}
+
+// starts counts the signs of a scheduled start, also with marks inside.
+func starts(s string) int {
+	return strings.Count(unseen.ReplaceAllString(color.ReplaceAllString(s, ""), ""), startTag)
+}
+
+// unique fails on an object with two keys that the decoder takes as one, also
+// if only their case differs. It would keep the last one and lose the other
+// without a trace. Raw must be valid JSON.
+func unique(raw []byte) error {
+	var open []map[string]bool // The keys of each open object, nil for a list.
+	for i := 0; i < len(raw); i++ {
+		switch raw[i] {
+		case '{':
+			open = append(open, map[string]bool{})
+		case '[':
+			open = append(open, nil)
+		case '}', ']':
+			open = open[:len(open)-1]
+		case '"':
+			from := i
+			for i++; raw[i] != '"'; i++ {
+				if raw[i] == '\\' {
+					i++
+				}
+			}
+			next := i + 1
+			for next < len(raw) && strings.IndexByte(" \t\r\n", raw[next]) >= 0 {
+				next++
+			}
+			if next == len(raw) || raw[next] != ':' {
+				continue
+			}
+			var key string
+			if err := json.Unmarshal(raw[from:i+1], &key); err != nil {
+				return err
+			}
+			key = strings.ToLower(strings.ToUpper(key))
+			keys := open[len(open)-1]
+			if keys[key] {
+				return errRecord
+			}
+			keys[key] = true
+		}
+	}
+	return nil
+}
+
+// decode reads JSON from outside, where every key must be unique.
+func decode(raw []byte, into any) error {
+	if !json.Valid(raw) {
+		return errRecord
+	}
+	if err := unique(raw); err != nil {
+		return err
+	}
+	return json.Unmarshal(raw, into)
+}
+
+// eachLine fails on a line that is not JSON, or has a key twice, because the
+// record then proves nothing. A last line without its end may still be being written.
 func eachLine(r io.Reader, use func([]byte) (more bool, err error)) error {
 	br := bufio.NewReaderSize(r, 1<<16)
 	for {
@@ -54,6 +123,9 @@ func eachLine(r io.Reader, use func([]byte) (more bool, err error)) error {
 		if len(bytes.TrimSpace(line)) > 0 {
 			if !json.Valid(line) {
 				return errRecord
+			}
+			if err := unique(line); err != nil {
+				return err
 			}
 			if more, err := use(line); err != nil || !more {
 				return err
@@ -101,13 +173,6 @@ func parts(raw json.RawMessage) (all string, blocks []*block, err error) {
 	return
 }
 
-// text is empty for a form that cannot be read. Use it only where that already
-// leaves the outcome unknown.
-func text(raw json.RawMessage) string {
-	s, _, _ := parts(raw)
-	return s
-}
-
 // ofUser tells whether a first message is surely one of the user. The result of
 // a tool is not, because the start of its conversation is then lost.
 func ofUser(all string, blocks []*block) bool {
@@ -117,7 +182,14 @@ func ofUser(all string, blocks []*block) bool {
 		}
 	}
 	all = strings.TrimSpace(all)
-	return (all != "" || len(blocks) > 0) && !strings.Contains(all, startTag)
+	return (all != "" || len(blocks) > 0) && starts(all) == 0
+}
+
+// background tells whether a command goes on after its result, so that nobody
+// sees what it finds.
+func (b block) background() bool {
+	var input struct{ Run_in_background any }
+	return json.Unmarshal(b.Input, &input) != nil || input.Run_in_background != nil && input.Run_in_background != false
 }
 
 // begins tells whether a block calls the turn command to begin for a task. A
@@ -160,9 +232,9 @@ func (b block) answer() (kind, item string, work, empty bool, err error) {
 	if err != nil {
 		return
 	}
+	work = mayWork(all)
 	all = color.ReplaceAllString(all, "")
 	empty = !aWord.MatchString(all) || strings.Contains(all, "\x1b") || slices.ContainsFunc(blocks, func(b *block) bool { return b.Type != "text" })
-	work = workWord.MatchString(all)
 	if !b.Is_error && (len(blocks) == 0 || len(blocks) == 1 && blocks[0].Type == "text") {
 		kind, item = outcome(all)
 	}
@@ -213,7 +285,7 @@ func ClaudeRun(r io.Reader, first string) (a Actual, ok bool, err error) {
 		if err != nil {
 			return false, err
 		}
-		start := kind.Type == "user" && strings.Contains(all, startTag)
+		start := kind.Type == "user" && starts(all) > 0
 		if other {
 			if start {
 				return false, errRecord
@@ -235,7 +307,7 @@ func ClaudeRun(r io.Reader, first string) (a Actual, ok bool, err error) {
 			if slices.ContainsFunc(blocks, func(b *block) bool { return b.Type != "text" }) {
 				return false, errRecord
 			}
-			if o.SessionId == "" || o.Timestamp.IsZero() || strings.Count(all, startTag) > 1 {
+			if o.SessionId == "" || o.Timestamp.IsZero() || starts(all) > 1 {
 				return false, errRecord
 			}
 			a, ok = Actual{Task: m[1], Session: o.SessionId, At: o.Timestamp}, true
@@ -261,7 +333,7 @@ func ClaudeRun(r io.Reader, first string) (a Actual, ok bool, err error) {
 				shell[b.Id] = soon[b.Id] && (b.Name == "Bash" || b.Name == "PowerShell")
 				begin, err := b.begins(a.Task, first)
 				if call != "" { // The first begin counts.
-					again = again || soon[b.Id] && (begin || err != nil)
+					again = again || soon[b.Id] && (begin || err != nil) || shell[b.Id] && b.background()
 					continue
 				}
 				if err != nil {
@@ -295,7 +367,7 @@ func ClaudeRun(r io.Reader, first string) (a Actual, ok bool, err error) {
 				}
 				// A late answer does not show what was true at the launch.
 				if o.Timestamp.Sub(a.At) <= matchTime {
-					a.Outcome, a.Item = kind, item
+					a.Outcome, a.Item, a.Shown = kind, item, o.Timestamp
 				}
 			case "text", "thinking", "redacted_thinking", "image", "document":
 			default:
@@ -310,6 +382,7 @@ func ClaudeRun(r io.Reader, first string) (a Actual, ok bool, err error) {
 	if err == nil && (a.Outcome == Wait || a.Outcome == Hold) {
 		for id := range open {
 			again = again || open[id] && shell[id] // Nobody saw its result.
+			a.Open = a.Open || open[id] && soon[id]
 		}
 		if again {
 			err = errRecord // The run waited and may still have found work.
@@ -340,7 +413,7 @@ func outcome(out string) (kind, item string) {
 		switch word {
 		case "GO":
 			var row struct{ Item string }
-			if json.Unmarshal([]byte(rest), &row) != nil || strings.TrimSpace(row.Item) == "" {
+			if decode([]byte(rest), &row) != nil || strings.TrimSpace(row.Item) == "" {
 				return "", ""
 			}
 			kind, item = Go, row.Item
@@ -364,7 +437,7 @@ func outcome(out string) (kind, item string) {
 			return "", ""
 		}
 	}
-	if kind != Go && workWord.MatchString(out) {
+	if kind != Go && mayWork(out) {
 		return "", ""
 	}
 	return
@@ -380,6 +453,7 @@ var automation = regexp.MustCompile(`(?m)^Automation ID: ([0-9a-f]{8}(?:-[0-9a-f
 func CodexRun(r io.Reader) (a Actual, by string, doubt time.Time, err error) {
 	starts, runs, outputs, strange := 0, 0, 0, false
 	names := map[string]bool{}
+	var began time.Time
 	mayBe := func(at time.Time) { // The lines need not be in the order of time.
 		if at.After(doubt) {
 			doubt = at
@@ -416,6 +490,7 @@ func CodexRun(r io.Reader) (a Actual, by string, doubt time.Time, err error) {
 			scheduled := strings.HasPrefix(by, "automation") && !strings.HasPrefix(by, "automation_heartbeat")
 			if scheduled {
 				runs++
+				began = o.Timestamp
 			}
 			strange = strange || by == "" || scheduled && starts > 1
 			if by == "" || scheduled {
@@ -427,7 +502,13 @@ func CodexRun(r io.Reader) (a Actual, by string, doubt time.Time, err error) {
 				return false, errRecord
 			}
 			outputs++
-			found := automation.FindAllStringSubmatch(text(o.Payload.Output), -1)
+			all, _, err := parts(o.Payload.Output)
+			found := automation.FindAllStringSubmatch(all, -1)
+			// A name that cannot be read may be the one.
+			if err != nil || strings.Count(unseen.ReplaceAllString(all, ""), "AutomationID") > len(found) {
+				strange = true
+				mayBe(o.Timestamp)
+			}
 			for _, m := range found {
 				names[m[1]] = true
 			}
@@ -442,6 +523,9 @@ func CodexRun(r io.Reader) (a Actual, by string, doubt time.Time, err error) {
 	}
 	if err != nil {
 		return
+	}
+	if runs > 0 && (began.Before(a.At) || began.Sub(a.At) > matchTime) {
+		strange = true // The start of the conversation is not the launch.
 	}
 	switch {
 	case starts > 0 && !strange && runs == 0 && len(names) == 0:
@@ -482,18 +566,20 @@ func Ledger(r io.Reader) (out []Work, err error) {
 // not record a wait, so every other run keeps an unknown outcome.
 func Settle(all []Session, work []Work) {
 	for _, w := range work {
-		only := -1
+		only, may := -1, 0
 		for i, s := range all {
-			if !w.Start.Before(s.At) && !w.Start.After(s.End) {
-				if only >= 0 {
-					only = -2
-					break
-				}
+			if w.Start.Before(s.At) {
+				continue
+			}
+			if !w.Start.After(s.End) {
 				only = i
+				may++
+			} else if s.Running { // Its end is not known yet.
+				may++
 			}
 		}
-		if only >= 0 && all[only].Task == CodexTask && strings.TrimSpace(w.Item) != "" {
-			all[only].Outcome, all[only].Item = Go, w.Item
+		if may == 1 && only >= 0 && all[only].Task == CodexTask && strings.TrimSpace(w.Item) != "" {
+			all[only].Outcome, all[only].Item, all[only].Shown = Go, w.Item, w.Start
 		}
 	}
 }
