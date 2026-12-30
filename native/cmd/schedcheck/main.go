@@ -35,6 +35,10 @@ func run(args []string, out io.Writer) error {
 	if len(args) == 0 {
 		return errors.New("check, health or report is needed")
 	}
+	switch args[0] {
+	case "daily", "pending", "posted", "markdown", "corrections", "corrected":
+		return dailyCommand(args, out, time.Now())
+	}
 	f := flag.NewFlagSet(args[0], flag.ContinueOnError)
 	f.SetOutput(io.Discard)
 	config := f.String("config", "", "settings of the turn command")
@@ -359,6 +363,10 @@ func newest(path string, info fs.FileInfo, enough, now time.Time) time.Time {
 	if err != nil {
 		return now
 	}
+	return newestStamp(raw, last)
+}
+
+func newestStamp(raw []byte, last time.Time) time.Time {
 	// A broken value may reach into the next key, so the search goes on right
 	// after the start of each key and not after its value.
 	for {
@@ -388,6 +396,10 @@ func session(path string, read func(io.Reader) ([]progress.Call, int, error), s 
 		return 0, err
 	}
 	defer h.Close()
+	return readSession(h, read, s, first)
+}
+
+func readSession(h io.ReadSeeker, read func(io.Reader) ([]progress.Call, int, error), s *schedcheck.Session, first func(io.Reader) error) (skipped int, err error) {
 	if err = first(h); err != nil {
 		return 0, err
 	}
@@ -413,6 +425,13 @@ func runLog(path string) (out []schedcheck.Logged, bad int, err error) {
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, 0, nil
 	}
+	if err != nil {
+		return nil, 0, err
+	}
+	return parseLog(raw)
+}
+
+func parseLog(raw []byte) (out []schedcheck.Logged, bad int, err error) {
 	for line := range bytes.Lines(raw) {
 		var l struct{ Start, Item, Summary string }
 		if json.Unmarshal(line, &l) != nil {
