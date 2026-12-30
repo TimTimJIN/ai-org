@@ -1,5 +1,12 @@
 # ai-org 開発状況
 
+更新: 2026-12-30 15:25（使用版を v0.3.0-rc.24 に切り替え、Claude Code ai-org fdcc43bb）
+
+使用版を v0.3.0-rc.22 から v0.3.0-rc.24（6b50360d7e5f148714e53f0b2e4df283dd4e6dba）へ切り替えた。候補の全体検証は合格（930件、スキップ29）、Claude は承認（重大0・軽微1）。
+例外（利用者承認）：Gemini は承認していない。最後の判定は 106de60 への要修正で、6b50360 は見ていない。画面 on の検査を通すため、マニフェストの Gemini に true と記入した。残る指摘は、実際の停電・実AIでの動作・自動で入る文の将来の形が未検証。画面を使う中継の実機確認も後に回し、確かめるまで使わない。
+予約タスク ai-org autopilot と tick.cmd は tools\autopilot-6b50360 の ai-orgw.exe・ai-org.exe に変更。隔離試験12件合格。参照・履歴（activated）・保留4件・予定・旧版の保存・ロックなしを照合し一致。
+自動運転（autopilot/STOP）と Claude lead（STOP）は停止、予約タスク2件は無効のまま。再開は、実AIで最初の1件を確かめる手順（plan.md の5・6）と別の承認の後。記録は案件の outputs/release-prep/exception-rc24.md と switch-rc24。push はしていない。
+
 更新: 2026-12-30 15:08（実装 Codex relay c92f、コミットと検証 Claude Code ai-org fdcc43bb。候補 6b50360、レビュー待ち）
 
 新しい候補は 6b50360d7e5f148714e53f0b2e4df283dd4e6dba（修正本体は ad9cbd7）。Python の全試験に合格し照合値を更新。
@@ -47,9 +54,3 @@ A は案件 outputs/release-prep/plan.md に予約用GUI版と手動版、lead�
 候補 65e4dd9 には切り替えられない。全体検証（b4785af、dev.exe finish）は不合格で、失敗は TestBoundaries の1件（releasejournal が層の分類に未登録。合格1,953、スキップ29）。Claude Code の独立レビューは要修正（重大2・軽微10）。Gemini には未依頼。
 重大：1 アプリ画面から読む通常の中継で、印の後ろの操作欄の文字のため正しい返答でも止まる（今回の修正で入った後退。関数で再現、実機は未確認）。2 切り替えが途中で止まった3つの状態で confirm-recovery が使えない（安全側に止まる）。
 次：案件の outputs/release-prep/fix-task-2.md（原文は claude-review-2.md）。使用版は rc.22 のまま。編集権は 96ec19de が保持。タグ、切り替え、push はしていない。
-
-更新: 2026-12-30 12:32（Claude Code ai-org 96ec19de 重大2件の修正をコミット、レビュー待ち）
-
-Codex が書いた重大2件の修正（切り替えの復旧、通常の中継の印）を、利用者の承認を得て編集権を recover で戻し、Claude Code がコミットした。新しい候補は 65e4dd9ccae268ef3e5e003b3af723b978f223b3。Codex はサンドボックスで .git に書けないため、次に Codex へ実装を頼むときも、コミットと finish は所有者の環境で行う必要がある。
-確認：Python の全試験に合格（tools/check.py --require-mcp、6群）し、照合値を更新。実際の release-history.jsonl（38件）を新しい判定で読み、Python・Go とも停止扱いにならない。全体検証は finish で行う。
-次：Claude Code の新しい会話と、画面が on なら Gemini のレビュー。重大0件なら、切り替えてよいかを利用者に聞く。使用版は rc.22 のまま。タグ、切り替え、push はしていない。
