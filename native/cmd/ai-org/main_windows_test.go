@@ -13,6 +13,12 @@ import (
 	"time"
 )
 
+// Finish checks the local date in a separate call or process. Cover midnight
+// between writing the temporary status and the last finish in the fixture.
+func fixtureStatus(now time.Time) []byte {
+	return []byte("更新: " + now.Format(time.DateOnly) + "\n更新: " + now.AddDate(0, 0, 1).Format(time.DateOnly) + "\n")
+}
+
 func check(t *testing.T, e error) {
 	t.Helper()
 	if e != nil {
@@ -81,7 +87,7 @@ func TestSessions(t *testing.T) {
 		t.Fatal("missing status accepted")
 	}
 	dir := filepath.Join(os.Getenv("AI_ORG_DATA"), "cases", a)
-	check(t, os.WriteFile(filepath.Join(dir, "STATUS.md"), []byte("更新: "+time.Now().Format("2006-01-02")), 0600))
+	check(t, os.WriteFile(filepath.Join(dir, "STATUS.md"), fixtureStatus(time.Now()), 0600))
 	command(t, "finish", a)
 }
 func TestConcurrentPaths(t *testing.T) {

@@ -368,7 +368,15 @@ func TestRecoverCommand(t *testing.T) {
 		must(t, exec.Command("git", args...).Run())
 	}
 	r.Revision = git("", "rev-parse", "HEAD")
-	for tag, results := range map[string][]string{r.To: {"begin", "activated"}, r.From: {"begin"}} {
+	// Leave the begin-only history for the refusal checks against r.From below.
+	for _, tc := range []struct {
+		tag     string
+		results []string
+	}{
+		{r.To, []string{"begin", "activated"}},
+		{r.From, []string{"begin"}},
+	} {
+		tag, results := tc.tag, tc.results
 		must(t, os.RemoveAll(filepath.Join(r.Base, "release-history.jsonl")))
 		for _, result := range results {
 			must(t, r.record(result, "fixture"))

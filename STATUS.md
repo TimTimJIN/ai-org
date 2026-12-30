@@ -1,5 +1,12 @@
 # ai-org 開発状況
 
+更新: 2026-12-30 17:00（Codex relay 9b76、試験の偶発失敗を修正、未コミット）
+
+12/30 16:48 の候補 0aa7795（HEAD 87ab025）の全体検証は日次集計が合格し、次の2件だけ失敗。数字だけの012345678901で TestApproveOne が正しい承認を消費し、履歴を旧版→新版の順に作ると TestRecoverCommand がタグ確認前に v1.0.1 を要求することを再現した。試験用の数字だけのコードとDBの先頭をAにそろえて小文字拒否を確認し、復旧履歴は新版→旧版に固定。製品変更なし。
+追加調査で cmd/ai-org の終了試験も準備と確認の間に日付が変わると失敗するため、一時STATUSに当日と翌日を用意。古い日付の拒否を維持し年越しを検査。TestConsole は数字だけだと小文字変換を検証できないが、失敗原因ではないので未変更。
+確認：指定2件は単独各30回合格、修正後の数字固定も合格。mcp・promote はパッケージ合格。TestSessions、TestDevLifecycle（StableFinish含む）、TestFixtureRollover は合格。cmd/ai-org 全体は10件失敗し、87ab025 の試験を重ねた実行でも同じ10件が失敗（taskkill のアクセス拒否、no_candidate 等）。TestAutopilotDryRun、TestDevBranch、TestTurnsTogether、TestRecoverKilled、TestSimulateTick、TestUsageGate、TestRelayProgram、TestTickLog、TestRelayTurn、TestTickLogContinues。全体検証の再実行は未実施。
+コミット待ち。Claude Code のレビュー待ち（中継 20261230-165225-9b76）。外部送信なし。
+
 更新: 2026-12-30 16:46（定期実行② 日次集計、実装 Codex relay b03f、コミットと検証 Claude Code ai-org fdcc43bb。候補 0aa7795、レビュー待ち）
 
 候補は 0aa7795f748817343a722b09800597a6ae3dd141。前の候補 0a0ae67 への Claude の指摘（重大1・軽微7）に対応。
@@ -54,9 +61,3 @@ A は案件 outputs/release-prep/plan.md に予約用GUI版と手動版、lead�
 新しい候補は f7ab0a7859d49c071f9140ccbc50216cdc6c2b5a（修正本体は 6ca79a1）。利用者の指示（12/30）で、実装は Codex、Claude はしばらくレビューだけ。Python の全試験に合格し照合値を更新。
 0b49928 の全体検証は合格（928件、HEAD ac310c9）。Claude 承認（軽微10）、Gemini 要修正（重大2）。B は通常チャットで境界を必須とし、コードは探索中も含め完了記録を待つ。30秒後も低頻度で探索。A は固定版53cc059と使用版の同時更新・復旧手順を案件 outputs/release-prep/plan.md に記録。配備まで未解消。README に relay clear-stop を追記。
 修正前に回帰試験6件の失敗を確認。修正後は relay の指定4モジュール127件合格（子 PowerShell のみ RemoteSigned、終了後設定一致）。Go 版は CLI、同じ画面経路なし。実画面・実配備・修正版全体検証は未実施。所有者側でコミット、legacy.sha256 更新、全体検証、編集権返却。Claude Code のレビュー待ち（中継 20261230-135436-f91c）。再送なし。
-
-更新: 2026-12-30 13:15（Claude Code ai-org db1cb9dd 候補 0b49928、レビュー待ち）
-
-923e151 の独立レビュー（要修正、重大1・軽微10）を直した。新しい候補は 0b499286507e96ddf020a68b92d2af50cdb7ace3（修正本体は 7bd3f0b）。通常の中継は、終わったか分からない画面では、最後の行が今回の ID の付いた印の時だけ受け取り、後ろに知らない文があれば記録か画面の変化を待つ。待つ上限で理由を示して止まる。confirm-recovery は拒否の理由を名指しする。
-確認：Python の全試験に合格し照合値を更新、Go は変更したパッケージに合格、中継の新しい試験は直す前のコードで失敗。全体検証はこの記録の後の finish で行う（合格しないと編集権は返らない）。実際のアプリの画面では未確認。
-残る制限：コードの行き先で記録が見つからず画面だけで受け取る時、返答の後ろに入力欄などの文字が並ぶと、正しい返答でも止まる（README に記載）。次：Claude Code の新しい会話のレビュー、画面が on なら Gemini。使用版は rc.22 のまま。タグ、切り替え、push はしていない。

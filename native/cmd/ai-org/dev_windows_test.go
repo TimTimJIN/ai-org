@@ -129,8 +129,7 @@ func TestDevLifecycle(t *testing.T) {
 	command(t, "guard", id)
 	for attempt := 0; ; attempt++ {
 		started := time.Now()
-		recorded = started.Format(day)
-		check(t, os.WriteFile("STATUS.md", []byte("更新: "+recorded), 0600))
+		check(t, os.WriteFile("STATUS.md", fixtureStatus(started), 0600))
 		git(true, "add", "STATUS.md")
 		git(true, "commit", "-m", "refresh fixture date")
 		dev(false, "finish")
@@ -162,6 +161,9 @@ func validRollover(start, end time.Time, attempt int) bool {
 
 func TestFixtureRollover(t *testing.T) {
 	start := time.Date(2026, 12, 31, 23, 59, 59, 0, time.FixedZone("JST", 9*3600))
+	if got := string(fixtureStatus(start)); got != "更新: 2026-12-31\n更新: 2027-01-01\n" {
+		t.Fatal(got)
+	}
 	for _, tc := range []struct {
 		delta   time.Duration
 		attempt int

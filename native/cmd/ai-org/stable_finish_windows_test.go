@@ -51,7 +51,7 @@ func testStableFinish(t *testing.T, exe, source, id, token string) {
 	}
 	check(t, os.WriteFile(filepath.Join(root, "ready.json"), []byte("{}"), 0600))
 	call("missing case update", false)
-	check(t, os.WriteFile(filepath.Join(data, "cases", id, "STATUS.md"), []byte("更新: "+time.Now().Format("2006-01-02")), 0600))
+	check(t, os.WriteFile(filepath.Join(data, "cases", id, "STATUS.md"), fixtureStatus(time.Now()), 0600))
 	call("repeated project", false, "--project", project)
 	call("repeated token", false, "--token-file", token)
 	call("skip", false, "--skip-check")

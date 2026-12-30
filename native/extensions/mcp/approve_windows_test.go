@@ -111,6 +111,11 @@ func TestApproveOne(t *testing.T) {
 			t.Error("not what was compared", err)
 		}
 	}
+	// A numeric-only hex code is unchanged by ToLower. Keep a real case mismatch.
+	if strings.ToLower(first.Code) == first.Code {
+		first.Code = "A" + first.Code[1:]
+		f.change("UPDATE oauth SET proof='" + first.Code + "' WHERE kind='pc_pending'")
+	}
 	if _, err := f.Approve(ctx, strings.ToLower(first.Code), r); err == nil {
 		t.Error("other code")
 	}
