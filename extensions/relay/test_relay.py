@@ -396,6 +396,13 @@ class RelayTests(unittest.TestCase):
             self.review_first(claude, codex)
 
     # 通常の中継も、最後の行の印に別の依頼の relay-id が付いていれば受け取らない（Go 版の TestClosing と同じ例）。
+    def test_normal_final_only(self):
+        for tail in ("追記", "RELAY: UNKNOWN", "RELAY: BLOCKED other", "RELAY: BLOCKED {id} extra"):
+            ai = FakeAI(CLAUDE, [], lambda a: a.replies.append(
+                ("本文\nRELAY: READY_FOR_REVIEW {id}\n" + tail).format(id=a.received[-1][1].splitlines()[0].split()[-1])))
+            with self.assertRaisesRegex(RelayStopped, "終わりの印"):
+                self.relay(ai, FakeAI(CODEX, []), plan_first=False).run("test")
+
     def test_normal_relay_refuses_the_mark_for_another_request(self):
         for ending, marker in (
                 (f"RELAY: {APPROVED} r-2", None),
@@ -692,6 +699,15 @@ class AppAdapterTests(unittest.TestCase):
         reply, _ = self.run_screens(iter([sent] * 8 + [done] * 10))
         self.assertTrue(reply.endswith(f"RELAY: {CHANGES} n-1"))
         self.assertNotIn(APPROVED, reply)
+
+    def test_screen_keeps_trailing_answer(self):
+        screen = "relay-id: n-1\n本文\nRELAY: BLOCKED\nコピー"
+        reply, _ = self.run_screens(iter([screen] * 10))
+        self.assertEqual(reply, "本文\nRELAY: BLOCKED")
+        for tail in ("追記", "RELAY: BLOCKED", "RELAY: APPROVED other", "RELAY: APPROVED n-1 extra"):
+            done = "本文\nRELAY: APPROVED n-1\n" + tail
+            reply, _ = self.run_screens(iter([done] * 10))
+            self.assertEqual(reply, done)
 
     def test_sent_text_scrolled_away_still_finds_reply(self):
         # 送った文が画面の上に流れて読めなくても、この relay-id の印があれば返答とみなす。

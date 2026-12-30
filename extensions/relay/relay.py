@@ -179,7 +179,7 @@ def has_body(text):
 
 
 def own_marker(text, nonce):
-    """レビューから始める中継の印。返答の最後の空でない行だけを見て、前の行には戻らない。
+    """中継の印。返答の最後の空でない行だけを見て、前の行には戻らない。
 
     前の行の印は引用や例のことがあるので、最後の行が正規の印でなければ None（中継は止まる）。
     別の依頼の relay-id や、印の後に飾りのほかの文字が続く行も受け取らない。Go 版の ownMark と同じ規則。"""
@@ -611,7 +611,7 @@ class AppAdapter:
                     raise RelayStopped(str(error)) from error
                 if records.progress != progress:
                     progress, activity = records.progress, self.clock()
-                if reply is not None and find_marker(reply, nonce):
+                if reply is not None and (find_marker(reply, nonce) or own_marker(reply, nonce)):
                     self.records_path = records.path
                     return reply
                 if records.path is None and self.clock() - started >= self.records_timeout:
@@ -652,10 +652,14 @@ class AppAdapter:
                 # 今回の返答が始まった後で未完了を実際に観測してから、完了への変化を受け取る。
                 # 前回の完了通知が残ったままの画面では確定しない。
                 completion_pending_seen = True
-            marker = find_marker(text[start:], nonce)
+            # 画面末尾のコピー操作だけを除き、印の後の本文も判定に渡す。
+            reply = text[start:].strip()
+            if not self.require_complete and reply.endswith("\nコピー"):
+                reply = reply[:-len("\nコピー")].rstrip()
+            marker = find_marker(reply, nonce)
+            if not self.require_complete and tail >= 0 and not marker:
+                marker = own_marker(reply, nonce)
             if marker:
-                # 調査は末尾を切り落として印を「最後の行」に見せない。
-                reply = text[start:].strip() if self.require_complete else text[start:start + marker.end()].strip()
                 if tail < 0 and not self.require_complete:
                     reply = reply[-8000:]
             else:
@@ -815,8 +819,7 @@ class Relay:
                          finish_reason=adapter.last_finish_reason, usage=adapter.last_usage)
             if getattr(adapter, "last_sent", None) == nonce:
                 self.remember_sent(adapter, nonce)
-        own = getattr(self, "review_from", None)  # 通常の中継の見分け方は変えない。
-        marker = own_marker(reply, nonce) if own else last_marker(reply, nonce)
+        marker = own_marker(reply, nonce)
         if getattr(self, "strict_markers", False):
             lines = [line.strip() for line in (reply or "").splitlines() if line.strip()]
             begin = f"RESEARCH_BEGIN {nonce}"
@@ -830,8 +833,6 @@ class Relay:
                 raw_lines = reply.rstrip().splitlines()
                 start = next(i for i, line in enumerate(raw_lines) if line.strip() == begin)
                 reply = "\n".join(raw_lines[start:])
-        elif not own:
-            marker = marker or final_line_marker(reply, nonce)
         if use_file and report_file.is_file():
             # 画面から読めた部分より、AI が保存した全文を優先する（印は画面・CLI の返答のものを使う）。
             saved = report_file.read_text(encoding="utf-8", errors="replace").strip()

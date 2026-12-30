@@ -87,7 +87,7 @@ func routine(file, data, base string) error {
 	}
 	return exclusive(filepath.Join(base, "routine.lock"), func() error {
 		x, e := r.plan()
-		if e != nil || x.Current != r.From || !absent(filepath.Join(base, "release-pending.json")) {
+		if e != nil || x.Current != r.From || blocked(base) {
 			return busy
 		}
 		if e = r.prepare(); e != nil {
@@ -99,7 +99,7 @@ func routine(file, data, base string) error {
 			return invalid
 		}
 		e = exclusive(filepath.Join(base, "release.lock"), func() error {
-			if !absent(filepath.Join(base, "release-pending.json")) {
+			if blocked(base) {
 				return busy
 			}
 			return r.idle(func() error {

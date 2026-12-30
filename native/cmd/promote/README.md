@@ -11,7 +11,15 @@ P1-93〜100。自動推進の起動や設定の変更は行わない。開発リ
 
 マニフェストは UTF-8 の JSON。Data と Base は絶対パス、From と To は版名、Revision は承認済みタグの完全なコミット ID。Binary と PriorBinary は新旧 native/ai-org.exe の SHA-256 小文字。新規ビルドは native で go build -trimpath -buildvcs=false -o ai-org.exe ./cmd/ai-org を用いる。Tests、Claude、Gemini はその版の試験と独立レビューを確認した担当者が true にするローカルな申告で、署名検証や自動承認ではない。Preserve は版名の配列。
 
-release-history.jsonl で経緯を確認する。release.lock または release-pending.json が残る場合は再試行せず、保持者、現在の参照、release-previous.txt、切替前の控え、履歴を照合する。人の確認後に旧版を復元し、状態確認を終えてから残存ロックを扱う。手動の切り戻しでは新旧の版名・ハッシュを入れ替え、戻り先の Revision として旧版のコミットを指定する。
+### 未完了の切り替えを確認する
+
+1. 全体停止を維持し、予約・中継・編集と切り替え処理が終わったことを確認する。残った release.lock は保持者の終了を人が確認してから退避する。release-pending.json や履歴は先に消さない。
+2. 切り替え前の控え、元のマニフェスト、タグ、release-history.jsonl と release-previous.txt を照合する。人が旧版（From）へ ai-org-home.txt を復元する。履歴や控えが壊れているときは停止を維持し、信頼できる控えからの復元を個別に判断する。
+3. 元のマニフェストのまま promote.exe confirm-recovery manifest.json を実行する。排他下で旧版への参照、previous、未完了の From・To・Revision、残っている pending、新旧タグと各 HEAD、作業状態、両方の SHA-256 と起動を確認する。一致した場合だけ recovered を同期追記し、pending が残っていれば削除する。pending が既に消えていても確認できる。復旧記録後や restored 後の pending 削除失敗は同じコマンドで再試行できる。ポインタも STOP も変更しない。
+4. 再開は別途確認する。正常な切り替え後に改めて切り戻す場合は新旧の版名・ハッシュを入れ替え、戻り先の Revision として旧版のコミットを指定して通常の手順を使う。
+
+履歴がない環境は従来どおり。begin・manual-intervention が未解決の間、または履歴の破損・読取失敗時は予約、resume、prepare・apply・routine を拒否する。prepared や activation-failed などの準備・失敗記録では未解決状態は解除されない。
+
 
 排他はこのツールと同じロックを使う処理、既存案件の編集ゲートが対象。外部からの直接書込み、同時の新規案件作成、既に起動しているサービスの切替、電源断からの自動復旧は保証しない。更新中の外部操作を避ける。共通設定や別配布のサービスは個別承認で管理する。
 
@@ -29,7 +37,7 @@ ai-org 本体で --project を明示した通常の finish 成功後だけ routi
 
 切り替え（apply と通常更新）には、全体停止の印 `autopilot/STOP` が必須。`ai-org.exe autopilot stop` で置き、予約（`autopilot/LOCK`・`LOCK-2`・`LOCK-3`）がなくなってから切り替え、確認の後に `resume` で戻す。利用者が置いた停止は戻さない。通常更新も、印がなければ反映を見送り、申請はそのまま残す。停止と予約は、全案件のロックを取った後と、`release-pending.json` を書いた後の2回確かめる。2回目で止まったときは、その記録を消し、使用版は変えない。
 
-自動運転は、予約を作った後に `ai-org-home.txt` の指す版の親フォルダーを見て、`release.lock` か `release-pending.json` があれば予約を返して始めない。使用版の記録がないデータでは調べない。Python の入口は、呼び出し元の tick が `release.lock` を持つため、`release-pending.json` だけを見る。固定した場所の古い実行物（`tools/`）にはこの確認がないため、停止の印で止める。
+自動運転は、予約を作った後に `ai-org-home.txt` の指す版の親フォルダーを見て、`release.lock` か `release-pending.json` があれば予約を返して始めない。使用版の記録がないデータでは調べない。Python の入口は、呼び出し元の tick が `release.lock` を持つため、`release-pending.json` と履歴を見る。固定した場所の古い実行物（`tools/`）にはこの確認がないため、停止の印で止める。
 
 ## 消灯例外の運用（2026-12-28 利用者指定）
 

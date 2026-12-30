@@ -50,8 +50,7 @@ func previewNative(data, base, want string, out io.Writer, options ...string) er
 	r := release{Base: base, Data: data}
 	var response previewOutput
 	err := exclusive(filepath.Join(base, "release.lock"), func() error {
-		pending := filepath.Join(base, "release-pending.json")
-		if !absent(pending) {
+		if blocked(base) {
 			return busy
 		}
 		tag, err := r.current()
@@ -86,7 +85,7 @@ func previewNative(data, base, want string, out io.Writer, options ...string) er
 		unchanged := func() bool {
 			selected, e := r.current()
 			now, statErr := os.Lstat(exe)
-			return e == nil && selected == tag && absent(pending) && plain(bin, true) && statErr == nil && os.SameFile(st, now)
+			return e == nil && selected == tag && !blocked(base) && plain(bin, true) && statErr == nil && os.SameFile(st, now)
 		}
 		if !unchanged() {
 			return busy

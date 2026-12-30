@@ -325,6 +325,19 @@ class AutopilotTests(unittest.TestCase):
             self.assertFalse(self.pilot.lock_file.exists())
             self.assertEqual(self.relay.calls, [])
             pending.unlink()
+            history = base / "release-history.jsonl"
+            def record(result):
+                return json.dumps(dict(At="2026-12-30T00:00:00Z", From="v1.0.0", To="v1.0.1",
+                                       Revision="1"*40, Result=result, Changes="")) + "\n"
+            for content in ("{", record("begin"), record("begin")+record("manual-intervention")+record("routine-deferred")):
+                history.write_text(content, encoding="utf-8")
+                self.assertEqual(self.pilot.tick()["action"], "none")
+                self.pilot.stop()
+                with self.assertRaises(autopilot.Refused):
+                    self.pilot.resume()
+                self.assertTrue(self.pilot.stop_file.exists())
+                self.pilot.stop_file.unlink()
+            history.write_text(content+record("recovered"), encoding="utf-8")
             self.assertEqual(self.pilot.tick()["action"], "ran")
 
     def test_case_pause_stop_file_and_claim_block(self):

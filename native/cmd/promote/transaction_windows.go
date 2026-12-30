@@ -2,6 +2,7 @@ package main
 
 import (
 	"ai-org/native/internal/casestore"
+	"ai-org/native/internal/releasejournal"
 	"bytes"
 	"encoding/json"
 	"errors"
@@ -158,9 +159,10 @@ func (r release) quiet() error {
 	return nil
 }
 
-type entry struct {
-	At                                  time.Time
-	From, To, Revision, Result, Changes string
+type entry = releasejournal.Entry
+
+func blocked(base string) bool {
+	return !absent(filepath.Join(base, "release-pending.json")) || releasejournal.Blocked(base)
 }
 
 func (r release) record(result, changes string) error {
@@ -169,12 +171,15 @@ func (r release) record(result, changes string) error {
 		return e
 	}
 	defer f.Close()
-	if e = json.NewEncoder(f).Encode(entry{time.Now().UTC(), r.From, r.To, r.Revision, result, changes}); e != nil {
+	if e = json.NewEncoder(f).Encode(entry{At: time.Now().UTC(), From: r.From, To: r.To, Revision: r.Revision, Result: result, Changes: changes}); e != nil {
 		return e
 	}
 	return f.Sync()
 }
 func (r release) switchVersion(check func(string) error, changes string) error {
+	if blocked(r.Base) {
+		return busy
+	}
 	old, e := os.ReadFile(r.pointer())
 	if e != nil {
 		return e
@@ -191,7 +196,7 @@ func (r release) switchVersion(check func(string) error, changes string) error {
 	if e != nil {
 		return busy
 	}
-	e = json.NewEncoder(f).Encode(entry{time.Now().UTC(), r.From, r.To, r.Revision, "pending", changes})
+	e = json.NewEncoder(f).Encode(entry{At: time.Now().UTC(), From: r.From, To: r.To, Revision: r.Revision, Result: "pending", Changes: changes})
 	if e == nil {
 		e = f.Sync()
 	}
@@ -234,4 +239,55 @@ func (r release) switchVersion(check func(string) error, changes string) error {
 		return e
 	}
 	return errors.New("post-check failed; previous release restored")
+}
+
+// confirmRecovery only attests an operator's restoration. Never move the pointer
+// or clear STOP. A retry after a cleanup failure must match the same record.
+func (r release) confirmRecovery(check func(string) error) error {
+	return exclusive(filepath.Join(r.Base, "release.lock"), func() error {
+		return r.idle(func() error {
+			pending := filepath.Join(r.Base, "release-pending.json")
+			inspect := func() (entry, bool, error) {
+				last, err := releasejournal.Last(r.Base)
+				current, e := r.current()
+				if err != nil || e != nil || current != r.From || !plain(filepath.Join(r.Base, "release-previous.txt"), false) || previous(r.Base) != r.From || !last.Same(entry{From: r.From, To: r.To, Revision: r.Revision}) {
+					return entry{}, false, invalid
+				}
+				exists := !absent(pending)
+				if !last.Open() && !(exists && (last.Result == "recovered" || last.Result == "restored")) {
+					return entry{}, false, invalid
+				}
+				if exists {
+					if !plain(pending, false) {
+						return entry{}, false, invalid
+					}
+					b, e := os.ReadFile(pending)
+					p, err := releasejournal.Parse(b)
+					// Older releases appended the display note after writing pending.
+					if e != nil || err != nil || p.Result != "pending" || !p.Same(last) || p.At.After(last.At) ||
+						(p.Changes != last.Changes && p.Changes+" [display=off; Claude only; open major=0]" != last.Changes) {
+						return entry{}, false, invalid
+					}
+				}
+				return last, exists, nil
+			}
+			before, exists, err := inspect()
+			if err != nil || check(r.From) != nil || check(r.To) != nil {
+				return invalid
+			}
+			after, still, err := inspect()
+			if err != nil || before != after || exists != still || r.quiet() != nil {
+				return invalid
+			}
+			if before.Open() {
+				if err := r.record("recovered", before.Changes); err != nil {
+					return err
+				}
+			}
+			if exists {
+				return os.Remove(pending)
+			}
+			return nil
+		})
+	})
 }

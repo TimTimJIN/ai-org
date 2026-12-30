@@ -204,11 +204,14 @@ func execute(mode string, r release) error {
 	if mode == "plan" {
 		return json.NewEncoder(os.Stdout).Encode(x)
 	}
+	if mode == "confirm-recovery" && x.Current == r.From {
+		return r.confirmRecovery(r.check)
+	}
 	if mode != "prepare" && mode != "apply" || x.Current != r.From {
 		return invalid
 	}
 	return exclusive(filepath.Join(r.Base, "release.lock"), func() error {
-		if !absent(filepath.Join(r.Base, "release-pending.json")) {
+		if blocked(r.Base) {
 			return busy
 		}
 		if e := r.prepare(); e != nil {
@@ -249,7 +252,7 @@ func main() {
 		return
 	}
 	if len(os.Args) != 3 {
-		fmt.Fprintln(os.Stderr, "promote plan|prepare|apply manifest.json")
+		fmt.Fprintln(os.Stderr, "promote plan|prepare|apply|confirm-recovery manifest.json")
 		os.Exit(2)
 	}
 	b, e := os.ReadFile(os.Args[2])

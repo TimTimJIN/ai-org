@@ -2,6 +2,7 @@ package autopilot
 
 import (
 	"ai-org/native/internal/receipt"
+	"ai-org/native/internal/releasejournal"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -78,7 +79,7 @@ func switching(root *os.Root) bool {
 			return true
 		}
 	}
-	return false
+	return releasejournal.Blocked(filepath.Dir(home))
 }
 
 // acquire reserves the scheduler for a queue run, which tolerates no other run.

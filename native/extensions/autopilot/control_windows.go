@@ -132,7 +132,7 @@ func stopRelay(cases *os.Root, id string, now func() time.Time, alive func() boo
 // Resume clears only the relay stops that Stop placed, then the global stop.
 // On a failure the global stop remains.
 func Resume(root, cases *os.Root) ([]string, error) {
-	if root == nil || cases == nil {
+	if root == nil || cases == nil || switching(root) {
 		return nil, ErrBlocked
 	}
 	if !present(root, "STOP") {

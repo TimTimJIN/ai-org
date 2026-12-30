@@ -608,7 +608,7 @@ func TestClosing(t *testing.T) {
 		{"本文\nRELAY: APPROVED r-1", "本文", "APPROVED"},
 		{"本文\r\n\r\nRELAY: APPROVED\r\n", "本文\n", "APPROVED"},
 		{"> **RELAY: APPROVED r-1**", "> **RELAY: APPROVED r-1**", "APPROVED"},
-		{"RELAY: APPROVED r-1\n追記", "RELAY: APPROVED r-1\n追記", "APPROVED"},
+		{"RELAY: APPROVED r-1\n追記", "", ""},
 		{"RELAY: BLOCKED r-1\nRELAY: APPROVED r-2", "", ""},
 		{"RELAY: APPROVED r-2", "", ""},
 		{"本文\nRELAY: APPROVED `r-2`", "", ""},
@@ -622,9 +622,7 @@ func TestClosing(t *testing.T) {
 		{"", "", ""},
 	} {
 		body, marker := closing(x[0], "r-1", false)
-		if x[0] == "RELAY: BLOCKED r-1\nRELAY: APPROVED r-2" {
-			x[1], x[2] = x[0], "BLOCKED" // Only the mark for this request counts.
-		} else if x[2] == "" {
+		if x[2] == "" {
 			x[1] = x[0]
 		}
 		if body != x[1] || marker != x[2] {
@@ -679,6 +677,9 @@ func TestOwnMark(t *testing.T) {
 		{"", ""},
 	} {
 		for _, text := range []string{x[0], strings.ReplaceAll(x[0], "\n", "\r\n")} {
+			if _, marker := closing(text, "r-1", false); marker != x[1] {
+				t.Errorf("normal %q %s", text, marker)
+			}
 			if _, marker := closing(text, "r-1", true); marker != x[1] {
 				t.Errorf("%q %s", text, marker)
 			}

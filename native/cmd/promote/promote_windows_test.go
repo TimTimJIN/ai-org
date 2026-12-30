@@ -202,3 +202,64 @@ func TestGuards(t *testing.T) {
 		t.Fatal("editing")
 	}
 }
+
+func TestMissingPending(t *testing.T) {
+	for _, result := range []string{"begin", "manual-intervention", "broken"} {
+		r := synthetic(t)
+		must(t, r.record(result, ""))
+		must(t, r.record("activation-failed", ""))
+		if r.switchVersion(func(string) error { return nil }, "") == nil {
+			t.Error(result)
+		}
+	}
+}
+
+func TestConfirmRecovery(t *testing.T) {
+	for _, mode := range []string{"ok", "deleted", "wrong-pointer", "wrong-previous", "wrong-revision", "wrong-pending", "check-old", "check-new", "no-stop", "changed"} {
+		t.Run(mode, func(t *testing.T) {
+			r := synthetic(t)
+			n := 0
+			if r.switchVersion(func(string) error {
+				n++
+				if n >= 3 {
+					return invalid
+				}
+				return nil
+			}, "fixture") == nil {
+				t.Fatal("expected failure")
+			}
+			pending := filepath.Join(r.Base, "release-pending.json")
+			stop := filepath.Join(r.Data, "autopilot", "STOP")
+			switch mode {
+			case "deleted":
+				must(t, os.Remove(pending))
+			case "wrong-pointer":
+				must(t, replace(r.pointer(), []byte(filepath.Join(r.Base, r.To))))
+			case "wrong-previous":
+				must(t, replace(filepath.Join(r.Base, "release-previous.txt"), []byte(r.To)))
+			case "wrong-revision":
+				r.Revision = strings.Repeat("2", 40)
+			case "wrong-pending":
+				must(t, replace(pending, []byte("{}")))
+			case "no-stop":
+				must(t, os.Remove(stop))
+			}
+			err := r.confirmRecovery(func(tag string) error {
+				if mode == "check-old" && tag == r.From || mode == "check-new" && tag == r.To {
+					return invalid
+				}
+				if mode == "changed" {
+					must(t, replace(r.pointer(), []byte(filepath.Join(r.Base, r.To))))
+				}
+				return nil
+			})
+			ok := mode == "ok" || mode == "deleted"
+			if (err == nil) != ok || blocked(r.Base) == ok || absent(stop) != (mode == "no-stop") {
+				t.Fatal(err)
+			}
+			if ok && !absent(pending) {
+				t.Fatal("pending left")
+			}
+		})
+	}
+}

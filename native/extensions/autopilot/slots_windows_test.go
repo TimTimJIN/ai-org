@@ -188,6 +188,26 @@ func TestReserveWhileSwitching(t *testing.T) {
 	put(pointer, filepath.Join(base, "v1.0.0")+"\r\n")
 	defer os.Remove(pointer)
 	try(true)
+	history := filepath.Join(base, "release-history.jsonl")
+	record := func(result string) string {
+		return fmt.Sprintf(`{"At":"2026-12-30T00:00:00Z","From":"v1.0.0","To":"v1.0.1","Revision":"%s","Result":"%s","Changes":""}`+"\n", strings.Repeat("a", 40), result)
+	}
+	for _, content := range []string{"{", record("begin"), record("begin") + record("manual-intervention") + record("activation-failed")} {
+		put(history, content)
+		try(false)
+		write(t, root, "STOP", "{}")
+		if _, e := Resume(root, root); e != ErrBlocked || !present(root, "STOP") {
+			t.Fatal("resume", e)
+		}
+		if root.Remove("STOP") != nil {
+			t.Fatal("cleanup STOP")
+		}
+	}
+	put(history, record("begin")+record("restored")+record("activation-failed"))
+	try(true)
+	if os.Remove(history) != nil {
+		t.Fatal("cleanup")
+	}
 	for _, name := range []string{"release.lock", "release-pending.json"} {
 		put(filepath.Join(base, name), "")
 		try(false)

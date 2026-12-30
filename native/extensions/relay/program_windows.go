@@ -593,7 +593,7 @@ const markTail = " \t\u3000\u00a0*_`~\\|\"'」』）)]】.。"
 
 var known = []string{"READY_FOR_REVIEW", "BLOCKED", "APPROVED", "CHANGES_REQUESTED", "PLANNED", "ANSWERED", "CONSULT", "REPLAN"}
 
-// ownMark is the mark of a relay that starts with the review. Only the final
+// ownMark checks the closing mark for this request. Only the final
 // line that is not blank counts: a mark further up may be a quote or an
 // example. It is none when that line names another request, or when it holds
 // anything but the mark and decoration.
@@ -611,30 +611,13 @@ func ownMark(reply, id string) string {
 	return ""
 }
 
-// closing finds the last mark for this request. A final line that names no
-// request at all is accepted too. One that names another is an old reply.
-// With own, only what ownMark takes counts.
-func closing(reply, id string, own bool) (body, marker string) {
-	lines := strings.Split(strings.TrimRight(strings.ReplaceAll(reply, "\r\n", "\n"), " \t\r\n"), "\n")
+// Both relay modes decide from the final nonblank line.
+func closing(reply, id string, _ bool) (body, marker string) {
+	if marker = ownMark(reply, id); marker == "" {
+		return reply, ""
+	}
+	lines := strings.Split(strings.TrimRightFunc(strings.ReplaceAll(reply, "\r\n", "\n"), unicode.IsSpace), "\n")
 	last := strings.TrimSpace(lines[len(lines)-1])
-	if own {
-		if marker = ownMark(reply, id); marker == "" {
-			return reply, ""
-		}
-	} else {
-		for _, m := range closingMark.FindAllStringSubmatch(reply, -1) {
-			if m[2] == id && slices.Contains(known, m[1]) {
-				marker = m[1]
-			}
-		}
-	}
-	if marker == "" {
-		m := closingMark.FindStringSubmatch(last)
-		if m == nil || m[2] != "" || !slices.Contains(known, m[1]) || strings.Trim(last[len(m[0]):], " `*") != "" {
-			return reply, ""
-		}
-		marker = m[1]
-	}
 	if last == "RELAY: "+marker || last == "RELAY: "+marker+" "+id {
 		lines = lines[:len(lines)-1]
 		return strings.Join(lines, "\n"), marker

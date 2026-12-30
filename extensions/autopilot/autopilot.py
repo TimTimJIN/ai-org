@@ -391,6 +391,8 @@ class Autopilot:
 
     def resume(self):
         refuse_inside_run()
+        if release_blocked(HOME.parent, resume=True):
+            raise Refused("使用版の切り替えと履歴を確認してください。")
         if not self.stop_file.exists():
             raise Refused("全体の停止はかかっていません。")
         try:
@@ -697,7 +699,7 @@ class Autopilot:
                 self.lock_file.unlink(missing_ok=True)
             return {"action": "none", "why": "全体の停止中（autopilot resume で再開）"}
         # release.lock は予定の入口が自分で持つので、ここでは切り替え途中の記録だけを見る。
-        if (HOME.parent / "release-pending.json").exists():
+        if release_blocked(HOME.parent):
             if not plan or self.read_lock() == lock:
                 self.lock_file.unlink(missing_ok=True)
             return {"action": "none", "why": "使用版の切り替え中、または途中で止まった記録がある"}
@@ -897,6 +899,62 @@ def validate_limits(data):
                 or window["start"] == window["end"]):
             raise Refused("limits.json の windows は {start: \"HH:MM\", end: \"HH:MM\", mode: watch|unattended} の並びにしてください。")
     return merged
+
+
+def release_blocked(base, *, resume=False):
+    """Mirror native/internal/releasejournal. Scheduled tick owns release.lock."""
+    def unique(pairs):
+        if len(dict(pairs)) != len(pairs):
+            raise ValueError("duplicate release field")
+        return dict(pairs)
+
+    def present(path):
+        try:
+            path.lstat()
+        except FileNotFoundError:
+            return False
+        return True
+
+    try:
+        if present(base / "release-pending.json") or resume and present(base / "release.lock"):
+            return True
+        history = base / "release-history.jsonl"
+        if not present(history):
+            return False
+        if history.is_symlink() or not history.is_file() or not history.stat().st_size:
+            return True
+        active = None
+        manual = False
+        with history.open(encoding="utf-8", newline="") as stream:
+            for line in stream:
+                row = json.loads(line, object_pairs_hook=unique)
+                if (not line.endswith("\n") or not isinstance(row, dict)
+                        or set(row) != {"At", "From", "To", "Revision", "Result", "Changes"}
+                        or not all(isinstance(v, str) for v in row.values())
+                        or not datetime.fromisoformat(row["At"]).tzinfo
+                        or not re.fullmatch("[0-9a-f]{40}", row["Revision"])
+                        or row["From"] == row["To"]
+                        or not all(re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+(-rc\.[0-9]+)?", row[k])
+                                   for k in ("From", "To"))):
+                    return True
+                key = row["From"], row["To"], row["Revision"]
+                result = row["Result"]
+                if result in ("prepared", "preparation-failed", "activation-failed",
+                              "routine-preparation-failed", "routine-tests-failed", "routine-deferred"):
+                    continue
+                if result == "begin" and active is None:
+                    active = key
+                elif active != key or manual and result != "recovered":
+                    return True
+                elif result == "manual-intervention":
+                    manual = True
+                elif result in ("activated", "restored", "recovered"):
+                    active, manual = None, False
+                else:
+                    return True
+        return active is not None
+    except (OSError, ValueError, RecursionError):
+        return True
 
 
 def refuse_inside_run():
