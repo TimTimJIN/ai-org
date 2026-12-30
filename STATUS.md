@@ -1,6 +1,6 @@
 # ai-org 開発状況
 
-更新: 2026-12-30 18:58（③ Codex 台帳の初回レビュー対応、実装 Codex relay dffa、ad0f09c 上でコミット待ち）
+更新: 2026-12-30 18:59（③ Codex の台帳の初回レビュー対応、実装 Codex relay dffa、コミットと検証 Claude Code ai-org fdcc43bb。候補 1d9bd23、再レビュー待ち）
 待機・停止・判断待ち後の開始を残し GO。旧開始との重なり・複数候補は不明。2回目の開始以降を除外し、旧キャッシュ再読。重複メタ、保持者の読み取り、旧行の型、未対応ID件数、2分上限、項目範囲、停止・復旧手順と判定表を修正。案件 outputs/daily/codex-ledger-proposal.md は未反映。
 修正前に3試験で再現。変更後は cmd/schedcheck と extensions/schedcheck の Go 試験合格。登録済み daily.json の写しで235ファイル再読、入力元と12/26〜29の全日別記録一致。保持者名のみで本人認証なし。停止中の予定の環境変数は未検証。本番・legacy.sha256 は未変更。Claude Code のレビュー待ち（中継 20261230-184918-dffa）。送信せず。
 
