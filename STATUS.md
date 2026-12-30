@@ -1,6 +1,6 @@
 # ai-org 開発状況
 
-更新: 2026-12-30 19:16（③ Codex 台帳の第2回レビュー対応、実装 Codex relay 680f、7a13ca5 上でコミット待ち）
+更新: 2026-12-30 19:17（③ Codex の台帳の第2回レビュー対応、実装 Codex relay 680f、コミットと検証 Claude Code ai-org fdcc43bb。候補 c14ca9f、再レビュー待ち）
 境目のない動作中の wait・stop・decision は running／日次不明。旧 start の遅れ、複製の最新更新時刻、未来の証拠、境目後の running、待機率の幅による判定、照合期間内の会話欠落による合格防止を確認。会話不一致と読取不能の行を期間内で分離。README に状態表・制約、案件 outputs/daily/codex-ledger-proposal.md に直前比較・保管・復旧手順を記載（未反映）。
 修正前に状態表と日跨ぎ試験で誤確定を再現。変更後は cmd/schedcheck・extensions/schedcheck の Go 試験合格。task.xml の入力設定を照合し、daily.json・台帳・実行ログの写しで237ファイル再読、12/26〜29の全日別記録一致。12月の実記録で開始間に複数 user 行あり、割り込みの意図は未判別。停止中の予定の環境変数は未検証。本番・legacy.sha256 未変更。Claude Code のレビュー待ち（中継 20261230-190658-680f）。外部送信なし。
 
