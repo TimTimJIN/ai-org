@@ -1,5 +1,16 @@
 # ai-org 開発状況
 
+更新: 2026-12-30 12:32（Claude Code ai-org 96ec19de 重大2件の修正をコミット、レビュー待ち）
+
+Codex が書いた重大2件の修正（切り替えの復旧、通常の中継の印）を、利用者の承認を得て編集権を recover で戻し、Claude Code がコミットした。新しい候補は 65e4dd9ccae268ef3e5e003b3af723b978f223b3。Codex はサンドボックスで .git に書けないため、次に Codex へ実装を頼むときも、コミットと finish は所有者の環境で行う必要がある。
+確認：Python の全試験に合格（tools/check.py --require-mcp、6群）し、照合値を更新。実際の release-history.jsonl（38件）を新しい判定で読み、Python・Go とも停止扱いにならない。全体検証は finish で行う。
+次：Claude Code の新しい会話と、画面が on なら Gemini のレビュー。重大0件なら、切り替えてよいかを利用者に聞く。使用版は rc.22 のまま。タグ、切り替え、push はしていない。
+
+更新: 2026-12-30 12:18（Codex ai-org 切り替え復旧と中継の印・中断）
+
+基点 7729fec。履歴未完了・破損時の予約、再開、切り替えを拒否し、STOP を維持する confirm-recovery を追加。通常中継も最後の空でない行だけで判定。修正前に一時コピーで再現。Go 4パッケージ合格、Python 自動運転49件中48合格・1スキップ、中継141件合格（Git環境変数の影響で一時リポジトリ試験を先に実行）。12:16 review-display on、両モデル未審査。Claude Code のレビュー待ち（中継 20261230-121106-7303）。
+.git が読み取り専用で git add 不可。finish の全体検証は go list で Git 所有者不一致により中断（終了128）、編集権保持。リポジトリ所有者の環境でコミットと finish を再実行後にレビューへ。使用版・タグ・実運転・push は変更なし。
+
 更新: 2026-12-30 11:42（Claude Code ai-org a8dbc3b5 使用版の切り替えは中止、Gemini の重大2件の修正待ち）
 
 使用版の候補 2de6935 への切り替えは中止。利用者の承認後、10:53 の測定で画面が on だったため Gemini のレビューを受け、3回とも要修正（10:59〜11:02、outputs/release-prep/gemini-review*.txt）。0:53 の消灯例外の判定は使わない。Claude は承認（重大0件）。使用版は rc.22 のまま。タグ、自動運転の停止、push はしていない。
@@ -25,11 +36,3 @@ P2-42（S・未受入）b680a62。子 outputs/session_windows_test.go で別承�
 更新: 2026-12-30 09:56（Codex ai-org P2-42 別プロセス0955）
 
 P2-42（S・未受入）eaa2f6a。子 outputs/session_windows_test.go で別承認を持つ2プロセスをB同期後に同じ予約で競合させ、3/3で模擬回収1回、他方は既存記録で拒否。C・B・started保持、再使用6/6拒否。session.ps1 -Native <repo>\native 合格（process-session.txt）。09:56 review-display off、Gemini未依頼、Claude未審査。本体未統合・実回収なし。次は先行プロセスが開始記録作成後に異常終了した場合の競合側の停止を確認。
-
-更新: 2026-12-30 09:41（Codex ai-org P2-42 競合0940）
-
-P2-42（S・未受入）4fd5d84。子 outputs/session_windows_test.go で別承認2件のB同期後に同一予約へ同時に進めた。3/3で模擬回収1回、他方は既存記録で拒否。C・B・started保持、再使用6/6拒否。session.ps1 -Native <repo>\native 合格（concurrent-session.txt）。09:41 review-display off、Gemini未依頼、Claude未審査。本体未統合・実回収なし。次は同じ競合を別プロセス間で確認。
-
-更新: 2026-12-30 09:26（Codex ai-org P2-42 中断0925）
-
-P2-42（S・未受入）73f2f20。子 outputs/session_windows_test.go と gate_windows_test.go で模擬回収の開始記録を作成直後・書込直後・同期直後にプロセス終了。別プロセスで各3件、計9件の記録を保持し再試行18/18拒否、回収呼出0。gate.ps1 と session.ps1 -Native <repo>\native 合格（interrupt-gate.txt、interrupt-session.txt）。09:26 review-display off、Gemini未依頼、Claude未審査。本体未統合、実回収・電源断は未試験。次は同一予約に別承認が同時に届いたとき回収が1回に限られるか確認。
