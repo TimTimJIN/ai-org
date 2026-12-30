@@ -1,9 +1,9 @@
 # ai-org 開発状況
 
-更新: 2026-12-30 12:52（Claude Code ai-org db1cb9dd 候補 e5c12cc、レビュー待ち）
+更新: 2026-12-30 12:52（Claude Code ai-org db1cb9dd 候補 923e151、レビュー待ち）
 
-候補 65e4dd9 の3点を直した。新しい候補は e5c12cc09cd15013770ce917c9489fc838a17c5d（修正本体は 514651c）。1 releasejournal を層の分類に登録。2 通常の中継は、返答の後ろの操作欄を画面の境界で切り、取れないときは実測した行だけを除く。知らない文が続けば止まる。3 confirm-recovery で、中断の3つの状態（activated の後に pending だけ残る、begin の直後、begin の前）から戻れる。履歴の追記は失敗したら書く前の長さに戻す。
-確認：Python の全試験に合格（tools/check.py --require-mcp）し照合値を更新。Go は変更したパッケージに合格。新しい試験は直す前のコードで失敗することを確認。全体検証は finish で行う。実機のアプリの画面では未確認。
+候補 65e4dd9 の3点を直した。新しい候補は 923e1515fdfcbcd055123e85ee456b1c7dc1f480（修正本体は 514651c）。1 releasejournal を層の分類に登録。2 通常の中継は、返答の後ろの操作欄を画面の境界で切り、取れないときは実測した行だけを除く。知らない文が続けば止まる。3 confirm-recovery で、中断の3つの状態（activated の後に pending だけ残る、begin の直後、begin の前）から戻れる。履歴の追記は失敗したら書く前の長さに戻す。
+確認：Python の全試験に合格（tools/check.py --require-mcp）し照合値を更新。Go は変更したパッケージに合格。新しい試験は直す前のコードで失敗することを確認。全体検証の1回目は不合格（製品の試験の失敗ではなく、新しい試験の skip を規則が拒否）。試験を直し、finish で再実行する。実機のアプリの画面では未確認。
 次：Claude Code の新しい会話のレビューと、画面が on なら Gemini のレビュー。直さなかった軽微は outputs/release-prep/plan.md。使用版は rc.22 のまま。タグ、切り替え、push はしていない。
 
 更新: 2026-12-30 12:38（Claude Code ai-org 96ec19de 候補 65e4dd9 は要修正）
