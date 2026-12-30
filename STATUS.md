@@ -1,5 +1,11 @@
 # ai-org 開発状況
 
+更新: 2026-12-30 12:52（Claude Code ai-org db1cb9dd 候補 e5c12cc、レビュー待ち）
+
+候補 65e4dd9 の3点を直した。新しい候補は e5c12cc09cd15013770ce917c9489fc838a17c5d（修正本体は 514651c）。1 releasejournal を層の分類に登録。2 通常の中継は、返答の後ろの操作欄を画面の境界で切り、取れないときは実測した行だけを除く。知らない文が続けば止まる。3 confirm-recovery で、中断の3つの状態（activated の後に pending だけ残る、begin の直後、begin の前）から戻れる。履歴の追記は失敗したら書く前の長さに戻す。
+確認：Python の全試験に合格（tools/check.py --require-mcp）し照合値を更新。Go は変更したパッケージに合格。新しい試験は直す前のコードで失敗することを確認。全体検証は finish で行う。実機のアプリの画面では未確認。
+次：Claude Code の新しい会話のレビューと、画面が on なら Gemini のレビュー。直さなかった軽微は outputs/release-prep/plan.md。使用版は rc.22 のまま。タグ、切り替え、push はしていない。
+
 更新: 2026-12-30 12:38（Claude Code ai-org 96ec19de 候補 65e4dd9 は要修正）
 
 候補 65e4dd9 には切り替えられない。全体検証（b4785af、dev.exe finish）は不合格で、失敗は TestBoundaries の1件（releasejournal が層の分類に未登録。合格1,953、スキップ29）。Claude Code の独立レビューは要修正（重大2・軽微10）。Gemini には未依頼。
@@ -34,7 +40,3 @@ P2-42（S・未受入）f66c95b。子 outputs/gate_windows_test.go で回収開�
 更新: 2026-12-30 10:26（Codex ai-org P2-42 回収後1025）
 
 P2-42（S・未受入）9a5824f。子 outputs/session_windows_test.go で模擬回収成功後、C記録前に先行プロセスを終了（73）。3/3で先行側の痕跡1件のみ、後続拒否、両B・started保持。回収前の中断9/9、通常競合3/3も合格。session.ps1 -Native <repo>\native（post-effect-session.txt）。10:25 review-display off、Gemini未依頼、Claude未審査。本体未統合・実回収なし。次は結果不明時に新規起動も止まるか、起動判定と予約記録の接続を確認。
-
-更新: 2026-12-30 10:11（Codex ai-org P2-42 異常終了1011）
-
-P2-42（S・未受入）b680a62。子 outputs/session_windows_test.go で別承認の2プロセスがBを同期後、先行側を開始記録の作成・書込・同期直後に終了（73）。終了確認後の後続側は9/9で既存記録により拒否、模擬回収0、両B・開始記録保持。通常競合3/3で1回。session.ps1 -Native <repo>\native 合格（process-crash-session.txt）。10:11 review-display off、Gemini未依頼、Claude未審査。本体未統合・実回収なし。次は模擬回収の副作用後、C記録前に先行側が終了した場合の二重回収防止を検証。
