@@ -99,7 +99,7 @@ func TestDailyLifecycle(t *testing.T) {
 	}
 	call(args...)
 	r := read()[0].Rows[0]
-	if r.Work != 1 || r.Unreadable != 1 || r.Tokens != nil {
+	if r.Work != 1 || r.Unreadable != 0 || r.Tokens == nil || read()[0].Revision != days[0].Revision {
 		t.Fatal(r)
 	}
 	if dailyCommand(args, io.Discard, start) == nil {

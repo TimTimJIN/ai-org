@@ -13,25 +13,33 @@ import (
 )
 
 type prefixMark struct {
-	Size int
-	Hash [32]byte
+	Size     int
+	Hash     [32]byte
+	Replaced string `json:",omitempty"`
+	Frozen   string `json:",omitempty"`
 }
 
-func checkPrefix(raw []byte, old *prefixMark) (*prefixMark, error) {
-	if old != nil && (len(raw) < old.Size || sha256.Sum256(raw[:old.Size]) != old.Hash) {
-		return nil, errors.New("history shortened or replaced")
-	}
-	return &prefixMark{len(raw), sha256.Sum256(raw)}, nil
+func (old *prefixMark) matches(raw []byte) bool {
+	return old == nil || old.Size >= 0 && len(raw) >= old.Size && sha256.Sum256(raw[:old.Size]) == old.Hash
 }
 
-func readHistory(path string, old **prefixMark) ([]byte, error) {
+func (j *journal) readHistory(path string, old **prefixMark, now time.Time) ([]byte, error) {
 	raw, e := os.ReadFile(path)
 	if e != nil {
 		return nil, e
 	}
-	mark, e := checkPrefix(raw, *old)
-	if e != nil {
-		return nil, &os.PathError{Op: "check", Path: path, Err: e}
+	if len(bytes.TrimSpace(raw)) == 0 {
+		return nil, errors.New("empty history")
+	}
+	mark := &prefixMark{Size: len(raw), Hash: sha256.Sum256(raw)}
+	if prev := *old; prev != nil {
+		mark.Frozen, mark.Replaced = prev.Frozen, prev.Replaced
+		if !prev.matches(raw) {
+			mark.Replaced = now.Format(time.RFC3339)
+			if len(j.Days) > 0 {
+				mark.Frozen = j.Days[len(j.Days)-1].Date
+			}
+		}
 	}
 	*old = mark
 	return raw, nil

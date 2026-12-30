@@ -16,10 +16,12 @@ import (
 )
 
 type journal struct {
-	Log     *prefixMark `json:"log,omitempty"`
-	Ledger  *prefixMark `json:"ledger,omitempty"`
-	Dated   int         `json:"dated_bad_log,omitempty"`
-	Unknown int         `json:"undated_log,omitempty"`
+	Start     string      `json:"start,omitempty"`
+	BadLedger int         `json:"bad_ledger,omitempty"`
+	Log       *prefixMark `json:"log,omitempty"`
+	Ledger    *prefixMark `json:"ledger,omitempty"`
+	Dated     int         `json:"dated_bad_log,omitempty"`
+	Unknown   int         `json:"undated_log,omitempty"`
 
 	Source string                 `json:"source"`
 	Cache  map[string]observation `json:"cache"`
@@ -128,6 +130,7 @@ func dailyCommand(args []string, out io.Writer, now time.Time) error {
 			return errors.New("settings changed: use -new-period with -from immediately after the last saved day")
 		}
 		j.Source = source
+		j.Start = start
 		count, e := j.refresh(c, o, from)
 		if e != nil {
 			return e
@@ -135,8 +138,24 @@ func dailyCommand(args []string, out io.Writer, now time.Time) error {
 		if e = saveJournal(path, j, os.Rename); e != nil {
 			return e
 		}
-		_, e = fmt.Fprintf(out, "集計 %d日、再読込 %dファイル、ログ不正行 日付あり %d・日付不明 %d\n", len(j.Days), count, j.Dated, j.Unknown)
+		_, e = fmt.Fprintf(out, "集計 %d日、再読込 %dファイル、ログ不正行 日付あり %d・日付不明 %d、台帳不正行 %d", len(j.Days), count, j.Dated, j.Unknown, j.BadLedger)
+		for _, h := range []struct {
+			name string
+			m    *prefixMark
+		}{{"ログ", j.Log}, {"台帳", j.Ledger}} {
+			if e == nil && h.m != nil && h.m.Replaced != "" {
+				_, e = fmt.Fprintf(out, "、%s差替 %s（固定末日 %s）", h.name, h.m.Replaced, h.m.Frozen)
+			}
+		}
+		if e == nil {
+			_, e = fmt.Fprintln(out)
+		}
 		return e
+	}
+	if cmd == "pending" || cmd == "corrections" || cmd == "markdown" {
+		if e := j.fresh(now); e != nil {
+			return e
+		}
 	}
 	for i := range j.Days {
 		d := &j.Days[i]
@@ -168,6 +187,42 @@ func dailyCommand(args []string, out io.Writer, now time.Time) error {
 	return errors.New("date not found")
 }
 
+func (j journal) fresh(now time.Time) error {
+	today := date(now)
+	if j.Start > today {
+		return errors.New("時計逆行")
+	}
+	last := "未保存"
+	if len(j.Days) > 0 {
+		last = j.Days[len(j.Days)-1].Date
+		if last >= today {
+			return fmt.Errorf("時計逆行、最終集計日 %s", last)
+		}
+	}
+	if j.Start == today {
+		return nil
+	}
+	expected := now.AddDate(0, 0, -1)
+	if now.Hour() == 0 && now.Minute() < 20 {
+		expected = expected.AddDate(0, 0, -1)
+	}
+	if last == "未保存" && j.Start == "" {
+		return errors.New("最終集計日 未保存、開始日不明")
+	}
+	if date(expected) < j.Start {
+		return nil
+	}
+	parse := func(x string) time.Time { v, _ := time.Parse(time.DateOnly, x); return v }
+	base := parse(last)
+	if last == "未保存" {
+		base = parse(j.Start).AddDate(0, 0, -1)
+	}
+	if lag := int(parse(date(expected)).Sub(base).Hours() / 24); lag > 0 {
+		return fmt.Errorf("最終集計日 %s、%d日遅れ", last, lag)
+	}
+	return nil
+}
+
 // All days, the cache and receipts share one commit point.
 func saveJournal(path string, j journal, replace func(string, string) error) error {
 	f, e := os.CreateTemp(filepath.Dir(path), ".daily-*")
@@ -192,7 +247,7 @@ func (j *journal) refresh(c schedcheck.Config, o options, from time.Time) (int, 
 	var log []schedcheck.Logged
 	bad := map[string]int{}
 	if o.claude != "" {
-		raw, e := readHistory(logPath, &j.Log)
+		raw, e := j.readHistory(logPath, &j.Log, o.now)
 		if e != nil {
 			return 0, e
 		}
@@ -234,17 +289,32 @@ func (j *journal) refresh(c schedcheck.Config, o options, from time.Time) (int, 
 			continue
 		}
 		d := digest{Date: date(at), BadLog: bad[date(at)]}
+		if exists && j.Log != nil && d.Date <= j.Log.Frozen {
+			d.BadLog = old.BadLog
+		}
 		var lines []string
 		for i, name := range names {
 			key := dayKey{date(at), name}
 			row := rows[key]
 			if row == nil {
 				row = emptyRow(key, i)
+				if name == schedcheck.CodexTask || d.BadLog == 0 {
+					row.Failed = new(int)
+					row.Tokens = new(schedcheck.Tokens)
+					row.Weighted = new(float64)
+				}
 			}
 			// Anchor the comparison to the actual published series at the freeze boundary.
 			if at.After(from) && row.WaitLeast != nil {
 				prev := j.Days[len(j.Days)-1].Rows[i]
 				row.Changed = row.Work > 0 || prev.WaitLeast != nil && math.Abs(*prev.WaitLeast-*row.WaitLeast) >= 0.05
+			}
+			history := j.Log
+			if name == schedcheck.CodexTask {
+				history = j.Ledger
+			}
+			if exists && history != nil && d.Date <= history.Frozen {
+				row = &old.Rows[i]
 			}
 			d.Rows = append(d.Rows, *row)
 			d.Changed = d.Changed || row.Changed
