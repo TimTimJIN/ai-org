@@ -1,6 +1,6 @@
 # ai-org 開発状況
 
-更新: 2026-12-30 19:31（③ Codex 台帳、実装 Codex relay dd6f、HEAD 107d8f5 上の未コミット変更）
+更新: 2026-12-30 19:31（③ Codex の台帳、Gemini の要修正と Claude の軽微への対応、実装 Codex relay dd6f、コミットと検証 Claude Code ai-org fdcc43bb。候補 371a112、両モデルの再確認待ち）
 候補 c14ca9f は Claude 第3回承認（重大0・軽微5）、Gemini 要修正（重大2・軽微1、説明のみ）。有効な start は中断しても開始に数え、完了・保持継続は保証しない。12/30分から作業開始・待機率変化・結果不明を区別。pending と corrections に会話不一致・読取不能の台帳行数を追加。README と案件 outputs/daily/codex-ledger-proposal.md（未反映）に10分推定・固定、report の確認方法、件数の単位を記載。
 5ポイント境界の丸めを回数比較で修正。保留3条件と境界を含め cmd/schedcheck・extensions/schedcheck 合格。daily.json・台帳・ログの写しで239ファイル再読、12/26〜29の全日別記録・投稿印一致、corrections 0。不一致行の開始日は推定せず、日別の欠落は残り得る。本番・legacy.sha256 未変更、外部送信なし。コミット待ち。Claude Code のレビュー待ち（中継 20261230-192544-dd6f）。
 
