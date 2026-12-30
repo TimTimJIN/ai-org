@@ -1,5 +1,11 @@
 # ai-org 開発状況
 
+更新: 2026-12-30 12:38（Claude Code ai-org 96ec19de 候補 65e4dd9 は要修正）
+
+候補 65e4dd9 には切り替えられない。全体検証（b4785af、dev.exe finish）は不合格で、失敗は TestBoundaries の1件（releasejournal が層の分類に未登録。合格1,953、スキップ29）。Claude Code の独立レビューは要修正（重大2・軽微10）。Gemini には未依頼。
+重大：1 アプリ画面から読む通常の中継で、印の後ろの操作欄の文字のため正しい返答でも止まる（今回の修正で入った後退。関数で再現、実機は未確認）。2 切り替えが途中で止まった3つの状態で confirm-recovery が使えない（安全側に止まる）。
+次：案件の outputs/release-prep/fix-task-2.md（原文は claude-review-2.md）。使用版は rc.22 のまま。編集権は 96ec19de が保持。タグ、切り替え、push はしていない。
+
 更新: 2026-12-30 12:32（Claude Code ai-org 96ec19de 重大2件の修正をコミット、レビュー待ち）
 
 Codex が書いた重大2件の修正（切り替えの復旧、通常の中継の印）を、利用者の承認を得て編集権を recover で戻し、Claude Code がコミットした。新しい候補は 65e4dd9ccae268ef3e5e003b3af723b978f223b3。Codex はサンドボックスで .git に書けないため、次に Codex へ実装を頼むときも、コミットと finish は所有者の環境で行う必要がある。
@@ -32,7 +38,3 @@ P2-42（S・未受入）9a5824f。子 outputs/session_windows_test.go で模擬�
 更新: 2026-12-30 10:11（Codex ai-org P2-42 異常終了1011）
 
 P2-42（S・未受入）b680a62。子 outputs/session_windows_test.go で別承認の2プロセスがBを同期後、先行側を開始記録の作成・書込・同期直後に終了（73）。終了確認後の後続側は9/9で既存記録により拒否、模擬回収0、両B・開始記録保持。通常競合3/3で1回。session.ps1 -Native <repo>\native 合格（process-crash-session.txt）。10:11 review-display off、Gemini未依頼、Claude未審査。本体未統合・実回収なし。次は模擬回収の副作用後、C記録前に先行側が終了した場合の二重回収防止を検証。
-
-更新: 2026-12-30 09:56（Codex ai-org P2-42 別プロセス0955）
-
-P2-42（S・未受入）eaa2f6a。子 outputs/session_windows_test.go で別承認を持つ2プロセスをB同期後に同じ予約で競合させ、3/3で模擬回収1回、他方は既存記録で拒否。C・B・started保持、再使用6/6拒否。session.ps1 -Native <repo>\native 合格（process-session.txt）。09:56 review-display off、Gemini未依頼、Claude未審査。本体未統合・実回収なし。次は先行プロセスが開始記録作成後に異常終了した場合の競合側の停止を確認。
