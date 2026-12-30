@@ -1,6 +1,6 @@
 # ai-org 開発状況
 
-更新: 2026-12-30 18:40（定期実行③ Codex 台帳、実装 Codex relay ac21、コミット待ち）
+更新: 2026-12-30 18:40（③ Codex の台帳の記録、実装 Codex relay ac21、コミットと検証 Claude Code ai-org fdcc43bb。候補 9bbd2af、レビュー待ち）
 schedcheck record が環境変数2種・session_meta・予定IDを照合し、作業開始・終了・待機・停止・判断待ちを排他追記。report と daily は会話IDで照合し、旧行の時刻照合と日次の入力設定を維持。指示案は案件 outputs/daily/codex-ledger-proposal.md。停止中の定期実行の環境変数は未確認。編集権なしの待機記録も含め運用は利用者承認待ち。
 旧キャッシュ移行試験は修正前に失敗、修正後は cmd/schedcheck と extensions/schedcheck の Go 試験合格。実台帳の一時コピーで208行を保ち待機1行追記。本番設定・台帳・使用版と legacy.sha256 は未変更。Claude Code のレビュー待ち（中継 20261230-182922-ac21）。依頼に従い送信なし。
 
