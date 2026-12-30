@@ -132,11 +132,13 @@ func geminiOpen() (bool, error) {
 }
 
 type result struct {
-	Unmatched int                   `json:"unmatched_ledger_rows"`
-	Since     *time.Time            `json:"compared_since"`
-	Health    schedcheck.Health     `json:"health"`
-	Compared  []schedcheck.Compared `json:"compared"`
-	Daily     schedcheck.Daily      `json:"daily"`
+	unreadableIDs  map[string]bool
+	UnreadableRows int                   `json:"unreadable_ledger_rows"`
+	Unmatched      int                   `json:"unmatched_ledger_rows"`
+	Since          *time.Time            `json:"compared_since"`
+	Health         schedcheck.Health     `json:"health"`
+	Compared       []schedcheck.Compared `json:"compared"`
+	Daily          schedcheck.Daily      `json:"daily"`
 	// SkippedLines had no usable count of tokens. They change only the totals.
 	SkippedLines int `json:"skipped_token_lines"`
 	SkippedLog   int `json:"skipped_run_log_lines"`
@@ -225,7 +227,14 @@ func report(c schedcheck.Config, o options, out io.Writer) error {
 				return err
 			}
 		}
+		l.window = &ledgerWindow{from: from, now: o.now, unreadable: r.unreadableIDs, missing: func(at time.Time) {
+			// A ledger row may be the only remaining evidence of a lost run.
+			if !at.Before(compared) {
+				unreadable[schedcheck.CodexTask]++
+			}
+		}}
 		r.Unmatched = l.settle(codex, false)
+		r.UnreadableRows = l.window.unreadableRows
 	}
 	sessions := claude
 	for _, s := range codex {
@@ -303,6 +312,7 @@ func (r *result) collect(o options, from time.Time, names []string, unreadable f
 	if o.codex == "" {
 		return
 	}
+	r.unreadableIDs = map[string]bool{}
 	for _, folder := range []string{"sessions", "archived_sessions"} {
 		root := filepath.Join(o.codex, folder)
 		if _, e := os.Stat(root); errors.Is(e, fs.ErrNotExist) && folder != "sessions" {
@@ -315,6 +325,13 @@ func (r *result) collect(o options, from time.Time, names []string, unreadable f
 				s.Actual, by, doubt, err = schedcheck.CodexRun(h)
 				return
 			})
+			if err != nil || by == "?" {
+				for _, key := range []string{s.Session, fileSession(path)} {
+					if key != "" {
+						r.unreadableIDs[key] = true
+					}
+				}
+			}
 			if err != nil {
 				lost(info, newest(path, info, o.now, o.now), schedcheck.CodexTask)
 				return

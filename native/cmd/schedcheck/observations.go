@@ -152,6 +152,7 @@ func (j *journal) gather(o options, names []string, from time.Time, c schedcheck
 	if o.claude != "" && !present[true] && j.ClaudeGaps == 0 || o.codex != "" && !present[false] && j.CodexGaps == 0 {
 		return nil, nil, nil, n, errors.New("empty conversation source")
 	}
+	unreadableIDs := map[string]bool{}
 	for key, files := range groups {
 		v, reads := readCopies(files, names[0], o, cache[key])
 		n += reads
@@ -162,12 +163,20 @@ func (j *journal) gather(o options, names []string, from time.Time, c schedcheck
 			}
 			v.Run = schedcheck.Session{}
 		}
+		if !v.Claude && (!v.TurnsChecked || !v.BadAt.IsZero()) {
+			if id := fileSession(files[0].path); id != "" {
+				unreadableIDs[fingerprint(id)] = true
+			}
+		}
 		cache[key] = v
 	}
 	// Iterate retained and current observations in the same stable order.
 	for _, key := range slices.Sorted(maps.Keys(cache)) {
 		v := cache[key]
 		claude := v.Claude
+		if !claude && (!v.TurnsChecked || !v.BadAt.IsZero()) && v.Run.Session != "" {
+			unreadableIDs[v.Run.Session] = true
+		}
 		if !v.BadAt.IsZero() {
 			for _, name := range names {
 				if claude != (name == schedcheck.CodexTask) && (v.Run.Task == "" || v.Run.Task == name) {
@@ -225,7 +234,10 @@ func (j *journal) gather(o options, names []string, from time.Time, c schedcheck
 				continue
 			}
 		}
+		// gather also reads the preceding day solely for rate comparison.
+		l.window = &ledgerWindow{from: from.AddDate(0, 0, 1), now: o.now, unreadable: unreadableIDs}
 		j.Unmatched = l.settle(codex, true)
+		j.UnreadableRows = l.window.unreadableRows
 		for _, s := range codex {
 			if s.Task == schedcheck.CodexTask && !s.At.Before(from) {
 				runs = append(runs, s)
@@ -316,7 +328,7 @@ func readCopies(files []copyFile, first string, o options, old observation) (obs
 		if !f.claude {
 			v.retainInterval(chosen)
 			// Any current copy may still be receiving writes.
-			if chosen.unrelated() && v.unrelated() && chosen.Modified != nil && chosen.Modified.After(*v.Modified) {
+			if chosen.Modified != nil && chosen.Modified.After(*v.Modified) {
 				v.Modified = chosen.Modified
 			}
 		}

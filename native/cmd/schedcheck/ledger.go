@@ -91,7 +91,29 @@ func runRows(rows []entry, s schedcheck.Session) []entry {
 	return rows[:n]
 }
 
+// The lower bound limits diagnostics only. Matching needs the entire sequence,
+// but cannot certify evidence dated later than the scan.
+type ledgerWindow struct {
+	missing        func(time.Time)
+	from, now      time.Time
+	unreadable     map[string]bool
+	unreadableRows int
+}
+
+// A filename is evidence of presence only, never proof of a run.
+func fileSession(path string) string {
+	name := strings.TrimSuffix(strings.TrimSuffix(filepath.Base(path), ".zst"), ".jsonl")
+	if len(name) >= 36 {
+		key := name[len(name)-36:]
+		if uuid.MatchString(key) && (len(name) == 36 || name[len(name)-37] == '-') {
+			return key
+		}
+	}
+	return ""
+}
+
 type ledgerData struct {
+	window *ledgerWindow
 	legacy []schedcheck.Work
 	groups map[string][]entry
 }
@@ -163,10 +185,19 @@ func (l ledgerData) settle(all []schedcheck.Session, daily bool) (unmatched int)
 		if daily {
 			key = fingerprint(key)
 		}
-		if counts[key] == 0 {
+		w := l.window
+		if counts[key] == 0 || w != nil && w.unreadable[key] {
 			for _, e := range rows {
-				if e.valid() {
+				if !e.valid() || w != nil && (e.At.Before(w.from) || e.At.After(w.now)) {
+					continue
+				}
+				if w != nil && w.unreadable[key] {
+					w.unreadableRows++
+				} else {
 					unmatched++
+					if w != nil && w.missing != nil {
+						w.missing(e.At)
+					}
 				}
 			}
 		}
@@ -174,6 +205,16 @@ func (l ledgerData) settle(all []schedcheck.Session, daily bool) (unmatched int)
 	}
 	for i := range all {
 		s := &all[i]
+		// Keep the full moving interval for legacy competition above.
+		if s.Task == schedcheck.CodexTask {
+			if w := l.window; w != nil && (s.At.After(w.now) || s.Cutoff.After(w.now) || s.Shown.After(w.now) || w.unreadable[s.Session]) {
+				s.Outcome, s.Item, s.Shown = "", "", time.Time{}
+				continue
+			}
+			if s.Cutoff.After(s.At) {
+				s.Running = false
+			}
+		}
 		rows, ok := groups[s.Session]
 		if !ok || s.Task != schedcheck.CodexTask {
 			continue
@@ -184,14 +225,18 @@ func (l ledgerData) settle(all []schedcheck.Session, daily bool) (unmatched int)
 		}
 		conflict := overlaps[i] != 0
 		s.Outcome, s.Item, s.Shown = "", "", time.Time{}
-		if conflict || counts[s.Session] != 1 || !sequence(rows) || rows[0].At.Before(s.At) || rows[len(rows)-1].At.After(s.End) {
+		if conflict || counts[s.Session] != 1 || !sequence(rows) {
+			continue
+		}
+		last := rows[len(rows)-1].At
+		if rows[0].At.Before(s.At) || last.After(s.End) || l.window != nil && last.After(l.window.now) {
 			continue
 		}
 		e := rows[0]
 		if len(rows) > 1 && rows[1].Event == "start" {
 			e = rows[1]
 		}
-		if e.Event != "start" && !s.Timely(e.At) {
+		if e.Event != "start" && (s.Running || !s.Timely(e.At)) {
 			continue
 		}
 		s.Shown = e.At

@@ -361,6 +361,22 @@ type DayTotal struct {
 	Changed   bool     `json:"changed"` // Worth a mutual review.
 }
 
+// ChangedFrom requires a five-point difference even if every unknown
+// Codex outcome later resolves in the direction that narrows the gap.
+func (t DayTotal) ChangedFrom(prev DayTotal) bool {
+	if t.Work > 0 {
+		return true
+	}
+	if prev.WaitLeast == nil || t.WaitLeast == nil {
+		return false
+	}
+	if t.Agent == "Codex" {
+		return prev.WaitMost != nil && t.WaitMost != nil && (*t.WaitLeast-*prev.WaitMost >= 0.05 || *prev.WaitLeast-*t.WaitMost >= 0.05)
+	}
+	gap := *t.WaitLeast - *prev.WaitLeast
+	return max(gap, -gap) >= 0.05
+}
+
 type Daily struct {
 	Days     []DayTotal `json:"days"`
 	Outcomes []Group    `json:"outcomes"`
@@ -451,8 +467,7 @@ func Summarize(sessions []Session, log []Logged, zone *time.Location) Daily {
 		t := &d.Days[i]
 		t.Changed = t.Work > 0
 		if i > 0 && d.Days[i-1].Agent == t.Agent {
-			gap := *t.WaitLeast - *d.Days[i-1].WaitLeast
-			t.Changed = t.Changed || max(gap, -gap) >= 0.05
+			t.Changed = t.ChangedFrom(d.Days[i-1])
 		}
 	}
 	return d

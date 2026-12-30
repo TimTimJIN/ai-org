@@ -8,7 +8,6 @@ import (
 	"flag"
 	"fmt"
 	"io"
-	"math"
 	"os"
 	"path/filepath"
 	"strings"
@@ -16,19 +15,20 @@ import (
 )
 
 type journal struct {
-	Unmatched     int         `json:"unmatched_ledger_rows,omitempty"`
-	FirstPrevious []int       `json:"first_previous,omitempty"`
-	ScanDay       string      `json:"scan_day,omitempty"`
-	ClaudeGaps    int         `json:"claude_gaps,omitempty"`
-	CodexGaps     int         `json:"codex_gaps,omitempty"`
-	LogIssues     issues      `json:"log_issues,omitempty"`
-	LedgerIssues  issues      `json:"ledger_issues,omitempty"`
-	Start         string      `json:"start,omitempty"`
-	BadLedger     int         `json:"bad_ledger,omitempty"`
-	Log           *prefixMark `json:"log,omitempty"`
-	Ledger        *prefixMark `json:"ledger,omitempty"`
-	Dated         int         `json:"dated_bad_log,omitempty"`
-	Unknown       int         `json:"undated_log,omitempty"`
+	UnreadableRows int         `json:"unreadable_ledger_rows,omitempty"`
+	Unmatched      int         `json:"unmatched_ledger_rows,omitempty"`
+	FirstPrevious  []int       `json:"first_previous,omitempty"`
+	ScanDay        string      `json:"scan_day,omitempty"`
+	ClaudeGaps     int         `json:"claude_gaps,omitempty"`
+	CodexGaps      int         `json:"codex_gaps,omitempty"`
+	LogIssues      issues      `json:"log_issues,omitempty"`
+	LedgerIssues   issues      `json:"ledger_issues,omitempty"`
+	Start          string      `json:"start,omitempty"`
+	BadLedger      int         `json:"bad_ledger,omitempty"`
+	Log            *prefixMark `json:"log,omitempty"`
+	Ledger         *prefixMark `json:"ledger,omitempty"`
+	Dated          int         `json:"dated_bad_log,omitempty"`
+	Unknown        int         `json:"undated_log,omitempty"`
 
 	Source string                 `json:"source"`
 	Cache  map[string]observation `json:"cache"`
@@ -145,7 +145,7 @@ func dailyCommand(args []string, out io.Writer, now time.Time) error {
 		if e = saveJournal(path, j, os.Rename); e != nil {
 			return e
 		}
-		_, e = fmt.Fprintf(out, "集計 %d日、再読込 %dファイル、ログ不正行 日付あり %d・日付不明 %d、台帳不正行 %d、会話不一致 %d", len(j.Days), count, j.Dated, j.Unknown, j.BadLedger, j.Unmatched)
+		_, e = fmt.Fprintf(out, "集計 %d日、再読込 %dファイル、ログ不正行 日付あり %d・日付不明 %d、台帳不正行 %d、会話不一致 %d、会話読取不能の台帳行 %d", len(j.Days), count, j.Dated, j.Unknown, j.BadLedger, j.Unmatched, j.UnreadableRows)
 		if e == nil {
 			_, e = fmt.Fprintf(out, "、読めなかった範囲 Claude %d・Codex %d", j.ClaudeGaps, j.CodexGaps)
 		}
@@ -326,9 +326,15 @@ func (j *journal) refresh(c schedcheck.Config, o options, from time.Time) (int, 
 				}
 			}
 			// Anchor the comparison to the actual published series at the freeze boundary.
-			if at.After(from) && row.WaitLeast != nil {
-				prev := j.Days[len(j.Days)-1].Rows[i]
-				row.Changed = row.Work > 0 || prev.WaitLeast != nil && math.Abs(*prev.WaitLeast-*row.WaitLeast) >= 0.05
+			prev := rows[dayKey{date(at.AddDate(0, 0, -1)), name}]
+			if at.After(from) {
+				prev = &j.Days[len(j.Days)-1].Rows[i]
+			}
+			if prev != nil && row.WaitLeast != nil {
+				row.Changed = row.ChangedFrom(prev.DayTotal)
+				if name == schedcheck.CodexTask && row.Work == 0 && (row.Unreadable > 0 || j.CodexGaps > 0 || prev.Unreadable > 0) {
+					row.Changed = false
+				}
 			}
 			row.Gaps = j.ClaudeGaps
 			history := j.Log
