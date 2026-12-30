@@ -591,8 +591,6 @@ var closingMark = regexp.MustCompile("(?m)^[ \\t>*`]*RELAY:[ \\t]*([A-Z_]+)(?:[ 
 // markTail is the decoration that may follow a mark.
 const markTail = " \t\u3000\u00a0*_`~\\|\"'」』）)]】.。"
 
-var known = []string{"READY_FOR_REVIEW", "BLOCKED", "APPROVED", "CHANGES_REQUESTED", "PLANNED", "ANSWERED", "CONSULT", "REPLAN"}
-
 // ownMark checks the closing mark for this request. Only the final
 // line that is not blank counts: a mark further up may be a quote or an
 // example. It is none when that line names another request, or when it holds

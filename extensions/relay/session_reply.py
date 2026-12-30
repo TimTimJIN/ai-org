@@ -4,6 +4,32 @@ from pathlib import Path
 import re
 
 
+# 終わりの印：行頭の「RELAY: <印> <relay-id>」。relay-id は、どの依頼への返答かを示す（古い返答と取り違えない）。
+MARKER = re.compile(r"^[ \t>*`]*RELAY:[ \t]*([A-Z_]+)(?:[ \t]+`?([0-9A-Za-z-]+))?", re.MULTILINE)
+MARK_TAIL = " \t\u3000\u00a0*_`~\\|\"'」』）)]】.。"  # 印の後に付いていてよい飾り
+READY, BLOCKED, APPROVED, CHANGES = "READY_FOR_REVIEW", "BLOCKED", "APPROVED", "CHANGES_REQUESTED"
+PLANNED, ANSWERED, ASK, REPLAN = "PLANNED", "ANSWERED", "CONSULT", "REPLAN"
+KNOWN = {READY, BLOCKED, APPROVED, CHANGES, PLANNED, ANSWERED, ASK, REPLAN}
+
+
+def reply_lines(text):
+    return (text or "").replace("\r\n", "\n").replace("\r", "\n").split("\n")
+
+
+def own_marker(text, nonce, *, require_id=False):
+    """中継の印。返答の最後の空でない行だけを見て、前の行には戻らない。
+
+    前の行の印は引用や例のことがあるので、最後の行が正規の印でなければ None（中継は止まる）。
+    別の依頼の relay-id や、印の後に飾りのほかの文字が続く行も受け取らない。Go 版の ownMark と同じ規則。"""
+    last = next((line for line in reversed(reply_lines(text)) if line.strip()), "")
+    match = MARKER.match(last)
+    if match is None or match.group(1) not in KNOWN or match.group(2) not in (None, nonce) or last[match.end():].strip(MARK_TAIL):
+        return None
+    if require_id and match.group(2) is None:
+        return None
+    return match.group(1)
+
+
 def content_text(content):
     if isinstance(content, str):
         return content
@@ -26,6 +52,45 @@ def matches_request(text, nonce):
             and len(text) - found[-1].end() <= 1024)
 
 
+_AGENTS = re.compile(r"# AGENTS\.md instructions(?: for [^\r\n]+)?\r?\n\s*<INSTRUCTIONS>")
+_RELAY = re.compile(r'<relay from="[^"]+" session="[^"]+" current-time="[^"]+">')
+
+
+def automatic_user(app, event, text, turn):
+    """Consume complete blocks from the front. Never search past unrecognised text."""
+    if app == "claude":
+        origin = event.get("origin")
+        source = origin.get("kind") if isinstance(origin, dict) else None
+        if source == "human":
+            return False
+        if event.get("isMeta") is True or event.get("isCompactSummary") is True:
+            return True
+        if origin is not None and source != "task-notification":
+            return False
+        tags = ("task-notification", "system-reminder", "side-sessions-event")
+        header, close = (_RELAY if source else None), "</relay>"
+    else:
+        tags = ("environment_context",)
+        if turn:
+            tags += ("send_user_message_question_reply",)
+        header, close = _AGENTS, "</INSTRUCTIONS>"
+    body = text.strip()
+    while body:
+        match = header and header.match(body)
+        if match:
+            start, end = match.end(), close
+        else:
+            tag = next((t for t in tags if body.startswith(f"<{t}>")), None)
+            if not tag:
+                return False
+            start, end = len(tag) + 2, f"</{tag}>"
+        pos = body.find(end, start)
+        if pos < 0:
+            return False
+        body = body[pos + len(end):].lstrip()
+    return bool(text.strip())
+
+
 class SessionReply:
     """送信後に更新された記録だけを走査し、今回の利用者の文の後にある完了返答を返す。
 
@@ -41,6 +106,12 @@ class SessionReply:
         self.path = None
         self.preferred = None
         self.progress = 0
+
+    def complete(self, state):
+        state["done"] = True
+        text = state["parts"][-1]
+        if own_marker(text, self.nonce, require_id=True):
+            state["confirmed"] = text
 
     def consume(self, state, event):
         if not isinstance(event, dict) or event.get("isSidechain") or event.get("parent_tool_use_id"):
@@ -60,6 +131,14 @@ class SessionReply:
             role, text = kind, content_text(message.get("content"))
             complete = role == "assistant" and message.get("stop_reason") == "end_turn"
         elif self.app == "codex" and isinstance(payload, dict):
+            turn = payload.get("turn_id")
+            if isinstance(turn, str) and turn:
+                if state["active"] and state.get("turn") not in (None, turn):
+                    state.update(active=False, confirmed=None, parts=[], done=False)
+                state["turn"] = turn
+            if kind == "event_msg" and payload.get("type") == "turn_aborted":
+                state.update(active=False, confirmed=None, parts=[], done=False, turn=None)
+                return
             if kind == "response_item" and payload.get("type") == "message":
                 role, text = payload.get("role"), content_text(payload.get("content"))
                 if role == "assistant":
@@ -71,17 +150,15 @@ class SessionReply:
                         return
             elif kind == "event_msg" and payload.get("type") == "task_complete":
                 if state["active"] and state["parts"]:
-                    state["done"] = True
+                    self.complete(state)
                 return
         if role == "user" and text:
-            # 自動挿入だけを除く。通知の後ろに依頼が続く場合は利用者の発言。
-            body = text.strip()
-            if self.app == "claude" and (event.get("isMeta") is True or event.get("isCompactSummary") is True):
-                return
-            tag = "task-notification" if self.app == "claude" else "environment_context"
-            if body.startswith(f"<{tag}>") and body.endswith(f"</{tag}>") and body.count(f"</{tag}>") == 1:
+            if automatic_user(self.app, event, text, state.get("turn")):
+                # A continuation needs its own final message and completion.
+                state.update(parts=[], done=False)
                 return
             matches = matches_request(text, self.nonce)
+            state["confirmed"] = None
             state["active"] = matches
             state["parts"], state["done"] = [], False
             if matches:
@@ -91,7 +168,7 @@ class SessionReply:
                 state["parts"] = [text]  # 途中の返答にある印を、後の完了と組み合わせない。
                 state["done"] = False
             if complete and text:
-                state["done"] = True
+                self.complete(state)
 
     def poll(self):
         try:
@@ -140,6 +217,8 @@ class SessionReply:
             # 照合した会話の改行済みの追記だけを進みとする（道具・途中経過を含む）。
             if state["active"]:
                 self.progress = state["offset"]
+            if state["active"] and state.get("confirmed"):
+                return state["confirmed"]
             if state["active"] and state["done"]:
                 return "\n".join(state["parts"])
         return None

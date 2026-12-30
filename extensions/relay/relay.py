@@ -50,12 +50,11 @@ from case_guide import CLAUDE, CODEX, ROLE_PLANS  # noqa: E402
 
 sys.path.insert(0, str(HERE))
 import router  # noqa: E402
-from session_reply import SessionReply  # noqa: E402
+from session_reply import (SessionReply, MARKER, MARK_TAIL, KNOWN, READY, BLOCKED, APPROVED,  # noqa: E402
+                           CHANGES, PLANNED, ANSWERED, ASK, REPLAN, reply_lines, own_marker)
 from router import (CHATGPT, CLAUDE_CHAT, CLAUDE_CODE, CODE_ENDPOINT, CODEX_EP, CONSULT, DONE,  # noqa: E402
                     ENDPOINTS, IMPLEMENT, PLAN, REVIEW, STOP, RoundState)
 
-# 終わりの印：行頭の「RELAY: <印> <relay-id>」。relay-id は、どの依頼への返答かを示す（古い返答と取り違えない）。
-MARKER = re.compile(r"^[ \t>*`]*RELAY:[ \t]*([A-Z_]+)(?:[ \t]+`?([0-9A-Za-z-]+))?", re.MULTILINE)
 # Every round reads everything again, so one review names all it can find.
 REVIEW_ALL = ("【1回で出し切る】見つけた時点で止めず、対象の全体を最後まで確かめ、重大な指摘を件数の上限なしで1回に全部挙げる。"
               "1件見つけたら同じ種類の穴をほかの場所と入力でも探し、種類ごとにまとめる。"
@@ -68,14 +67,10 @@ RECHECK = "前回の指摘が解消したかを1件ずつ判定し、そのう�
 ITEM = r"(?:[0-9①-⑳]{1,3} ?)?"  # 箇条書きの番号
 FINDINGS = re.compile(ITEM + r"指摘の件数 ?: ?([0-9]{1,6}) ?件?")
 ASKED = re.compile(ITEM + r"(?:指摘の件数 ?: ?[0-9]{1,6} ?件?|RELAY ?: ?[A-Z]+(?: (?i:relay-id) ?:)?(?: [0-9A-Za-z-]+)?|(?i:relay-id) ?:(?: ?[0-9A-Za-z-]+)?) ?")
-MARK_TAIL = " \t\u3000\u00a0*_`~\\|\"'」』）)]】.。"  # 印の後に付いていてよい飾り
 # 実測した返答の操作欄（印の後ろに並ぶアプリの文字）。U+FFFC は文字のない部品（アイコンなど）の跡。
 SCREEN_BLANK = " \t\r\n\u3000\u00a0\ufffc"
 SCREEN_CONTROL = re.compile(r"[\r\n][ \t\u3000\u00a0\ufffc]*(?:コピーする|フィードバック|コピー)\Z")
 FENCE = re.compile(r"[ \t>]*(?:`{3,}|~{3,})[ \t]*[0-9A-Za-z_+-]*[ \t]*")
-READY, BLOCKED, APPROVED, CHANGES = "READY_FOR_REVIEW", "BLOCKED", "APPROVED", "CHANGES_REQUESTED"
-PLANNED, ANSWERED, ASK, REPLAN = "PLANNED", "ANSWERED", "CONSULT", "REPLAN"
-KNOWN = {READY, BLOCKED, APPROVED, CHANGES, PLANNED, ANSWERED, ASK, REPLAN}
 # 1ラウンドで送る通数の上限（規則の上限とは別の、念のための歯止め）。
 MAX_HOPS = 20
 NEXT_TASK = ("案件の STATUS.md の「次の作業」から、いちばん優先度の高い1件を選んで進めてください。"
@@ -155,10 +150,6 @@ def plain(line):
     return " ".join(word for word in (part.strip("-") for part in "".join(kept).split()) if word)
 
 
-def reply_lines(text):
-    return (text or "").replace("\r\n", "\n").replace("\r", "\n").split("\n")
-
-
 def findings(text):
     """レビュー担当が書いた指摘の件数。書かれていなければ None。"""
     found = [match for line in reply_lines(text) if (match := FINDINGS.fullmatch(plain(line)))]
@@ -179,18 +170,6 @@ def has_body(text):
         if any(char.isalnum() for char in words) and not FENCE.fullmatch(line) and not only_asked(words):
             return True
     return False
-
-
-def own_marker(text, nonce):
-    """中継の印。返答の最後の空でない行だけを見て、前の行には戻らない。
-
-    前の行の印は引用や例のことがあるので、最後の行が正規の印でなければ None（中継は止まる）。
-    別の依頼の relay-id や、印の後に飾りのほかの文字が続く行も受け取らない。Go 版の ownMark と同じ規則。"""
-    last = next((line for line in reversed(reply_lines(text)) if line.strip()), "")
-    match = MARKER.match(last)
-    if match is None or match.group(1) not in KNOWN or match.group(2) not in (None, nonce) or last[match.end():].strip(MARK_TAIL):
-        return None
-    return match.group(1)
 
 
 def screen_reply(text, bounded=False):

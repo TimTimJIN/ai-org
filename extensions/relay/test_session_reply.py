@@ -32,6 +32,44 @@ REPLY = "確認した\nRELAY: CHANGES_REQUESTED n-1"
 
 
 class SessionReplyTests(unittest.TestCase):
+    def test_confirmed(self):
+        newer = "updated\nRELAY: APPROVED n-1"
+        for app in ("claude", "codex"):
+            if app == "claude":
+                start = [user(PROMPT)]
+                notice = [user("<task-notification>x</task-notification>")]
+                def reply(text):
+                    return [assistant(text)]
+                boundaries = [[user("new")]]
+            else:
+                start = [{"type": "turn_context", "payload": {"turn_id": "a"}}, codex("user", PROMPT)]
+                notice = [codex("user", "<environment_context>x</environment_context>")]
+                def reply(text):
+                    return [codex("assistant", text), DONE]
+                boundaries = [[codex("user", "new")],
+                              [{"type": "event_msg", "payload": {"type": "turn_aborted"}}],
+                              [{"type": "turn_context", "payload": {"turn_id": "b"}}]]
+            unfinished = ([assistant(newer, "tool_use")] if app == "claude"
+                          else [codex("assistant", newer)])
+            cases = [(unfinished + notice + ([DONE] if app == "codex" else []), REPLY),
+                     (notice + reply(newer.replace("APPROVED", "UNKNOWN")), REPLY),
+                     (notice + reply(newer.removesuffix(" n-1")), REPLY),
+                     (notice, REPLY), (notice + reply("ok"), REPLY),
+                     (reply("ok"), REPLY), (notice + reply(newer), newer),
+                     (notice + reply(newer + "\nquote"), REPLY),
+                     (notice + reply(newer.replace("n-1", "other")), REPLY)]
+            cases.extend((boundary + reply(newer), None) for boundary in boundaries)
+            for tail, expected in cases:
+                for split in (False, True):
+                    with self.subTest(app=app, tail=tail, split=split):
+                        self.path.write_bytes(b"")
+                        reader = self.reader(app)
+                        self.append(*start, *reply(REPLY))
+                        if split:
+                            self.assertEqual(reader.poll(), REPLY)
+                        self.append(*tail)
+                        self.assertEqual(reader.poll(), expected)
+
     def test_automatic_user_records_keep_request(self):
         for event in (user("<task-notification>done</task-notification>"),
                       dict(user("This session is being continued from a previous conversation"),
@@ -47,6 +85,55 @@ class SessionReplyTests(unittest.TestCase):
         self.assertEqual(reader.poll(), REPLY)
         self.append(codex("user", context + "\n別の依頼"), codex("assistant", REPLY), DONE)
         self.assertIsNone(reader.poll())
+
+    def test_notification_sequences(self):
+        reminder = "<system-reminder>x</system-reminder>"
+        side = "<side-sessions-event>x</side-sessions-event>"
+        task = "<task-notification>x</task-notification>"
+        relay = '<relay from="a" session="b" current-time="c">note</relay>'
+        for event, keep in [
+            (user(reminder), True), (user(reminder * 2 + side), True),
+            (user(reminder * 3 + side), True), (user(task + reminder), True),
+            (dict(user(relay), origin={"kind": "task-notification"}), True),
+            (dict(user(task), origin={"kind": "task-notification"}), True),
+            (dict(user(reminder), origin={"kind": "human"}), False),
+            (user(reminder + "new" + reminder), False), (user(reminder + "new"), False),
+            (user(relay), False), (user("<system-reminder>broken"), False),
+            (user("[Request interrupted by user]"), False),
+            (user("<command-name>stop</command-name>"), False),
+        ]:
+            with self.subTest(event=event):
+                self.path.write_bytes(b"")
+                self.append(user(PROMPT), assistant("waiting"), event)
+                reader = self.reader()
+                self.assertIsNone(reader.poll())
+                self.append(assistant(REPLY))
+                self.assertEqual(reader.poll(), REPLY if keep else None)
+
+    def test_codex_turn_boundaries(self):
+        agents = "# AGENTS.md instructions for repo\n\n<INSTRUCTIONS>x</INSTRUCTIONS>"
+        env = "<environment_context>cwd</environment_context>"
+        question = "<send_user_message_question_reply>yes</send_user_message_question_reply>"
+        def turn(value):
+            return {"type": "turn_context", "payload": {"turn_id": value}}
+        for body, tid, keep in [
+            (agents, "a", True), (agents.replace(" for repo", ""), "a", True),
+            (agents + env, "a", True), (question, "a", True), (env, "b", False),
+            (agents + "new", "a", False), (question + "new", "a", False),
+            ("new", "a", False), (agents, "b", False),
+        ]:
+            with self.subTest(body=body, tid=tid):
+                self.path.write_bytes(b"")
+                final = codex("assistant", REPLY)
+                final["payload"]["phase"] = "final_answer"
+                self.append(turn("a"), codex("user", PROMPT),
+                            {"type": "response_item", "payload": {"type": "function_call"}},
+                            turn(tid), codex("user", body), turn(tid), final, DONE)
+                self.assertEqual(self.reader("codex").poll(), REPLY if keep else None)
+        self.path.write_bytes(b"")
+        self.append(turn("a"), codex("user", PROMPT), codex("assistant", REPLY),
+                    {"type": "event_msg", "payload": {"type": "task_complete", "turn_id": "b"}})
+        self.assertIsNone(self.reader("codex").poll())
 
     def test_tool_lines_extend_wait_without_completing(self):
         for app in ("claude", "codex"):

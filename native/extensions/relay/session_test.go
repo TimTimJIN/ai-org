@@ -42,3 +42,99 @@ func TestSession(t *testing.T) {
 		t.Fatal("ambiguous")
 	}
 }
+
+func TestSessionNotifications(t *testing.T) {
+	const request = "relay-id: abc\nrequest\nrelay-id: abc"
+	const answer = "done\nRELAY: APPROVED abc"
+	const reminder = "<system-reminder>x</system-reminder>"
+	const side = "<side-sessions-event>x</side-sessions-event>"
+	const task = "<task-notification>x</task-notification>"
+	const agents = "# AGENTS.md instructions for repo\n\n<INSTRUCTIONS>x</INSTRUCTIONS>"
+	const env = "<environment_context>x</environment_context>"
+	const question = "<send_user_message_question_reply>x</send_user_message_question_reply>"
+	for _, tc := range []struct{ ep, body, attr, want string }{
+		{"claude-code", reminder, "", answer},
+		{"claude-code", reminder + reminder + side, "", answer},
+		{"claude-code", strings.Repeat(reminder, 3) + side, "", answer},
+		{"claude-code", task + reminder, "", answer},
+		{"claude-code", "<relay from=\"a\" session=\"b\" current-time=\"c\">x</relay>", "\"origin\":{\"kind\":\"task-notification\"},", answer},
+		{"claude-code", "meta", "\"isMeta\":true,", answer},
+		{"claude-code", "summary", "\"isCompactSummary\":true,", answer},
+		{"claude-code", reminder, "\"origin\":{\"kind\":\"human\"},", ""},
+		{"claude-code", reminder + "new" + task, "", ""},
+		{"codex", agents, "a", answer},
+		{"codex", strings.Replace(agents, " for repo", "", 1), "a", answer},
+		{"codex", agents + env, "a", answer},
+		{"codex", env, "a", answer},
+		{"codex", question, "a", answer},
+		{"codex", question + "new", "a", ""},
+		{"codex", agents + "new", "a", ""},
+		{"codex", agents, "b", ""},
+		{"codex", "new", "a", ""},
+	} {
+		var src string
+		if tc.ep == "codex" {
+			const turn = "{\"type\":\"turn_context\",\"payload\":{\"turn_id\":%q}}\n"
+			const msg = "{\"type\":\"response_item\",\"payload\":{\"type\":\"message\",\"role\":%q,\"phase\":\"final_answer\",\"content\":%q}}\n"
+			src = fmt.Sprintf(turn+msg+"{\"type\":\"response_item\",\"payload\":{\"type\":\"function_call\"}}\n"+turn+msg+msg, "a", "user", request, tc.attr, "user", tc.body, "assistant", answer) + "{\"type\":\"event_msg\",\"payload\":{\"type\":\"task_complete\"}}\n"
+		} else {
+			const user = "{\"type\":\"user\",%s\"message\":{\"content\":%q}}\n"
+			const end = "{\"type\":\"assistant\",\"message\":{\"content\":%q,\"stop_reason\":\"end_turn\"}}\n"
+			src = fmt.Sprintf(user+end+user+end, "", request, "waiting", tc.attr, tc.body, answer)
+		}
+		if got, err := ReadSession(tc.ep, "abc", strings.NewReader(src)); err != nil || got != tc.want {
+			t.Errorf("%+v: %q %v", tc, got, err)
+		}
+	}
+}
+
+func TestConfirmed(t *testing.T) {
+	const request = "relay-id: abc\nrequest\nrelay-id: abc"
+	const answer = "done\nRELAY: APPROVED abc"
+	const newer = "updated\nRELAY: BLOCKED abc"
+	for _, ep := range []string{"claude-code", "codex"} {
+		msg := func(role, text string) string {
+			if ep == "codex" {
+				return fmt.Sprintf("{\"type\":\"response_item\",\"payload\":{\"type\":\"message\",\"role\":%q,\"content\":%q}}\n", role, text)
+			}
+			return fmt.Sprintf("{\"type\":%q,\"message\":{\"content\":%q,\"stop_reason\":\"end_turn\"}}\n", role, text)
+		}
+		done, start := "", ""
+		notice := msg("user", "<system-reminder>x</system-reminder>")
+		boundaries := []string{msg("user", "new")}
+		if ep == "codex" {
+			start = "{\"type\":\"turn_context\",\"payload\":{\"turn_id\":\"a\"}}\n"
+			done = "{\"type\":\"event_msg\",\"payload\":{\"type\":\"task_complete\"}}\n"
+			notice = msg("user", "<environment_context>x</environment_context>")
+			boundaries = append(boundaries, strings.Replace(start, "\"a\"", "\"b\"", 1), "{\"type\":\"event_msg\",\"payload\":{\"type\":\"turn_aborted\"}}\n")
+		}
+		reply := func(text string) string { return msg("assistant", text) + done }
+		head := start + msg("user", request) + reply(answer)
+		check := func(src, want string) {
+			t.Helper()
+			if got, err := ReadSession(ep, "abc", strings.NewReader(src)); err != nil || got != want {
+				t.Errorf("%s got %q %v want %q", ep, got, err, want)
+			}
+		}
+		for _, split := range []bool{false, true} {
+			// Each poll reads a complete snapshot, including the previous prefix.
+			if split {
+				check(head, answer)
+			}
+			unfinished := strings.Replace(msg("assistant", newer), "end_turn", "tool_use", 1)
+			check(head+unfinished+notice+done, answer)
+			check(start+msg("user", request)+unfinished+notice+done, "")
+			check(head+notice+reply(strings.Replace(newer, "BLOCKED", "UNKNOWN", 1)), answer)
+			check(head+notice+reply(strings.TrimSuffix(newer, " abc")), answer)
+			check(head+notice, answer)
+			check(head+notice+reply("ok"), answer)
+			check(head+reply("ok"), answer)
+			check(head+notice+reply(newer), newer)
+			check(head+notice+reply(newer+"\nquote"), answer)
+			check(head+notice+reply(strings.Replace(newer, "abc", "other", 1)), answer)
+			for _, boundary := range boundaries {
+				check(head+boundary+reply(newer), "")
+			}
+		}
+	}
+}
