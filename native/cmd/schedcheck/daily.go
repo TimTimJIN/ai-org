@@ -145,7 +145,7 @@ func dailyCommand(args []string, out io.Writer, now time.Time) error {
 		if e = saveJournal(path, j, os.Rename); e != nil {
 			return e
 		}
-		_, e = fmt.Fprintf(out, "集計 %d日、再読込 %dファイル、ログ不正行 日付あり %d・日付不明 %d、台帳不正行 %d、会話不一致 %d、会話読取不能の台帳行 %d", len(j.Days), count, j.Dated, j.Unknown, j.BadLedger, j.Unmatched, j.UnreadableRows)
+		_, e = fmt.Fprintf(out, "集計 %d日、再読込 %dファイル、ログ不正行 日付あり %d・日付不明 %d、台帳不正行 %d、会話不一致の台帳行 %d、会話読取不能の台帳行 %d", len(j.Days), count, j.Dated, j.Unknown, j.BadLedger, j.Unmatched, j.UnreadableRows)
 		if e == nil {
 			_, e = fmt.Fprintf(out, "、読めなかった範囲 Claude %d・Codex %d", j.ClaudeGaps, j.CodexGaps)
 		}
@@ -331,10 +331,7 @@ func (j *journal) refresh(c schedcheck.Config, o options, from time.Time) (int, 
 				prev = &j.Days[len(j.Days)-1].Rows[i]
 			}
 			if prev != nil && row.WaitLeast != nil {
-				row.Changed = row.ChangedFrom(prev.DayTotal)
-				if name == schedcheck.CodexTask && row.Work == 0 && (row.Unreadable > 0 || j.CodexGaps > 0 || prev.Unreadable > 0) {
-					row.Changed = false
-				}
+				row.Changed = row.reviewDue(*prev, j.CodexGaps)
 			}
 			row.Gaps = j.ClaudeGaps
 			history := j.Log
@@ -353,10 +350,7 @@ func (j *journal) refresh(c schedcheck.Config, o options, from time.Time) (int, 
 			d.Changed = d.Changed || row.Changed
 			lines = append(lines, row.line())
 		}
-		label := "変化なし"
-		if d.Changed {
-			label = "変化あり"
-		}
+		label := d.reviewLabel()
 		header := fmt.Sprintf("### %s %s（当日のログ読取不能 %d）", d.Date, label, d.BadLog)
 		if len(lines) > 9 {
 			lines = append(lines[:8], strings.Join(lines[8:], " ／ "))
@@ -368,4 +362,46 @@ func (j *journal) refresh(c schedcheck.Config, o options, from time.Time) (int, 
 		j.Days = append(j.Days, d)
 	}
 	return n, nil
+}
+
+func (r dailyRow) reviewDue(prev dailyRow, codexGaps int) bool {
+	if r.Agent == "Codex" && r.Work == 0 && (r.Unreadable > 0 || codexGaps > 0 || prev.Unreadable > 0) {
+		return false
+	}
+	return r.ChangedFrom(prev.DayTotal)
+}
+
+// Keep the published wording in the revision hash for earlier dates.
+func (d digest) reviewLabel() string {
+	if d.Date < "2026-12-30" {
+		if d.Changed {
+			return "変化あり"
+		}
+		return "変化なし"
+	}
+	var work, rate, unreadable bool
+	unknown := 0
+	for _, r := range d.Rows {
+		work = work || r.Work > 0
+		rate = rate || (r.Changed && r.Work == 0)
+		unknown += r.Unknown
+		unreadable = unreadable || r.Unreadable > 0
+	}
+	var parts []string
+	if work {
+		parts = append(parts, "作業あり（開始記録、完了は未確認）")
+	}
+	if rate {
+		parts = append(parts, "待機率の変化あり（確認分）")
+	}
+	if len(parts) == 0 {
+		parts = append(parts, "評価条件に該当せず")
+	}
+	if unknown > 0 {
+		parts = append(parts, fmt.Sprintf("結果不明%d回", unknown))
+	}
+	if unreadable {
+		parts = append(parts, "読取不能あり")
+	}
+	return strings.Join(parts, "・")
 }

@@ -141,3 +141,53 @@ func TestDailyUnknownAndOverlap(t *testing.T) {
 		t.Fatal(r)
 	}
 }
+
+func TestCodexReviewDue(t *testing.T) {
+	row := func(work, unknown, bad int) dailyRow {
+		lo, hi := float64(100-work-unknown)/100, float64(100-work)/100
+		return dailyRow{DayTotal: schedcheck.DayTotal{Agent: "Codex", Runs: 100, Work: work, Unknown: unknown, WaitLeast: &lo, WaitMost: &hi}, Unreadable: bad}
+	}
+	prev := row(10, 0, 0)
+	for _, tc := range []struct {
+		name             string
+		today, yesterday dailyRow
+		gaps             int
+		want             bool
+	}{
+		{"exactly five points", row(0, 5, 0), prev, 0, true},
+		{"four points", row(0, 6, 0), prev, 0, false},
+		{"above five", row(0, 4, 0), prev, 0, true},
+		{"overlap", row(0, 12, 0), prev, 0, false},
+		{"today unreadable", row(0, 0, 1), prev, 0, false},
+		{"yesterday unreadable", row(0, 0, 0), row(10, 0, 1), 0, false},
+		{"scan gap", row(0, 0, 0), prev, 1, false},
+		{"work despite gap", row(1, 99, 1), prev, 1, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := tc.today.reviewDue(tc.yesterday, tc.gaps); got != tc.want {
+				t.Fatalf("reviewDue=%v", got)
+			}
+		})
+	}
+}
+
+func TestReviewReasonsAndLedgerWarnings(t *testing.T) {
+	d := digest{Date: "2026-12-30", Changed: true, Rows: []dailyRow{{DayTotal: schedcheck.DayTotal{Work: 1, Unknown: 9, Changed: true}}}}
+	if got := d.reviewLabel(); !strings.Contains(got, "作業あり（開始記録、完了は未確認）") || !strings.Contains(got, "結果不明9回") || strings.Contains(got, "変化あり") {
+		t.Fatal(got)
+	}
+	d.Rows = append(d.Rows, dailyRow{DayTotal: schedcheck.DayTotal{Changed: true}})
+	if got := d.reviewLabel(); !strings.Contains(got, "待機率の変化あり") || !strings.Contains(got, "作業あり") {
+		t.Fatal(got)
+	}
+	d.Date = "2026-12-29"
+	if got := d.reviewLabel(); got != "変化あり" {
+		t.Fatal(got)
+	}
+	var b bytes.Buffer
+	j := journal{ScanDay: d.Date, Unmatched: 2, UnreadableRows: 3}
+	j.warnings(&b, time.Now())
+	if !strings.Contains(b.String(), "台帳行 会話不一致 2・会話読取不能 3") {
+		t.Fatal(b.String())
+	}
+}

@@ -1,5 +1,9 @@
 # ai-org 開発状況
 
+更新: 2026-12-30 19:31（③ Codex 台帳、実装 Codex relay dd6f、HEAD 107d8f5 上の未コミット変更）
+候補 c14ca9f は Claude 第3回承認（重大0・軽微5）、Gemini 要修正（重大2・軽微1、説明のみ）。有効な start は中断しても開始に数え、完了・保持継続は保証しない。12/30分から作業開始・待機率変化・結果不明を区別。pending と corrections に会話不一致・読取不能の台帳行数を追加。README と案件 outputs/daily/codex-ledger-proposal.md（未反映）に10分推定・固定、report の確認方法、件数の単位を記載。
+5ポイント境界の丸めを回数比較で修正。保留3条件と境界を含め cmd/schedcheck・extensions/schedcheck 合格。daily.json・台帳・ログの写しで239ファイル再読、12/26〜29の全日別記録・投稿印一致、corrections 0。不一致行の開始日は推定せず、日別の欠落は残り得る。本番・legacy.sha256 未変更、外部送信なし。コミット待ち。Claude Code のレビュー待ち（中継 20261230-192544-dd6f）。
+
 更新: 2026-12-30 19:17（③ Codex の台帳の第2回レビュー対応、実装 Codex relay 680f、コミットと検証 Claude Code ai-org fdcc43bb。候補 c14ca9f、再レビュー待ち）
 境目のない動作中の wait・stop・decision は running／日次不明。旧 start の遅れ、複製の最新更新時刻、未来の証拠、境目後の running、待機率の幅による判定、照合期間内の会話欠落による合格防止を確認。会話不一致と読取不能の行を期間内で分離。README に状態表・制約、案件 outputs/daily/codex-ledger-proposal.md に直前比較・保管・復旧手順を記載（未反映）。
 修正前に状態表と日跨ぎ試験で誤確定を再現。変更後は cmd/schedcheck・extensions/schedcheck の Go 試験合格。task.xml の入力設定を照合し、daily.json・台帳・実行ログの写しで237ファイル再読、12/26〜29の全日別記録一致。12月の実記録で開始間に複数 user 行あり、割り込みの意図は未判別。停止中の予定の環境変数は未検証。本番・legacy.sha256 未変更。Claude Code のレビュー待ち（中継 20261230-190658-680f）。外部送信なし。
@@ -43,12 +47,3 @@ schedcheck に daily・pending・markdown・posted を追加。report の集計�
 例外（利用者承認）：Gemini は承認していない。最後の判定は 106de60 への要修正で、6b50360 は見ていない。画面 on の検査を通すため、マニフェストの Gemini に true と記入した。残る指摘は、実際の停電・実AIでの動作・自動で入る文の将来の形が未検証。画面を使う中継の実機確認も後に回し、確かめるまで使わない。
 予約タスク ai-org autopilot と tick.cmd は tools\autopilot-6b50360 の ai-orgw.exe・ai-org.exe に変更。隔離試験12件合格。参照・履歴（activated）・保留4件・予定・旧版の保存・ロックなしを照合し一致。
 自動運転（autopilot/STOP）と Claude lead（STOP）は停止、予約タスク2件は無効のまま。再開は、実AIで最初の1件を確かめる手順（plan.md の5・6）と別の承認の後。記録は案件の outputs/release-prep/exception-rc24.md と switch-rc24。push はしていない。
-
-更新: 2026-12-30 15:08（実装 Codex relay c92f、コミットと検証 Claude Code ai-org fdcc43bb。候補 6b50360、レビュー待ち）
-
-新しい候補は 6b50360d7e5f148714e53f0b2e4df283dd4e6dba（修正本体は ad9cbd7）。Python の全試験に合格し照合値を更新。
-候補 106de60（修正本体 733afb1、HEAD ae971bc）は全体検証合格（930件、スキップ29）。Claude は要修正（重大1・軽微4）。Gemini も要修正（コード指摘なし、停電・実AI・将来の記録形式が未検証）。
-重大1と軽微1〜4を修正。Python・Go ともターン開始だけで ID 更新、別 ID の終了・中断を無視。次ターン開始後も確定分を保ち、新しい発言（Claude の human queued_command を含む）で破棄。Go の印判定を ID 必須で共通化。README に制限、案件 outputs/release-prep/plan.md に To v0.3.0-rc.24 と個別承認を明記。
-修正前の一時コピーで Python 9件と Go TestConfirmed の失敗を確認。修正後は Python 指定4群135件、Go ./extensions/relay 合格。PowerShell の子プロセスのみ RemoteSigned、終了後に全スコープ Undefined を確認。
-実記録を更新順・読み取り専用で走査し、メモリ上で照合用の印を補って検証。Codex 225ファイル657ターン20種類、別IDは item_completed 1件。最終返答649件すべて token_usage_record → token_count → task_complete、消失0。Claude 691ファイル982区間53種類、human 割り込みで16件取消、予期しない消失0。種類別件数は案件 outputs/release-prep/session-counts-c92f.json。
-未コミット。照合値更新・全体再検証・再レビュー・本番切替なし。Claude Code のレビュー待ち（中継 20261230-145915-c92f）。

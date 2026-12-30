@@ -358,7 +358,7 @@ type DayTotal struct {
 	Tokens    Tokens   `json:"tokens"`
 	Weighted  float64  `json:"weighted"`
 	PerWork   *float64 `json:"weighted_per_work"`
-	Changed   bool     `json:"changed"` // Worth a mutual review.
+	Changed   bool     `json:"changed"` // Review trigger among observed runs, not evidence of completion.
 }
 
 // ChangedFrom requires a five-point difference even if every unknown
@@ -370,11 +370,19 @@ func (t DayTotal) ChangedFrom(prev DayTotal) bool {
 	if prev.WaitLeast == nil || t.WaitLeast == nil {
 		return false
 	}
-	if t.Agent == "Codex" {
-		return prev.WaitMost != nil && t.WaitMost != nil && (*t.WaitLeast-*prev.WaitMost >= 0.05 || *prev.WaitLeast-*t.WaitMost >= 0.05)
+	// Compare counts before division: 0.95 - 0.90 rounds below 0.05.
+	apart := func(high, low DayTotal) bool {
+		minimum := int64(high.Runs - high.Work - high.Unknown)
+		maximum := int64(low.Runs - low.Work - low.Unknown)
+		if t.Agent == "Codex" {
+			maximum += int64(low.Unknown)
+		}
+		return 20*(minimum*int64(low.Runs)-maximum*int64(high.Runs)) >= int64(high.Runs)*int64(low.Runs)
 	}
-	gap := *t.WaitLeast - *prev.WaitLeast
-	return max(gap, -gap) >= 0.05
+	if t.Runs <= 0 || prev.Runs <= 0 || t.Agent == "Codex" && (prev.WaitMost == nil || t.WaitMost == nil) {
+		return false
+	}
+	return apart(t, prev) || apart(prev, t)
 }
 
 type Daily struct {

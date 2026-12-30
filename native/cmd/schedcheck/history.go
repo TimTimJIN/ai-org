@@ -116,6 +116,9 @@ func (j journal) warnings(w io.Writer, now time.Time) {
 			fmt.Fprintf(w, "注意 %s不正行 %d\n", h.name, n)
 		}
 	}
+	if j.Unmatched > 0 || j.UnreadableRows > 0 {
+		fmt.Fprintf(w, "注意 %s 集計期間全体の台帳行 会話不一致 %d・会話読取不能 %d（回数・待機率に欠落の可能性）\n", j.ScanDay, j.Unmatched, j.UnreadableRows)
+	}
 	if recent(j.ScanDay) && (j.ClaudeGaps+j.CodexGaps) > 0 {
 		fmt.Fprintf(w, "注意 %s 読めなかった範囲 Claude %d・Codex %d\n", j.ScanDay, j.ClaudeGaps, j.CodexGaps)
 	}
