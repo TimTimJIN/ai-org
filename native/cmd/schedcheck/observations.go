@@ -20,6 +20,7 @@ import (
 
 // No raw paths, conversation identifiers or item names survive parsing.
 type observation struct {
+	Damaged  *prefixMark `json:",omitempty"` // Last trusted prefix, independent of the current copy.
 	Claude   bool        `json:",omitempty"`
 	Mark     *prefixMark `json:",omitempty"`
 	Modified *time.Time  `json:",omitempty"`
@@ -68,12 +69,15 @@ func observe(raw []byte, info fs.FileInfo, claude bool, first string, o options)
 	return v, nil
 }
 
+var walkConversations = filepath.WalkDir
+
 func (j *journal) gather(o options, names []string, from time.Time, c schedcheck.Config) (map[string]observation, []schedcheck.Session, map[dayKey]int, int, error) {
 	cache := maps.Clone(j.Cache)
 	if cache == nil {
 		cache = map[string]observation{}
 	}
 	groups := map[string][]copyFile{}
+	j.ClaudeGaps, j.CodexGaps = 0, 0
 	present := map[bool]bool{}
 	lost := map[dayKey]int{}
 	var runs, codex []schedcheck.Session
@@ -86,9 +90,19 @@ func (j *journal) gather(o options, names []string, from time.Time, c schedcheck
 		if !info.IsDir() {
 			return errors.New("conversation directory required")
 		}
-		return filepath.WalkDir(root, func(path string, d fs.DirEntry, e error) error {
+		return walkConversations(root, func(path string, d fs.DirEntry, e error) error {
 			if path == root {
 				return e
+			}
+			if e != nil {
+				if !os.IsNotExist(e) {
+					if claude {
+						j.ClaudeGaps++
+					} else {
+						j.CodexGaps++
+					}
+				}
+				return nil
 			}
 			if claude && d != nil && d.IsDir() && strings.EqualFold(d.Name(), "subagents") {
 				return filepath.SkipDir
@@ -120,7 +134,7 @@ func (j *journal) gather(o options, names []string, from time.Time, c schedcheck
 	if o.codex != "" {
 		for _, folder := range []string{"sessions", "archived_sessions"} {
 			root := filepath.Join(o.codex, folder)
-			if _, e := os.Stat(root); os.IsNotExist(e) {
+			if _, e := os.Stat(root); folder == "archived_sessions" && os.IsNotExist(e) {
 				continue
 			}
 			if e := walk(root, false); e != nil {
@@ -128,7 +142,7 @@ func (j *journal) gather(o options, names []string, from time.Time, c schedcheck
 			}
 		}
 	}
-	if o.claude != "" && !present[true] || o.codex != "" && !present[false] {
+	if o.claude != "" && !present[true] && j.ClaudeGaps == 0 || o.codex != "" && !present[false] && j.CodexGaps == 0 {
 		return nil, nil, nil, n, errors.New("empty conversation source")
 	}
 	for key, files := range groups {
@@ -136,6 +150,9 @@ func (j *journal) gather(o options, names []string, from time.Time, c schedcheck
 		n += reads
 		v.Claude = files[0].claude
 		if v.Claude && (!slices.Contains(names, v.Run.Task) || v.Run.Task == schedcheck.CodexTask) {
+			if v.Run.Task != "" {
+				v.BadAt = time.Time{}
+			}
 			v.Run = schedcheck.Session{}
 		}
 		cache[key] = v
@@ -176,10 +193,25 @@ func (j *journal) gather(o options, names []string, from time.Time, c schedcheck
 		}
 		var work []schedcheck.Work
 		j.BadLedger = 0
+		previous := j.LedgerIssues
+		j.LedgerIssues = issues{}
+		lineNo := 0
 		for line := range bytes.Lines(raw) {
+			lineNo++
 			entries, err := schedcheck.Ledger(bytes.NewReader(line))
-			if err != nil {
+			var stamp struct {
+				At           time.Time
+				Model, Event string
+			}
+			decode := json.Unmarshal(line, &stamp)
+			badStart := stamp.Model == "Codex" && stamp.Event == "start" && (len(entries) != 1 || strings.TrimSpace(entries[0].Item) == "")
+			if err != nil || badStart || decode != nil && len(bytes.TrimSpace(line)) > 0 {
 				j.BadLedger++
+				day := ""
+				if !stamp.At.IsZero() {
+					day = date(stamp.At)
+				}
+				j.LedgerIssues.record(previous, lineNo, line, day, o.now)
 				continue
 			}
 			work = append(work, entries...)
@@ -251,11 +283,8 @@ func readCopies(files []copyFile, first string, o options, old observation) (obs
 	var chosen observation
 	reads := 0
 	for _, f := range plain {
-		version := fingerprint([]any{f.info.Size(), f.info.ModTime().UnixNano()})
-		if !f.claude {
-			// Older caches could pair the latest file version with a stale End.
-			version = "2:" + version
-		}
+		// Re-read older caches that may have stale task, damage or interval data.
+		version := "3:" + fingerprint([]any{f.info.Size(), f.info.ModTime().UnixNano()})
 		if len(files) == 1 && old.Version == version {
 			return old, 0
 		}
@@ -272,6 +301,9 @@ func readCopies(files []copyFile, first string, o options, old observation) (obs
 			if chosen.Run.Task != "" && v.Run.Task == "" {
 				continue
 			}
+		}
+		if chosen.Run.Task != "" && v.Run.Task != "" && chosen.Run.End.After(v.Run.End) {
+			v.Run.End = chosen.Run.End
 		}
 		if !f.claude {
 			v.retainInterval(chosen)
@@ -291,6 +323,13 @@ func readCopies(files []copyFile, first string, o options, old observation) (obs
 		}
 	}
 	if failed {
+		if old.Damaged != nil && chosen.Damaged == nil {
+			end := chosen.Run.End
+			chosen = old
+			if end.After(chosen.Run.End) {
+				chosen.Run.End = end
+			}
+		}
 		chosen.Version = ""
 		if !chosen.unrelated() {
 			chosen.unreadable(o.now)
@@ -337,12 +376,19 @@ func readCopy(path string, info fs.FileInfo, claude bool, first string, o option
 	}
 	changed := after.Size() != info.Size() || !after.ModTime().Equal(info.ModTime())
 	v.Mark = mark
-	// A second copy or a timestamp change must not clear a recorded replacement.
-	sameDamage := !old.BadAt.IsZero() && old.Version != "" && old.Mark != nil && old.Mark.Hash == mark.Hash
-	if old.Run.Task != "" && (!old.Mark.matches(raw) || v.Run.Task == "" || sameDamage) {
+	trusted := old.Mark
+	if old.Damaged != nil {
+		trusted = old.Damaged
+	}
+	if old.Run.Task != "" && (!trusted.matches(raw) || v.Run.Task != old.Run.Task || old.Damaged != nil && (changed || partial)) {
+		end := v.Run.End
 		v.Run = old.Run
+		if end.After(v.Run.End) {
+			v.Run.End = end
+		}
 		v.Skipped = old.Skipped
 		v.BadAt = old.Run.At
+		v.Damaged = trusted
 	}
 	modified := after.ModTime()
 	v.Modified = &modified

@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -13,7 +14,7 @@ import (
 )
 
 func TestHistory(t *testing.T) {
-	for _, test := range []string{"delete", "empty", "archive", "log", "ledger", "bad", "append", "correct", "period", "freeze", "truncate", "other", "sub", "prefix", "conflict", "brokenLedger", "rollback", "hold", "unrelatedTail", "directory", "zero", "packedOther", "delay", "partialArchive", "logRollback", "noDays", "wait", "move", "mixedLedger"} {
+	for _, test := range []string{"missingSessions", "damagedOpen", "firstZero", "badStart", "walk", "damage", "larger", "otherPartial", "warnings", "interval", "delete", "empty", "archive", "log", "ledger", "bad", "append", "correct", "period", "freeze", "truncate", "other", "sub", "prefix", "conflict", "brokenLedger", "rollback", "hold", "unrelatedTail", "directory", "zero", "packedOther", "delay", "partialArchive", "logRollback", "noDays", "wait", "move", "mixedLedger"} {
 		t.Run(test, func(t *testing.T) {
 			root := t.TempDir()
 			now := time.Date(2026, 12, 30, 1, 0, 0, 0, time.Local)
@@ -70,6 +71,173 @@ func TestHistory(t *testing.T) {
 				return days[0]
 			}
 			switch test {
+			case "firstZero":
+				args[6] = date(at.AddDate(0, 0, 1))
+				args[2] = filepath.Join(root, "later")
+				if e := dailyCommand(args, &b, now); e != nil {
+					t.Fatal(e)
+				}
+				msg := listWarnings(t, "pending", args[2], now)
+				if strings.Count(msg, "前日1回") != 2 {
+					t.Fatal(msg)
+				}
+				return
+			case "badStart":
+				put(t, ledger, "{}\n"+`{"event":"start","model":"Codex","item":"x"}`, at)
+				if r := call(args...)[0].Rows[1]; r.Unknown != 1 || !strings.Contains(b.String(), "台帳不正行 1") {
+					t.Fatal(b.String())
+				}
+				return
+			case "damagedOpen":
+				branch := claudeLog("one", at, "PAUSE x")
+				put(t, file, branch, now)
+				call(args...)
+				if e := os.Remove(file); e != nil {
+					t.Fatal(e)
+				}
+				if e := os.Mkdir(file, 0700); e != nil {
+					t.Fatal(e)
+				}
+				call(args...)
+				if e := os.Remove(file); e != nil {
+					t.Fatal(e)
+				}
+				put(t, file, branch, now)
+				if r := call(args...)[0].Rows[0]; r.Work != 1 || r.Unreadable != 1 {
+					t.Fatal("lost damage after failed open")
+				}
+				return
+			case "missingSessions":
+				if e := os.Rename(filepath.Dir(session), filepath.Join(home, "archived_sessions")); e != nil {
+					t.Fatal(e)
+				}
+				if dailyCommand(args, &b, now) == nil {
+					t.Fatal("archive hid missing sessions")
+				}
+				return
+			case "walk":
+				original := walkConversations
+				defer func() { walkConversations = original }()
+				hidden := func(root string, fn fs.WalkDirFunc) error {
+					if root == src {
+						if e := fn(filepath.Join(root, "gone"), nil, fs.ErrNotExist); e != nil {
+							return e
+						}
+						if e := fn(filepath.Join(root, "hidden"), nil, fs.ErrPermission); e != nil {
+							return e
+						}
+						if now.Sub(at) >= 7*24*time.Hour {
+							return nil
+						}
+					}
+					return original(root, fn)
+				}
+				check := func() {
+					for _, d := range call(args...) {
+						if d.Rows[0].Unreadable != 1 || d.Rows[0].Tokens != nil || d.Rows[1].Unreadable != 0 {
+							t.Fatal("unmarked directory loss", d.Markdown)
+						}
+					}
+					if !strings.Contains(b.String(), "読めなかった範囲 Claude 1") {
+						t.Fatal(b.String())
+					}
+				}
+				walkConversations = hidden
+				check()
+				walkConversations = original
+				if call(args...)[0].Revision != old.Revision {
+					t.Fatal("did not recover")
+				}
+				now = at.AddDate(0, 0, 7)
+				walkConversations = hidden
+				check()
+				now = now.AddDate(0, 0, 1)
+				walkConversations = original
+				if days := call(args...); days[0].Rows[0].Unreadable != 1 || days[1].Rows[0].Unreadable != 0 {
+					t.Fatal("freeze")
+				}
+				return
+			case "damage", "larger":
+				branch := claudeLog("one", at, "PAUSE x")
+				path := file
+				if test == "larger" {
+					path = filepath.Join(src, "copy", "one.jsonl")
+					branch += strings.Repeat(" ", 1024)
+				}
+				put(t, path, branch, now)
+				call(args...)
+				if test == "damage" {
+					put(t, path, branch+"\n", now)
+				}
+				if r := call(args...)[0].Rows[0]; r.Work != 1 || r.Unreadable != 1 {
+					t.Fatal("lost original", r)
+				}
+				if test == "larger" {
+					if e := os.Remove(path); e != nil {
+						t.Fatal(e)
+					}
+				} else {
+					put(t, file, body+"\n", now)
+				}
+				if r := call(args...)[0].Rows[0]; r.Work != 1 || r.Unreadable != 0 {
+					t.Fatal("restoration", r)
+				}
+				return
+			case "otherPartial":
+				put(t, filepath.Join(src, "other.jsonl"), strings.ReplaceAll(body, "first", "another")+"{", at)
+				if call(args...)[0].Rows[0].Unreadable != 0 {
+					t.Fatal("unrelated partial")
+				}
+				return
+			case "interval":
+				info, e := os.Stat(session)
+				if e != nil {
+					t.Fatal(e)
+				}
+				prev, e := readObservation(session, info, false, "first", options{codexTask: target}, observation{}, "1")
+				if e != nil {
+					t.Fatal(e)
+				}
+				later := at.Add(time.Hour)
+				put(t, session, codexLog("branch", target, at)+fmt.Sprintf(`{"type":"event_msg","timestamp":%q,"payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":50,"cached_input_tokens":20,"output_tokens":3}}}}`, later.Format(time.RFC3339))+"\n", at)
+				info, e = os.Stat(session)
+				if e != nil {
+					t.Fatal(e)
+				}
+				v, e := readObservation(session, info, false, "first", options{codexTask: target}, prev, "2")
+				if e != nil || v.Run.End.Before(later) || v.BadAt.IsZero() {
+					t.Fatal("overlap lost", e, v)
+				}
+				return
+			case "warnings":
+				original := walkConversations
+				defer func() { walkConversations = original }()
+				walkConversations = func(root string, fn fs.WalkDirFunc) error {
+					if root == src {
+						if e := fn(filepath.Join(root, "hidden"), nil, fs.ErrPermission); e != nil {
+							return e
+						}
+					}
+					return original(root, fn)
+				}
+				put(t, ledger, "{}\n{\n", at)
+				put(t, log, "broken\n", at)
+				call(args...)
+				for _, cmd := range []string{"pending", "corrections"} {
+					msg := listWarnings(t, cmd, out, now)
+					for _, want := range []string{"固定", "台帳不正行", "ログ不正行", "0回", "読めなかった範囲"} {
+						if !strings.Contains(msg, want) {
+							t.Error(cmd, want, msg)
+						}
+					}
+				}
+				walkConversations = original
+				now = now.AddDate(0, 0, 8)
+				call(args...)
+				if msg := listWarnings(t, "corrections", out, now); msg != "" {
+					t.Fatal("expired warnings", msg)
+				}
+				return
 			case "delay":
 				for _, cmd := range []string{"pending", "corrections", "markdown"} {
 					a := []string{cmd, "-out", out}
@@ -475,4 +643,25 @@ func TestDailyReportParity(t *testing.T) {
 			t.Errorf("%s: %+v", change, row)
 		}
 	}
+}
+
+func listWarnings(t *testing.T, cmd, out string, now time.Time) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "stderr")
+	f, e := os.Create(path)
+	if e != nil {
+		t.Fatal(e)
+	}
+	orig := os.Stderr
+	os.Stderr = f
+	defer func() { os.Stderr = orig; f.Close() }()
+	var b bytes.Buffer
+	if e = dailyCommand([]string{cmd, "-out", out}, &b, now); e != nil || b.Len() != 0 {
+		t.Fatal(e, b.String())
+	}
+	msg, e := os.ReadFile(path)
+	if e != nil {
+		t.Fatal(e)
+	}
+	return string(msg)
 }

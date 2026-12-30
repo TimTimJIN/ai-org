@@ -13,6 +13,7 @@ type dailyRow struct {
 	Hold       int                `json:"hold"`
 	Overlaps   int                `json:"overlaps"`
 	Failed     *int               `json:"failed"`
+	Gaps       int                `json:"gaps,omitempty"`
 	Unreadable int                `json:"unreadable"`
 	Items      []itemCount        `json:"items"`
 	Tokens     *schedcheck.Tokens `json:"tokens"`
@@ -133,5 +134,9 @@ func (r dailyRow) line() string {
 	if t := r.Tokens; t != nil {
 		tokens = fmt.Sprintf("%d/%d/%d/%d 換算%.1f", t.CacheRead, t.CacheWrite, t.Input, t.Output, *r.Weighted)
 	}
-	return fmt.Sprintf("- %s #%d %d回 作業%d 待機%d 停止%d 不明%d 待機率%s 案件%d 重複%d 失敗%s 読取不能%d 読/作/入/出 %s", r.Agent, r.Task, r.Runs, r.Work, r.Wait, r.Hold, r.Unknown, rate, len(r.Items), r.Overlaps, failed, r.Unreadable, tokens)
+	runs := fmt.Sprint(r.Runs)
+	if r.Gaps > 0 {
+		runs = "確認分" + runs
+	}
+	return fmt.Sprintf("- %s #%d %s回 作業%d 待機%d 停止%d 不明%d 待機率%s 案件%d 重複%d 失敗%s 読取不能%d 読/作/入/出 %s", r.Agent, r.Task, runs, r.Work, r.Wait, r.Hold, r.Unknown, rate, len(r.Items), r.Overlaps, failed, r.Unreadable, tokens)
 }

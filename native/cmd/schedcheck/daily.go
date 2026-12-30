@@ -16,12 +16,18 @@ import (
 )
 
 type journal struct {
-	Start     string      `json:"start,omitempty"`
-	BadLedger int         `json:"bad_ledger,omitempty"`
-	Log       *prefixMark `json:"log,omitempty"`
-	Ledger    *prefixMark `json:"ledger,omitempty"`
-	Dated     int         `json:"dated_bad_log,omitempty"`
-	Unknown   int         `json:"undated_log,omitempty"`
+	FirstPrevious []int       `json:"first_previous,omitempty"`
+	ScanDay       string      `json:"scan_day,omitempty"`
+	ClaudeGaps    int         `json:"claude_gaps,omitempty"`
+	CodexGaps     int         `json:"codex_gaps,omitempty"`
+	LogIssues     issues      `json:"log_issues,omitempty"`
+	LedgerIssues  issues      `json:"ledger_issues,omitempty"`
+	Start         string      `json:"start,omitempty"`
+	BadLedger     int         `json:"bad_ledger,omitempty"`
+	Log           *prefixMark `json:"log,omitempty"`
+	Ledger        *prefixMark `json:"ledger,omitempty"`
+	Dated         int         `json:"dated_bad_log,omitempty"`
+	Unknown       int         `json:"undated_log,omitempty"`
 
 	Source string                 `json:"source"`
 	Cache  map[string]observation `json:"cache"`
@@ -139,6 +145,9 @@ func dailyCommand(args []string, out io.Writer, now time.Time) error {
 			return e
 		}
 		_, e = fmt.Fprintf(out, "集計 %d日、再読込 %dファイル、ログ不正行 日付あり %d・日付不明 %d、台帳不正行 %d", len(j.Days), count, j.Dated, j.Unknown, j.BadLedger)
+		if e == nil {
+			_, e = fmt.Fprintf(out, "、読めなかった範囲 Claude %d・Codex %d", j.ClaudeGaps, j.CodexGaps)
+		}
 		for _, h := range []struct {
 			name string
 			m    *prefixMark
@@ -151,6 +160,9 @@ func dailyCommand(args []string, out io.Writer, now time.Time) error {
 			_, e = fmt.Fprintln(out)
 		}
 		return e
+	}
+	if cmd == "pending" || cmd == "corrections" {
+		j.warnings(os.Stderr, now)
 	}
 	if cmd == "pending" || cmd == "corrections" || cmd == "markdown" {
 		if e := j.fresh(now); e != nil {
@@ -251,7 +263,7 @@ func (j *journal) refresh(c schedcheck.Config, o options, from time.Time) (int, 
 		if e != nil {
 			return 0, e
 		}
-		log, bad, j.Unknown = dailyLog(raw)
+		log, bad, j.Unknown, j.LogIssues = dailyLog(raw, j.LogIssues, o.now)
 		j.Dated = 0
 		for _, n := range bad {
 			j.Dated += n
@@ -267,7 +279,15 @@ func (j *journal) refresh(c schedcheck.Config, o options, from time.Time) (int, 
 	if e != nil {
 		return 0, e
 	}
+	j.ScanDay = date(o.now)
 	rows := summaries(names, runs, log, lost, bad)
+	// The first comparison uses this period's schedules, even after a switch.
+	j.FirstPrevious = make([]int, len(names))
+	for i, name := range names {
+		if r := rows[dayKey{date(from.AddDate(0, 0, -1)), name}]; r != nil {
+			j.FirstPrevious[i] = r.Runs
+		}
+	}
 	saved := map[string]digest{}
 	for _, d := range j.Days {
 		saved[d.Date] = d
@@ -309,9 +329,15 @@ func (j *journal) refresh(c schedcheck.Config, o options, from time.Time) (int, 
 				prev := j.Days[len(j.Days)-1].Rows[i]
 				row.Changed = row.Work > 0 || prev.WaitLeast != nil && math.Abs(*prev.WaitLeast-*row.WaitLeast) >= 0.05
 			}
+			row.Gaps = j.ClaudeGaps
 			history := j.Log
 			if name == schedcheck.CodexTask {
+				row.Gaps = j.CodexGaps
 				history = j.Ledger
+			}
+			if row.Gaps > 0 {
+				row.Unreadable += row.Gaps
+				row.Tokens, row.Weighted, row.PerWork, row.Failed = nil, nil, nil, nil
 			}
 			if exists && history != nil && d.Date <= history.Frozen {
 				row = &old.Rows[i]
