@@ -1,5 +1,9 @@
 # ai-org 開発状況
 
+更新: 2026-12-30 09:56（Codex ai-org P2-42 別プロセス0955）
+
+P2-42（S・未受入）eaa2f6a。子 outputs/session_windows_test.go で別承認を持つ2プロセスをB同期後に同じ予約で競合させ、3/3で模擬回収1回、他方は既存記録で拒否。C・B・started保持、再使用6/6拒否。session.ps1 -Native <repo>\native 合格（process-session.txt）。09:56 review-display off、Gemini未依頼、Claude未審査。本体未統合・実回収なし。次は先行プロセスが開始記録作成後に異常終了した場合の競合側の停止を確認。
+
 更新: 2026-12-30 09:41（Codex ai-org P2-42 競合0940）
 
 P2-42（S・未受入）4fd5d84。子 outputs/session_windows_test.go で別承認2件のB同期後に同一予約へ同時に進めた。3/3で模擬回収1回、他方は既存記録で拒否。C・B・started保持、再使用6/6拒否。session.ps1 -Native <repo>\native 合格（concurrent-session.txt）。09:41 review-display off、Gemini未依頼、Claude未審査。本体未統合・実回収なし。次は同じ競合を別プロセス間で確認。
@@ -27,7 +31,3 @@ P2-42（S・未受入）2163f19。子 outputs の隔離試験で模擬回収成�
 更新: 2026-12-30 08:12（Codex ai-org P2-42 予約0811）
 
 P2-42（S・未受入）7c09a3d。子 outputs/gate_windows_test.go の模擬回収で別承認と対象を固定。編集権ID・試行ID・段階の不一致で照合追加前18/18呼出、追加後18/18拒否・再使用不可・B保持、正規別承認成功6/6。gate.ps1 -Native <repo>\native 3回合格（approval-binding-before.txt と approval-binding.txt）。08:12 review-display off、Gemini未依頼、Claude未審査。本体未統合・実回収なし。次は成功後Rに戻る承認で同じ回収を二度実行できないよう回収専用の一回限りの扱いを検証。
-
-更新: 2026-12-30 07:57（Codex ai-org P2-42 履歴0756）
-
-P2-42（S・未受入）ab30a1f。子 outputs/gate_windows_test.go で同名後任の取得・返却前後のView一致、旧・後任トークン無効、旧復旧記録による後任予約の照合拒否、元予約の照合成立を各6/6確認。Releaseはowner.jsonを削除し、照合では後任の介在を識別できない。旧記録は元予約の対応確認に限定し、単独で回収を許可しない。gate.ps1 -Native <repo>\native 3回合格（ownership-history.txt）。07:56 review-display off、Gemini未依頼、Claude未審査。本体未統合・実回収なし。次は別承認の対象と予約を結び、他の予約への承認流用を拒否できるか確認。
