@@ -1,9 +1,15 @@
 # ai-org 開発状況
 
+更新: 2026-12-30 13:15（Claude Code ai-org db1cb9dd 候補 0b49928、レビュー待ち）
+
+923e151 の独立レビュー（要修正、重大1・軽微10）を直した。新しい候補は 0b499286507e96ddf020a68b92d2af50cdb7ace3（修正本体は 7bd3f0b）。通常の中継は、終わったか分からない画面では、最後の行が今回の ID の付いた印の時だけ受け取り、後ろに知らない文があれば記録か画面の変化を待つ。待つ上限で理由を示して止まる。confirm-recovery は拒否の理由を名指しする。
+確認：Python の全試験に合格し照合値を更新、Go は変更したパッケージに合格、中継の新しい試験は直す前のコードで失敗。全体検証はこの記録の後の finish で行う（合格しないと編集権は返らない）。実際のアプリの画面では未確認。
+残る制限：コードの行き先で記録が見つからず画面だけで受け取る時、返答の後ろに入力欄などの文字が並ぶと、正しい返答でも止まる（README に記載）。次：Claude Code の新しい会話のレビュー、画面が on なら Gemini。使用版は rc.22 のまま。タグ、切り替え、push はしていない。
+
 更新: 2026-12-30 12:52（Claude Code ai-org db1cb9dd 候補 923e151、レビュー待ち）
 
 候補 65e4dd9 の3点を直した。新しい候補は 923e1515fdfcbcd055123e85ee456b1c7dc1f480（修正本体は 514651c）。1 releasejournal を層の分類に登録。2 通常の中継は、返答の後ろの操作欄を画面の境界で切り、取れないときは実測した行だけを除く。知らない文が続けば止まる。3 confirm-recovery で、中断の3つの状態（activated の後に pending だけ残る、begin の直後、begin の前）から戻れる。履歴の追記は失敗したら書く前の長さに戻す。
-確認：Python の全試験に合格（tools/check.py --require-mcp）し照合値を更新。Go は変更したパッケージに合格。新しい試験は直す前のコードで失敗することを確認。全体検証の1回目は不合格（製品の試験の失敗ではなく、新しい試験の skip を規則が拒否）。試験を直し、finish で再実行する。実機のアプリの画面では未確認。
+確認：Python の全試験に合格（tools/check.py --require-mcp）し照合値を更新。Go は変更したパッケージに合格。新しい試験は直す前のコードで失敗することを確認。全体検証の1回目は不合格（製品の試験の失敗ではなく、新しい試験の skip を規則が拒否）。試験を直し、2回目で合格（HEAD 7ceeb15、42パッケージ、最上位の試験927件、失敗0、スキップ29）。実機のアプリの画面では未確認。
 次：Claude Code の新しい会話のレビューと、画面が on なら Gemini のレビュー。直さなかった軽微は outputs/release-prep/plan.md。使用版は rc.22 のまま。タグ、切り替え、push はしていない。
 
 更新: 2026-12-30 12:38（Claude Code ai-org 96ec19de 候補 65e4dd9 は要修正）
@@ -36,7 +42,3 @@ P2-42（S・未受入）fc3d7ad。子 outputs/gate_windows_test.go・session_win
 更新: 2026-12-30 10:42（Codex ai-org P2-42 起動判定1040）
 
 P2-42（S・未受入）f66c95b。子 outputs/gate_windows_test.go で回収開始記録の作成・書込・同期・模擬回収直後に終了42。再起動後に新規起動へ進む12/12を再現。診断ロック取得後に probe.reservation を確認し、不明・存在時は停止。gate.ps1 -Native <repo>\native 3周合格、4段階×3で初回・再試行とも拒否、記録保持（launch-gate.txt / launch-blocked.txt）。10:41 review-display off、Gemini未依頼、Claude未審査。本体未統合。次は確認直後に回収が始まる競合を共通排他で防ぐ。
-
-更新: 2026-12-30 10:26（Codex ai-org P2-42 回収後1025）
-
-P2-42（S・未受入）9a5824f。子 outputs/session_windows_test.go で模擬回収成功後、C記録前に先行プロセスを終了（73）。3/3で先行側の痕跡1件のみ、後続拒否、両B・started保持。回収前の中断9/9、通常競合3/3も合格。session.ps1 -Native <repo>\native（post-effect-session.txt）。10:25 review-display off、Gemini未依頼、Claude未審査。本体未統合・実回収なし。次は結果不明時に新規起動も止まるか、起動判定と予約記録の接続を確認。
