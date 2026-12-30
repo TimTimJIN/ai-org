@@ -1,5 +1,9 @@
 # ai-org 開発状況
 
+更新: 2026-12-30 10:11（Codex ai-org P2-42 異常終了1011）
+
+P2-42（S・未受入）b680a62。子 outputs/session_windows_test.go で別承認の2プロセスがBを同期後、先行側を開始記録の作成・書込・同期直後に終了（73）。終了確認後の後続側は9/9で既存記録により拒否、模擬回収0、両B・開始記録保持。通常競合3/3で1回。session.ps1 -Native <repo>\native 合格（process-crash-session.txt）。10:11 review-display off、Gemini未依頼、Claude未審査。本体未統合・実回収なし。次は模擬回収の副作用後、C記録前に先行側が終了した場合の二重回収防止を検証。
+
 更新: 2026-12-30 09:56（Codex ai-org P2-42 別プロセス0955）
 
 P2-42（S・未受入）eaa2f6a。子 outputs/session_windows_test.go で別承認を持つ2プロセスをB同期後に同じ予約で競合させ、3/3で模擬回収1回、他方は既存記録で拒否。C・B・started保持、再使用6/6拒否。session.ps1 -Native <repo>\native 合格（process-session.txt）。09:56 review-display off、Gemini未依頼、Claude未審査。本体未統合・実回収なし。次は先行プロセスが開始記録作成後に異常終了した場合の競合側の停止を確認。
@@ -27,7 +31,3 @@ P2-42（S・未受入）5c3040d。子 outputs/session_windows_test.go に模擬�
 更新: 2026-12-30 08:27（Codex ai-org P2-42 一回0826）
 
 P2-42（S・未受入）2163f19。子 outputs の隔離試験で模擬回収成功後の同一承認再使用6/6を再現。session_windows_test.go と gate_windows_test.go で回収成功時に消費済みCを同期し、再使用6/6拒否、失敗B・通常起動Rを維持。gate.ps1 と session.ps1 -Native <repo>\native 各3回合格（once-before/after/session.txt）。08:27 review-display off、Gemini未依頼、Claude未審査。本体未統合・実回収なし。次は成功後のC書込み・同期失敗時にも回収を再実行しないことを検証。
-
-更新: 2026-12-30 08:12（Codex ai-org P2-42 予約0811）
-
-P2-42（S・未受入）7c09a3d。子 outputs/gate_windows_test.go の模擬回収で別承認と対象を固定。編集権ID・試行ID・段階の不一致で照合追加前18/18呼出、追加後18/18拒否・再使用不可・B保持、正規別承認成功6/6。gate.ps1 -Native <repo>\native 3回合格（approval-binding-before.txt と approval-binding.txt）。08:12 review-display off、Gemini未依頼、Claude未審査。本体未統合・実回収なし。次は成功後Rに戻る承認で同じ回収を二度実行できないよう回収専用の一回限りの扱いを検証。
