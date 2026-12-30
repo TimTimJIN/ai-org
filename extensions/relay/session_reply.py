@@ -124,6 +124,13 @@ class SessionReply:
         if state.get("sidechain"):
             return
         role, text, complete = None, "", False
+        if self.app == "claude" and kind == "attachment":
+            attachment = event.get("attachment")
+            if isinstance(attachment, dict) and attachment.get("type") == "queued_command":
+                origin = attachment.get("origin")
+                if isinstance(origin, dict) and origin.get("kind") == "human":
+                    state.update(active=False, confirmed=None, parts=[], done=False)
+            return
         if self.app == "claude" and kind in {"user", "assistant"}:
             message = event.get("message", {})
             if not isinstance(message, dict):
@@ -132,12 +139,23 @@ class SessionReply:
             complete = role == "assistant" and message.get("stop_reason") == "end_turn"
         elif self.app == "codex" and isinstance(payload, dict):
             turn = payload.get("turn_id")
-            if isinstance(turn, str) and turn:
-                if state["active"] and state.get("turn") not in (None, turn):
-                    state.update(active=False, confirmed=None, parts=[], done=False)
-                state["turn"] = turn
-            if kind == "event_msg" and payload.get("type") == "turn_aborted":
-                state.update(active=False, confirmed=None, parts=[], done=False, turn=None)
+            event_type = payload.get("type") if kind == "event_msg" else None
+            # A background command may report its original turn long after it ended.
+            if kind == "turn_context" or event_type == "task_started":
+                if isinstance(turn, str) and turn:
+                    if state.get("turn") not in (None, turn):
+                        state.update(active=False, parts=[], done=False)
+                    state["turn"] = turn
+                return
+            if event_type in ("turn_aborted", "task_complete"):
+                if isinstance(turn, str) and turn and state.get("turn") not in (None, turn):
+                    return
+                if event_type == "turn_aborted":
+                    if state["active"]:
+                        state["confirmed"] = None
+                    state.update(active=False, parts=[], done=False, turn=None)
+                elif state["active"] and state["parts"]:
+                    self.complete(state)
                 return
             if kind == "response_item" and payload.get("type") == "message":
                 role, text = payload.get("role"), content_text(payload.get("content"))
@@ -148,10 +166,6 @@ class SessionReply:
                             return
                     elif payload.get("channel") not in {None, "final"}:
                         return
-            elif kind == "event_msg" and payload.get("type") == "task_complete":
-                if state["active"] and state["parts"]:
-                    self.complete(state)
-                return
         if role == "user" and text:
             if automatic_user(self.app, event, text, state.get("turn")):
                 # A continuation needs its own final message and completion.
@@ -217,7 +231,7 @@ class SessionReply:
             # 照合した会話の改行済みの追記だけを進みとする（道具・途中経過を含む）。
             if state["active"]:
                 self.progress = state["offset"]
-            if state["active"] and state.get("confirmed"):
+            if state.get("confirmed"):
                 return state["confirmed"]
             if state["active"] and state["done"]:
                 return "\n".join(state["parts"])

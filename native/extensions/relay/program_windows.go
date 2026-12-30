@@ -408,10 +408,6 @@ func plain(line string) string {
 	return strings.Join(words, " ")
 }
 
-func replyLines(reply string) []string {
-	return strings.Split(strings.NewReplacer("\r\n", "\n", "\r", "\n").Replace(reply), "\n")
-}
-
 // findings is how many the reviewer counted, or nil when it does not say.
 func findings(reply string) any {
 	var found any
@@ -584,29 +580,6 @@ func (p *Program) deliver(parent context.Context, cli *CLI, t Target, text strin
 	cancel(nil)
 	<-done
 	return reply, err
-}
-
-var closingMark = regexp.MustCompile("(?m)^[ \\t>*`]*RELAY:[ \\t]*([A-Z_]+)(?:[ \\t]+`?([0-9A-Za-z-]+))?")
-
-// markTail is the decoration that may follow a mark.
-const markTail = " \t\u3000\u00a0*_`~\\|\"'」』）)]】.。"
-
-// ownMark checks the closing mark for this request. Only the final
-// line that is not blank counts: a mark further up may be a quote or an
-// example. It is none when that line names another request, or when it holds
-// anything but the mark and decoration.
-func ownMark(reply, id string) string {
-	for _, line := range slices.Backward(replyLines(reply)) {
-		if strings.TrimSpace(line) == "" {
-			continue
-		}
-		m := closingMark.FindStringSubmatch(line)
-		if m == nil || !slices.Contains(known, m[1]) || m[2] != "" && m[2] != id || strings.Trim(line[len(m[0]):], markTail) != "" {
-			return ""
-		}
-		return m[1]
-	}
-	return ""
 }
 
 // Both relay modes decide from the final nonblank line.

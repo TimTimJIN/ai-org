@@ -32,6 +32,40 @@ REPLY = "確認した\nRELAY: CHANGES_REQUESTED n-1"
 
 
 class SessionReplyTests(unittest.TestCase):
+    def test_turn_events(self):
+        def event(kind, turn):
+            return {"type": "event_msg", "payload": {"type": kind, "turn_id": turn}}
+
+        start = [event("task_started", "a"), codex("user", PROMPT)]
+        final, done = codex("assistant", REPLY), event("task_complete", "a")
+        final["payload"]["phase"] = "final_answer"
+        usage = [{"type": "token_usage_record"}, {"type": "event_msg", "payload": {"type": "token_count"}}]
+        late = event("item_completed", "old")
+        next_turn = event("task_started", "b")
+        context = {"type": "turn_context", "payload": {"turn_id": "b"}}
+        for tail, expected in [
+                ([late, final, done], REPLY), ([final, late, *usage, done], REPLY),
+                ([final, done, late], REPLY), ([event("turn_aborted", "old"), final, done], REPLY),
+                ([final, event("task_complete", "old"), done], REPLY),
+                ([final, done, next_turn], REPLY),
+                ([final, done, context, codex("assistant", "updated\nRELAY: APPROVED n-1"), DONE], REPLY),
+                ([final, done, next_turn, codex("user", "new")], None),
+                ([final, next_turn, DONE], None)]:
+            with self.subTest(tail=tail):
+                self.path.write_bytes(b"")
+                self.append(*start, *tail)
+                self.assertEqual(self.reader("codex").poll(), expected)
+
+    def test_queued_command(self):
+        for source in ("human", "peer", None):
+            queued = {"type": "attachment", "attachment": {
+                "type": "queued_command", "origin": {"kind": source}, "prompt": "new"}}
+            for prefix in ([], [assistant(REPLY)]):
+                with self.subTest(source=source, prefix=prefix):
+                    self.path.write_bytes(b"")
+                    self.append(user(PROMPT), *prefix, queued, assistant(REPLY))
+                    self.assertEqual(self.reader("claude").poll(), None if source == "human" else REPLY)
+
     def test_confirmed(self):
         newer = "updated\nRELAY: APPROVED n-1"
         for app in ("claude", "codex"):
@@ -48,7 +82,7 @@ class SessionReplyTests(unittest.TestCase):
                     return [codex("assistant", text), DONE]
                 boundaries = [[codex("user", "new")],
                               [{"type": "event_msg", "payload": {"type": "turn_aborted"}}],
-                              [{"type": "turn_context", "payload": {"turn_id": "b"}}]]
+                              [{"type": "turn_context", "payload": {"turn_id": "b"}}, codex("user", "new")]]
             unfinished = ([assistant(newer, "tool_use")] if app == "claude"
                           else [codex("assistant", newer)])
             cases = [(unfinished + notice + ([DONE] if app == "codex" else []), REPLY),

@@ -106,7 +106,7 @@ func TestConfirmed(t *testing.T) {
 			start = "{\"type\":\"turn_context\",\"payload\":{\"turn_id\":\"a\"}}\n"
 			done = "{\"type\":\"event_msg\",\"payload\":{\"type\":\"task_complete\"}}\n"
 			notice = msg("user", "<environment_context>x</environment_context>")
-			boundaries = append(boundaries, strings.Replace(start, "\"a\"", "\"b\"", 1), "{\"type\":\"event_msg\",\"payload\":{\"type\":\"turn_aborted\"}}\n")
+			boundaries = append(boundaries, strings.Replace(start, "\"a\"", "\"b\"", 1)+msg("user", "new"), "{\"type\":\"event_msg\",\"payload\":{\"type\":\"turn_aborted\"}}\n")
 		}
 		reply := func(text string) string { return msg("assistant", text) + done }
 		head := start + msg("user", request) + reply(answer)
@@ -115,6 +115,33 @@ func TestConfirmed(t *testing.T) {
 			if got, err := ReadSession(ep, "abc", strings.NewReader(src)); err != nil || got != want {
 				t.Errorf("%s got %q %v want %q", ep, got, err, want)
 			}
+		}
+		prefix := start + msg("user", request)
+		decorated := "done\n**RELAY: APPROVED abc**"
+		check(prefix+reply(decorated)+reply("ok"), decorated)
+		if ep == "codex" {
+			event := func(kind, turn string) string {
+				return fmt.Sprintf("{\"type\":\"event_msg\",\"payload\":{\"type\":%q,\"turn_id\":%q}}\n", kind, turn)
+			}
+			late := event("item_completed", "old")
+			final := msg("assistant", answer)
+			next := event("task_started", "b")
+			check(prefix+late+reply(answer), answer)
+			usage := "{\"type\":\"token_usage_record\"}\n{\"type\":\"event_msg\",\"payload\":{\"type\":\"token_count\"}}\n"
+			check(prefix+final+late+usage+done, answer)
+			check(head+late, answer)
+			check(prefix+event("turn_aborted", "old")+reply(answer), answer)
+			check(prefix+final+event("task_complete", "old"), "")
+			check(prefix+final+event("task_complete", "old")+done, answer)
+			check(head+next, answer)
+			check(head+strings.Replace(start, "\"a\"", "\"b\"", 1)+reply(newer), answer)
+			check(head+next+msg("user", "new"), "")
+			check(prefix+final+next+done, "")
+		} else {
+			queued := "{\"type\":\"attachment\",\"attachment\":{\"type\":\"queued_command\",\"origin\":{\"kind\":\"human\"},\"prompt\":\"new\"}}\n"
+			check(prefix+queued+reply(answer), "")
+			check(head+queued+reply(newer), "")
+			check(head+strings.Replace(queued, "human", "peer", 1), answer)
 		}
 		for _, split := range []bool{false, true} {
 			// Each poll reads a complete snapshot, including the previous prefix.

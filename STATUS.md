@@ -1,5 +1,13 @@
 # ai-org 開発状況
 
+更新: 2026-12-30 15:06（実装 Codex relay c92f、コミット待ち）
+
+候補 106de60（修正本体 733afb1、HEAD ae971bc）は全体検証合格（930件、スキップ29）。Claude は要修正（重大1・軽微4）。Gemini も要修正（コード指摘なし、停電・実AI・将来の記録形式が未検証）。
+重大1と軽微1〜4を修正。Python・Go ともターン開始だけで ID 更新、別 ID の終了・中断を無視。次ターン開始後も確定分を保ち、新しい発言（Claude の human queued_command を含む）で破棄。Go の印判定を ID 必須で共通化。README に制限、案件 outputs/release-prep/plan.md に To v0.3.0-rc.24 と個別承認を明記。
+修正前の一時コピーで Python 9件と Go TestConfirmed の失敗を確認。修正後は Python 指定4群135件、Go ./extensions/relay 合格。PowerShell の子プロセスのみ RemoteSigned、終了後に全スコープ Undefined を確認。
+実記録を更新順・読み取り専用で走査し、メモリ上で照合用の印を補って検証。Codex 225ファイル657ターン20種類、別IDは item_completed 1件。最終返答649件すべて token_usage_record → token_count → task_complete、消失0。Claude 691ファイル982区間53種類、human 割り込みで16件取消、予期しない消失0。種類別件数は案件 outputs/release-prep/session-counts-c92f.json。
+未コミット。照合値更新・全体再検証・再レビュー・本番切替なし。Claude Code のレビュー待ち（中継 20261230-145915-c92f）。
+
 更新: 2026-12-30 14:49（実装 Codex relay 0c92・5c00、コミットと検証 Claude Code ai-org fdcc43bb。候補 106de60、レビュー待ち）
 
 新しい候補は 106de60d9823e95b695a89d5e11b15d6783607a0（修正本体は 733afb1）。Python の全試験に合格し照合値を更新。
@@ -44,8 +52,3 @@ A は案件 outputs/release-prep/plan.md に予約用GUI版と手動版、lead�
 Codex が書いた重大2件の修正（切り替えの復旧、通常の中継の印）を、利用者の承認を得て編集権を recover で戻し、Claude Code がコミットした。新しい候補は 65e4dd9ccae268ef3e5e003b3af723b978f223b3。Codex はサンドボックスで .git に書けないため、次に Codex へ実装を頼むときも、コミットと finish は所有者の環境で行う必要がある。
 確認：Python の全試験に合格（tools/check.py --require-mcp、6群）し、照合値を更新。実際の release-history.jsonl（38件）を新しい判定で読み、Python・Go とも停止扱いにならない。全体検証は finish で行う。
 次：Claude Code の新しい会話と、画面が on なら Gemini のレビュー。重大0件なら、切り替えてよいかを利用者に聞く。使用版は rc.22 のまま。タグ、切り替え、push はしていない。
-
-更新: 2026-12-30 12:18（Codex ai-org 切り替え復旧と中継の印・中断）
-
-基点 7729fec。履歴未完了・破損時の予約、再開、切り替えを拒否し、STOP を維持する confirm-recovery を追加。通常中継も最後の空でない行だけで判定。修正前に一時コピーで再現。Go 4パッケージ合格、Python 自動運転49件中48合格・1スキップ、中継141件合格（Git環境変数の影響で一時リポジトリ試験を先に実行）。12:16 review-display on、両モデル未審査。Claude Code のレビュー待ち（中継 20261230-121106-7303）。
-.git が読み取り専用で git add 不可。finish の全体検証は go list で Git 所有者不一致により中断（終了128）、編集権保持。リポジトリ所有者の環境でコミットと finish を再実行後にレビューへ。使用版・タグ・実運転・push は変更なし。
