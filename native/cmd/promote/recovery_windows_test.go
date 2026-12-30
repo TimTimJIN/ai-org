@@ -55,11 +55,8 @@ var stops = map[string]struct{ selected, repaired string }{ // What the stop lea
 	"activated":  {"v1.0.1", "v1.0.1"},
 }
 
-func TestStoppedChild(t *testing.T) {
-	b, stage := os.Getenv("PROMOTE_STOPPED"), os.Getenv("PROMOTE_STAGE")
-	if b == "" {
-		t.Skip("started by TestRecoverStopped")
-	}
+// stoppedChild is the process that TestRecoverStopped starts and loses.
+func stoppedChild(t *testing.T, b, stage string) {
 	var r release
 	if json.Unmarshal([]byte(b), &r) != nil || !strings.HasPrefix(r.Data, os.TempDir()) || !strings.HasPrefix(r.Base, os.TempDir()) || r.From != "v1.0.0" || r.To != "v1.0.1" {
 		t.Fatal("fixture")
@@ -89,6 +86,10 @@ func TestStoppedChild(t *testing.T) {
 }
 
 func TestRecoverStopped(t *testing.T) {
+	if b := os.Getenv("PROMOTE_STOPPED"); b != "" {
+		stoppedChild(t, b, os.Getenv("PROMOTE_STAGE"))
+		return
+	}
 	for stage, want := range stops {
 		for _, history := range []string{"new", "prepared", "used"} {
 			t.Run(stage+" "+history, func(t *testing.T) {
@@ -106,7 +107,7 @@ func TestRecoverStopped(t *testing.T) {
 				}
 				b, e := json.Marshal(r)
 				must(t, e)
-				c := exec.Command(os.Args[0], "-test.run=^TestStoppedChild$")
+				c := exec.Command(os.Args[0], "-test.run=^TestRecoverStopped$")
 				c.Env = append(os.Environ(), "PROMOTE_STOPPED="+string(b), "PROMOTE_STAGE="+stage)
 				var x *exec.ExitError
 				if !errors.As(c.Run(), &x) || x.ExitCode() != 17 {
