@@ -36,6 +36,8 @@ func run(args []string, out io.Writer) error {
 		return errors.New("check, health or report is needed")
 	}
 	switch args[0] {
+	case "record":
+		return record(args[1:], time.Now())
 	case "daily", "pending", "posted", "markdown", "corrections", "corrected":
 		return dailyCommand(args, out, time.Now())
 	}
@@ -210,15 +212,19 @@ func report(c schedcheck.Config, o options, out io.Writer) error {
 		return err
 	}
 	if o.codex != "" {
-		raw, err := os.ReadFile(filepath.Join(filepath.Dir(c.Folder()), "phase2-codex-runs.jsonl"))
+		raw, err := os.ReadFile(filepath.Join(filepath.Dir(c.Folder()), ledgerName))
 		if err != nil {
 			return err
 		}
-		work, err := schedcheck.Ledger(bytes.NewReader(raw))
-		if err != nil {
-			return err
+		var l ledgerData
+		for line := range bytes.Lines(raw) {
+			if err := l.add(line); err == badIdentity {
+				unreadable[schedcheck.CodexTask]++
+			} else if err != nil {
+				return err
+			}
 		}
-		schedcheck.Settle(codex, work)
+		l.settle(codex, false)
 	}
 	sessions := claude
 	for _, s := range codex {

@@ -62,7 +62,11 @@ func observe(raw []byte, info fs.FileInfo, claude bool, first string, o options)
 	if claude && !ok {
 		return observation{}, nil
 	}
-	s.Session = ""
+	if claude {
+		s.Session = ""
+	} else {
+		s.Session = fingerprint(s.Session)
+	}
 	if s.Item != "" {
 		s.Item = fingerprint(s.Item)
 	}
@@ -181,31 +185,32 @@ func (j *journal) gather(o options, names []string, from time.Time, c schedcheck
 			lost[dayKey{date(s.At), s.Task}] += v.Skipped
 		}
 		if !claude {
+			if !v.BadAt.IsZero() {
+				s.Session = ""
+			}
 			codex = append(codex, s)
 		} else if !s.At.Before(from) && s.Task != schedcheck.CodexTask && slices.Contains(names, s.Task) {
 			runs = append(runs, s)
 		}
 	}
 	if o.codex != "" {
-		raw, e := j.readHistory(filepath.Join(filepath.Dir(c.Folder()), "phase2-codex-runs.jsonl"), &j.Ledger, o.now)
+		raw, e := j.readHistory(filepath.Join(filepath.Dir(c.Folder()), ledgerName), &j.Ledger, o.now)
 		if e != nil {
 			return nil, nil, nil, n, e
 		}
-		var work []schedcheck.Work
+		var l ledgerData
 		j.BadLedger = 0
 		previous := j.LedgerIssues
 		j.LedgerIssues = issues{}
 		lineNo := 0
 		for line := range bytes.Lines(raw) {
 			lineNo++
-			entries, err := schedcheck.Ledger(bytes.NewReader(line))
+			err := l.add(line)
 			var stamp struct {
-				At           time.Time
-				Model, Event string
+				At time.Time
 			}
 			decode := json.Unmarshal(line, &stamp)
-			badStart := stamp.Model == "Codex" && stamp.Event == "start" && (len(entries) != 1 || strings.TrimSpace(entries[0].Item) == "")
-			if err != nil || badStart || decode != nil && len(bytes.TrimSpace(line)) > 0 {
+			if err != nil || decode != nil && len(bytes.TrimSpace(line)) > 0 {
 				j.BadLedger++
 				day := ""
 				if !stamp.At.IsZero() {
@@ -214,14 +219,8 @@ func (j *journal) gather(o options, names []string, from time.Time, c schedcheck
 				j.LedgerIssues.record(previous, lineNo, line, day, o.now)
 				continue
 			}
-			work = append(work, entries...)
 		}
-		for i := range work {
-			if strings.TrimSpace(work[i].Item) != "" {
-				work[i].Item = fingerprint(work[i].Item)
-			}
-		}
-		schedcheck.Settle(codex, work)
+		l.settle(codex, true)
 		for _, s := range codex {
 			if s.Task == schedcheck.CodexTask && !s.At.Before(from) {
 				runs = append(runs, s)
@@ -285,7 +284,7 @@ func readCopies(files []copyFile, first string, o options, old observation) (obs
 	for _, f := range plain {
 		// Re-read older caches that may have stale task, damage or interval data.
 		version := "3:" + fingerprint([]any{f.info.Size(), f.info.ModTime().UnixNano()})
-		if len(files) == 1 && old.Version == version {
+		if len(files) == 1 && old.Version == version && (f.claude || old.Run.At.IsZero() || old.Run.Session != "") {
 			return old, 0
 		}
 		reads++

@@ -1,0 +1,265 @@
+package main
+
+import (
+	"ai-org/native/extensions/schedcheck"
+	"bytes"
+	"encoding/json"
+	"errors"
+	"flag"
+	"io"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"time"
+)
+
+const ledgerName = "phase2-codex-runs.jsonl"
+
+var ledgerCase = regexp.MustCompile(`^case-[0-9a-f]{32}$`)
+var ledgerItem = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
+var badIdentity = errors.New("invalid identified ledger event")
+var invalidEntry = errors.New("invalid Codex ledger entry")
+
+type entry struct {
+	Model   string    `json:"model"`
+	Event   string    `json:"event"`
+	Session string    `json:"session_id"`
+	At      time.Time `json:"at"`
+	Case    string    `json:"case"`
+	Item    string    `json:"item,omitempty"`
+	Reason  string    `json:"reason,omitempty"`
+	Day     string    `json:"day,omitempty"`
+	Minutes *float64  `json:"minutes,omitempty"`
+}
+
+func (e entry) valid() bool {
+	if e.Model != "Codex" || !uuid.MatchString(e.Session) || !ledgerCase.MatchString(e.Case) || e.At.IsZero() {
+		return false
+	}
+	if e.Day != "" && e.Day != date(e.At) || e.Minutes != nil && (e.Event != "end" || *e.Minutes < 0) {
+		return false
+	}
+	switch e.Event {
+	case "start", "end":
+		return ledgerItem.MatchString(e.Item) && e.Reason == ""
+	case "wait":
+		return e.Item == "" && (e.Reason == "busy" || e.Reason == "quota" || e.Reason == "no_work" || e.Reason == "hold")
+	case "stop", "decision":
+		return e.Item == "" && e.Reason == ""
+	}
+	return false
+}
+
+// One standalone outcome, or a start followed by its matching end.
+func sequence(rows []entry) bool {
+	if len(rows) == 0 || len(rows) > 2 || !rows[0].valid() || rows[0].Event == "end" {
+		return false
+	}
+	if len(rows) == 1 {
+		return true
+	}
+	a, b := rows[0], rows[1]
+	return (b.Minutes == nil || *b.Minutes == b.At.Sub(a.At).Minutes()) && b.valid() && a.Event == "start" && b.Event == "end" && a.Case == b.Case && a.Item == b.Item && !b.At.Before(a.At)
+}
+
+type ledgerData struct {
+	legacy []schedcheck.Work
+	groups map[string][]entry
+}
+
+// Never let an explicit but unusable ID fall back to temporal matching.
+func (l *ledgerData) add(line []byte) error {
+	old, err := schedcheck.Ledger(bytes.NewReader(line))
+	if len(bytes.TrimSpace(line)) == 0 {
+		return nil
+	}
+	var fields map[string]json.RawMessage
+	if json.Unmarshal(line, &fields) != nil || fields == nil {
+		return invalidEntry
+	}
+	var e entry
+	decode := json.Unmarshal(line, &e)
+	// Extract the key independently: an invalid time can stop struct decoding before the ID.
+	var key string
+	keyed := false
+	for k := range fields {
+		if strings.EqualFold(k, "session_id") {
+			keyed = true
+			_ = json.Unmarshal(fields[k], &key)
+		}
+	}
+	if keyed {
+		if l.groups == nil {
+			l.groups = map[string][]entry{}
+		}
+		d := json.NewDecoder(bytes.NewReader(line))
+		d.DisallowUnknownFields()
+		if err != nil || decode != nil || d.Decode(&e) != nil || !e.valid() {
+			err = badIdentity
+			e.Event = ""
+		}
+		l.groups[key] = append(l.groups[key], e)
+		return err
+	}
+	if e.Model == "Codex" && (e.Event == "wait" || e.Event == "stop" || e.Event == "decision") {
+		return badIdentity
+	}
+	if err != nil || e.Model == "Codex" && e.Event == "start" && (len(old) != 1 || strings.TrimSpace(old[0].Item) == "") {
+		return invalidEntry
+	}
+	l.legacy = append(l.legacy, old...)
+	return nil
+}
+
+func (l ledgerData) settle(all []schedcheck.Session, daily bool) {
+	if daily {
+		for i, w := range l.legacy {
+			l.legacy[i].Item = fingerprint(w.Item)
+		}
+	}
+	schedcheck.Settle(all, l.legacy)
+	counts := map[string]int{}
+	for _, s := range all {
+		counts[s.Session]++
+	}
+	groups := map[string][]entry{}
+	for key, rows := range l.groups {
+		if daily {
+			key = fingerprint(key)
+		}
+		groups[key] = rows
+	}
+	for i := range all {
+		s := &all[i]
+		rows, ok := groups[s.Session]
+		if !ok || s.Task != schedcheck.CodexTask {
+			continue
+		}
+		conflict := s.Outcome != ""
+		s.Outcome, s.Item, s.Shown = "", "", time.Time{}
+		if conflict || counts[s.Session] != 1 || !sequence(rows) || rows[0].At.Before(s.At) || rows[len(rows)-1].At.After(s.End) {
+			continue
+		}
+		e := rows[0]
+		s.Shown = e.At
+		switch e.Event {
+		case "start":
+			s.Outcome, s.Item = schedcheck.Go, e.Item
+			if daily {
+				s.Item = fingerprint(e.Item)
+			}
+		case "wait":
+			s.Outcome = schedcheck.Wait
+		case "stop", "decision":
+			s.Outcome = schedcheck.Hold
+		}
+	}
+}
+
+func record(args []string, now time.Time) error {
+	f := flag.NewFlagSet("record", flag.ContinueOnError)
+	f.SetOutput(io.Discard)
+	config := f.String("config", "", "turn config")
+	home := f.String("codex", "", "Codex home")
+	task := f.String("codex-task", "", "automation ID")
+	e := entry{Model: "Codex", Session: os.Getenv("CODEX_THREAD_ID"), At: now, Day: date(now)}
+	f.StringVar(&e.Case, "case", "", "case ID")
+	f.StringVar(&e.Event, "event", "", "start, end, wait, stop or decision")
+	f.StringVar(&e.Item, "item", "", "work item")
+	f.StringVar(&e.Reason, "reason", "", "busy, quota, no_work or hold")
+	if f.Parse(args) != nil || f.NArg() != 0 || !e.valid() || *config == "" || *home == "" || !uuid.MatchString(*task) {
+		return invalidEntry
+	}
+	if os.Getenv("CODEX_SESSION_ID") != e.Session {
+		return invalidEntry
+	}
+	c, err := schedcheck.ReadConfig(*config)
+	if err != nil {
+		return err
+	}
+	var match string
+	err = filepath.WalkDir(filepath.Join(*home, "sessions"), func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.Type().IsRegular() && strings.HasSuffix(d.Name(), "-"+e.Session+".jsonl") {
+			if match != "" {
+				return errors.New("ambiguous conversation")
+			}
+			match = path
+		}
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	if match == "" {
+		return errors.New("missing conversation")
+	}
+	h, err := os.Open(match)
+	if err != nil {
+		return err
+	}
+	defer h.Close()
+	a, by, _, err := schedcheck.CodexRun(h)
+	if err != nil || by != *task || a.Session != e.Session || now.Before(a.At) {
+		return errors.New("unverified scheduled conversation")
+	}
+	return appendEntry(filepath.Join(filepath.Dir(c.Folder()), ledgerName), e, a.At)
+}
+
+func appendEntry(path string, e entry, began time.Time) error {
+	lock, err := lockDaily(path + ".lock")
+	if err != nil {
+		return err
+	}
+	defer lock.Close()
+	f, err := os.OpenFile(path, os.O_RDWR|os.O_APPEND, 0600)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	raw, err := io.ReadAll(f)
+	if err != nil {
+		return err
+	}
+	if len(raw) == 0 || raw[len(raw)-1] != '\n' {
+		return errors.New("empty or incomplete ledger")
+	}
+	var l ledgerData
+	for line := range bytes.Lines(raw) {
+		var row entry
+		if l.add(line) != nil || json.Unmarshal(line, &row) != nil || row.At.IsZero() || row.Model == "" || row.Event == "" {
+			return invalidEntry
+		}
+		if row.Session == "" && (row.Event != "start" && row.Event != "end" || strings.TrimSpace(row.Item) == "") {
+			return invalidEntry
+		}
+	}
+	for _, events := range l.groups {
+		if !sequence(events) {
+			return invalidEntry
+		}
+	}
+	rows := l.groups[e.Session]
+	if !sequence(append(rows, e)) || e.At.Before(began) {
+		return errors.New("duplicate or inconsistent ledger event")
+	}
+	if e.Event == "end" {
+		if rows[0].At.Before(began) {
+			return invalidEntry
+		}
+		minutes := e.At.Sub(rows[0].At).Minutes()
+		e.Minutes = &minutes
+	}
+	data, err := json.Marshal(e)
+	if err != nil {
+		return err
+	}
+	if _, err = f.Write(append(data, '\n')); err != nil {
+		return err
+	}
+	return f.Sync()
+}

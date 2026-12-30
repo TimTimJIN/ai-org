@@ -549,8 +549,8 @@ func CodexRun(r io.Reader) (a Actual, by string, doubt time.Time, err error) {
 		if err := json.Unmarshal(line, &o); err != nil {
 			return false, err
 		}
-		if o.Type == "session_meta" && a.Session == "" {
-			if o.Payload.Id == "" || o.Timestamp.IsZero() {
+		if o.Type == "session_meta" {
+			if a.Session != "" || o.Payload.Id == "" || o.Timestamp.IsZero() {
 				return false, errRecord
 			}
 			a = Actual{Task: CodexTask, Session: string(o.Payload.Id), At: o.Timestamp}
