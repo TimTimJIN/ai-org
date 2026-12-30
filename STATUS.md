@@ -1,5 +1,9 @@
 # ai-org 開発状況
 
+更新: 2026-12-30 18:58（③ Codex 台帳の初回レビュー対応、実装 Codex relay dffa、ad0f09c 上でコミット待ち）
+待機・停止・判断待ち後の開始を残し GO。旧開始との重なり・複数候補は不明。2回目の開始以降を除外し、旧キャッシュ再読。重複メタ、保持者の読み取り、旧行の型、未対応ID件数、2分上限、項目範囲、停止・復旧手順と判定表を修正。案件 outputs/daily/codex-ledger-proposal.md は未反映。
+修正前に3試験で再現。変更後は cmd/schedcheck と extensions/schedcheck の Go 試験合格。登録済み daily.json の写しで235ファイル再読、入力元と12/26〜29の全日別記録一致。保持者名のみで本人認証なし。停止中の予定の環境変数は未検証。本番・legacy.sha256 は未変更。Claude Code のレビュー待ち（中継 20261230-184918-dffa）。送信せず。
+
 更新: 2026-12-30 18:40（③ Codex の台帳の記録、実装 Codex relay ac21、コミットと検証 Claude Code ai-org fdcc43bb。候補 9bbd2af、レビュー待ち）
 schedcheck record が環境変数2種・session_meta・予定IDを照合し、作業開始・終了・待機・停止・判断待ちを排他追記。report と daily は会話IDで照合し、旧行の時刻照合と日次の入力設定を維持。指示案は案件 outputs/daily/codex-ledger-proposal.md。停止中の定期実行の環境変数は未確認。編集権なしの待機記録も含め運用は利用者承認待ち。
 旧キャッシュ移行試験は修正前に失敗、修正後は cmd/schedcheck と extensions/schedcheck の Go 試験合格。実台帳の一時コピーで208行を保ち待機1行追記。本番設定・台帳・使用版と legacy.sha256 は未変更。Claude Code のレビュー待ち（中継 20261230-182922-ac21）。依頼に従い送信なし。
@@ -52,10 +56,3 @@ schedcheck に daily・pending・markdown・posted を追加。report の集計�
 Claude 重大1・2と軽微1・4：Python・Go で既知の通知だけを除き、利用者の本文、別ターン、中断は旧依頼を無効化。通知前の未確定分だけ破棄。今回の ID と正規の末尾の印がある最新の完了返答を、通知や印なしの後続返答から保護。新しい指示や中断を優先し、旧依頼の確定分も無効化。質問回答は同じターンの続き。軽微2・3と Gemini 14:28 の重大3件：案件 outputs/release-prep/plan.md にビルド順、復旧時の排他と再実行、再停止・復元、実AI初回1件を記載。ハッシュは旧候補。配備・実機試験なし。
 実記録を更新順に全 JSONL（Claude 690、Codex 223、各ファイルの最初の user より後、各走査1分以内）で集計。Claude は道具結果14698、メタ140（通知由来1を含む）、要約40、タスク通知276、通知由来 relay 4、リマインダー2個＋関連会話イベント164、3個＋同イベント8。中断12・コマンド2・human のリマインダー付き48は利用者側。Codex は AGENTS 単独13・環境併記1、環境単独13、質問回答48。同じ turn_id に通常文もあるため一律除外しない。
 5c00 で一括・分割読み取りの失敗を Python・Go で修正前に再現。修正後は指定 Python 4モジュール133件、Go ./extensions/relay 合格（試験プロセス限定 RemoteSigned、一時キャッシュ）。前回 0c92 は修正前に Python・Go 各12例の失敗を確認。指定 Python 4モジュール132件合格（初回7件失敗、試験子プロセス限定 RemoteSigned で再試験）、Go ./extensions/relay 合格。一時キャッシュ使用。次は差分確認とコミット、照合値更新、全体検証、独立再レビュー。使用版 rc.22 維持。
-
-更新: 2026-12-30 14:22（実装 Codex relay 9242、コミットと検証 Claude Code ai-org fdcc43bb。候補 0ae22df、レビュー待ち）
-
-新しい候補は 0ae22dfd5edff5600281b9858f36408adfe4676e（修正本体は 63079d0）。Python の全試験に合格し照合値を更新。レビュー原文は案件 outputs/release-prep の claude-review-5.md と gemini-review-5.txt。
-f7ab0a7（修正本体6ca79a1、HEAD bb227ba）の全体検証合格（928件、スキップ29）。Claude・Gemini とも要修正。今回の変更は未コミット。Claude Code のレビュー待ち（中継 20261230-141216-9242）。
-A は案件 outputs/release-prep/plan.md に予約用GUI版と手動版、lead、切替・復旧前後の停止と保留の照合を明記。f7ab0a7 の実行物2本で隔離試験12件合格。B は自動通知後の依頼維持、対象記録の行追加による待ち時間延長、未発見時の一度の案内を実装。
-修正前に追加3試験で再現。修正後は relay の指定4モジュール130件合格（既定ではPS1の7件が拒否、子プロセスのみRemoteSignedで再試験、終了後全スコープ元値一致）。実画面・本番切替と復旧は未検証。次は所有者環境で照合値更新・コミット・全体検証・独立再レビュー。配備不可。

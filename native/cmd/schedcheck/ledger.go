@@ -18,7 +18,7 @@ import (
 const ledgerName = "phase2-codex-runs.jsonl"
 
 var ledgerCase = regexp.MustCompile(`^case-[0-9a-f]{32}$`)
-var ledgerItem = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
+var ledgerItem = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._〜-]{0,63}$`)
 var badIdentity = errors.New("invalid identified ledger event")
 var invalidEntry = errors.New("invalid Codex ledger entry")
 
@@ -52,16 +52,43 @@ func (e entry) valid() bool {
 	return false
 }
 
-// One standalone outcome, or a start followed by its matching end.
+// A single non-work observation may precede work, even on another case.
 func sequence(rows []entry) bool {
-	if len(rows) == 0 || len(rows) > 2 || !rows[0].valid() || rows[0].Event == "end" {
+	if len(rows) == 0 || !rows[0].valid() || rows[0].Event == "end" {
+		return false
+	}
+	if len(rows) == 1 {
+		return true
+	}
+	if rows[0].Event != "start" {
+		if rows[1].At.Before(rows[0].At) || rows[1].Event != "start" {
+			return false
+		}
+		rows = rows[1:]
+	}
+	if !rows[0].valid() || len(rows) > 2 {
 		return false
 	}
 	if len(rows) == 1 {
 		return true
 	}
 	a, b := rows[0], rows[1]
-	return (b.Minutes == nil || *b.Minutes == b.At.Sub(a.At).Minutes()) && b.valid() && a.Event == "start" && b.Event == "end" && a.Case == b.Case && a.Item == b.Item && !b.At.Before(a.At)
+	return b.valid() && b.Event == "end" && a.Case == b.Case && a.Item == b.Item && !b.At.Before(a.At) && (b.Minutes == nil || *b.Minutes == b.At.Sub(a.At).Minutes())
+}
+
+// Keep only the chronological prefix before a subsequent turn. A clock
+// reversal makes it impossible to trust that split.
+func runRows(rows []entry, s schedcheck.Session) []entry {
+	n := len(rows)
+	for i, e := range rows {
+		if e.At.IsZero() || i > 0 && e.At.Before(rows[i-1].At) {
+			return nil
+		}
+		if !s.Cutoff.IsZero() && !e.At.Before(s.Cutoff) && i < n {
+			n = i
+		}
+	}
+	return rows[:n]
 }
 
 type ledgerData struct {
@@ -103,6 +130,13 @@ func (l *ledgerData) add(line []byte) error {
 		l.groups[key] = append(l.groups[key], e)
 		return err
 	}
+	var legacy struct {
+		Model, Event string
+		At           time.Time
+	}
+	if json.Unmarshal(line, &legacy) != nil {
+		return invalidEntry
+	}
 	if e.Model == "Codex" && (e.Event == "wait" || e.Event == "stop" || e.Event == "decision") {
 		return badIdentity
 	}
@@ -113,13 +147,13 @@ func (l *ledgerData) add(line []byte) error {
 	return nil
 }
 
-func (l ledgerData) settle(all []schedcheck.Session, daily bool) {
+func (l ledgerData) settle(all []schedcheck.Session, daily bool) (unmatched int) {
 	if daily {
 		for i, w := range l.legacy {
 			l.legacy[i].Item = fingerprint(w.Item)
 		}
 	}
-	schedcheck.Settle(all, l.legacy)
+	overlaps := schedcheck.Settle(all, l.legacy)
 	counts := map[string]int{}
 	for _, s := range all {
 		counts[s.Session]++
@@ -129,6 +163,13 @@ func (l ledgerData) settle(all []schedcheck.Session, daily bool) {
 		if daily {
 			key = fingerprint(key)
 		}
+		if counts[key] == 0 {
+			for _, e := range rows {
+				if e.valid() {
+					unmatched++
+				}
+			}
+		}
 		groups[key] = rows
 	}
 	for i := range all {
@@ -137,12 +178,22 @@ func (l ledgerData) settle(all []schedcheck.Session, daily bool) {
 		if !ok || s.Task != schedcheck.CodexTask {
 			continue
 		}
-		conflict := s.Outcome != ""
+		rows = runRows(rows, *s)
+		if rows != nil && len(rows) == 0 {
+			continue
+		}
+		conflict := overlaps[i] != 0
 		s.Outcome, s.Item, s.Shown = "", "", time.Time{}
 		if conflict || counts[s.Session] != 1 || !sequence(rows) || rows[0].At.Before(s.At) || rows[len(rows)-1].At.After(s.End) {
 			continue
 		}
 		e := rows[0]
+		if len(rows) > 1 && rows[1].Event == "start" {
+			e = rows[1]
+		}
+		if e.Event != "start" && !s.Timely(e.At) {
+			continue
+		}
 		s.Shown = e.At
 		switch e.Event {
 		case "start":
@@ -156,6 +207,7 @@ func (l ledgerData) settle(all []schedcheck.Session, daily bool) {
 			s.Outcome = schedcheck.Hold
 		}
 	}
+	return unmatched
 }
 
 func record(args []string, now time.Time) error {
@@ -204,8 +256,11 @@ func record(args []string, now time.Time) error {
 	}
 	defer h.Close()
 	a, by, _, err := schedcheck.CodexRun(h)
-	if err != nil || by != *task || a.Session != e.Session || now.Before(a.At) {
+	if err != nil || !a.Cutoff.IsZero() || by != *task || a.Session != e.Session || now.Before(a.At) {
 		return errors.New("unverified scheduled conversation")
+	}
+	if (e.Event == "start" || e.Event == "end") && !codexOwner(c.Data, e.Case) {
+		return errors.New("active Codex owner required")
 	}
 	return appendEntry(filepath.Join(filepath.Dir(c.Folder()), ledgerName), e, a.At)
 }
@@ -244,14 +299,11 @@ func appendEntry(path string, e entry, began time.Time) error {
 		}
 	}
 	rows := l.groups[e.Session]
-	if !sequence(append(rows, e)) || e.At.Before(began) {
+	if !sequence(append(rows, e)) || e.At.Before(began) || len(rows) > 0 && rows[0].At.Before(began) {
 		return errors.New("duplicate or inconsistent ledger event")
 	}
 	if e.Event == "end" {
-		if rows[0].At.Before(began) {
-			return invalidEntry
-		}
-		minutes := e.At.Sub(rows[0].At).Minutes()
+		minutes := e.At.Sub(rows[len(rows)-1].At).Minutes()
 		e.Minutes = &minutes
 	}
 	data, err := json.Marshal(e)

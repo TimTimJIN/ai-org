@@ -132,10 +132,11 @@ func geminiOpen() (bool, error) {
 }
 
 type result struct {
-	Since    *time.Time            `json:"compared_since"`
-	Health   schedcheck.Health     `json:"health"`
-	Compared []schedcheck.Compared `json:"compared"`
-	Daily    schedcheck.Daily      `json:"daily"`
+	Unmatched int                   `json:"unmatched_ledger_rows"`
+	Since     *time.Time            `json:"compared_since"`
+	Health    schedcheck.Health     `json:"health"`
+	Compared  []schedcheck.Compared `json:"compared"`
+	Daily     schedcheck.Daily      `json:"daily"`
 	// SkippedLines had no usable count of tokens. They change only the totals.
 	SkippedLines int `json:"skipped_token_lines"`
 	SkippedLog   int `json:"skipped_run_log_lines"`
@@ -224,7 +225,7 @@ func report(c schedcheck.Config, o options, out io.Writer) error {
 				return err
 			}
 		}
-		l.settle(codex, false)
+		r.Unmatched = l.settle(codex, false)
 	}
 	sessions := claude
 	for _, s := range codex {

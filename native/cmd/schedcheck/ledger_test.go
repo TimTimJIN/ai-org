@@ -112,6 +112,8 @@ func TestRecordAndReport(t *testing.T) {
 		call(false, "stop")
 	}
 	put(t, path, legacy, at)
+	call(false, "start", "-item", "P2")
+	prepareOwner(t, c.Data)
 	call(true, "start", "-item", "P2")
 	call(false, "start", "-item", "P2")
 	call(false, "wait", "-reason", "busy")
@@ -147,7 +149,13 @@ func TestRecordAndReport(t *testing.T) {
 		if made(t, c, o).Compared[1].Pairs["UNKNOWN>"+want] != 1 {
 			t.Fatal(event)
 		}
+		call(true, "start", "-item", "P2-48〜50")
+		call(true, "end", "-item", "P2-48〜50")
+		check(1, 1)
 	}
+	put(t, session, codexLog(other, target, at)+userStart(at.Add(time.Second)), at)
+	put(t, path, legacy, at)
+	call(false, "stop")
 	put(t, session, codexLog(other, target, at)+codexLog(other, target, at), at)
 	put(t, path, legacy, at)
 	call(false, "stop")
@@ -181,5 +189,181 @@ func TestIdentifiedConflicts(t *testing.T) {
 	ledgerData{groups: map[string][]entry{other: {a}}}.settle(runs, false)
 	if runs[0].Outcome != "" || runs[1].Outcome != "" {
 		t.Fatal("repeated session")
+	}
+}
+
+func userStart(at time.Time) string {
+	return fmt.Sprintf(`{"type":"event_msg","timestamp":%q,"payload":{"type":"task_started","turn_attribution":{"turn_trigger":"composer"}}}`+"\n", at.Format(time.RFC3339Nano))
+}
+
+func TestRunSequences(t *testing.T) {
+	at := time.Now()
+	base := schedcheck.Session{Actual: schedcheck.Actual{Task: schedcheck.CodexTask, Session: other, At: at}, End: at.Add(time.Hour)}
+	events := map[byte]string{'S': "start", 'E': "end", 'W': "wait", 'H': "stop", 'D': "decision"}
+	want := map[string]string{"S": "GO", "SE": "GO", "W": "WAIT", "H": "HOLD", "D": "HOLD"}
+	for _, prefix := range []string{"W", "H", "D"} {
+		want[prefix+"S"] = "GO"
+		want[prefix+"SE"] = "GO"
+	}
+	var visit func(string, []entry)
+	visit = func(key string, rows []entry) {
+		runs := []schedcheck.Session{base}
+		l := ledgerData{groups: map[string][]entry{other: rows}}
+		l.settle(runs, false)
+		if runs[0].Outcome != want[key] || sequence(rows) != (want[key] != "") {
+			t.Errorf("%s: %s", key, runs[0].Outcome)
+		}
+		if len(key) == 3 {
+			return
+		}
+		for k, event := range events {
+			e := entry{Model: "Codex", Session: other, Case: id, At: at.Add(time.Duration(len(key)) * time.Second), Event: event}
+			switch k {
+			case 'S', 'E':
+				e.Item = "P2"
+			case 'W':
+				e.Reason = "busy"
+			}
+			visit(key+string(k), append(rows, e))
+		}
+	}
+	visit("", nil)
+	for _, event := range []string{"wait", "stop", "decision"} {
+		e := entry{Model: "Codex", Session: other, Case: id, At: at, Event: event}
+		if event == "wait" {
+			e.Reason = "busy"
+		}
+		for _, delay := range []time.Duration{0, 2 * time.Minute, 2*time.Minute + 1} {
+			e.At = at.Add(delay)
+			runs := []schedcheck.Session{base}
+			l := ledgerData{groups: map[string][]entry{other: {e}}}
+			l.settle(runs, false)
+			if (runs[0].Outcome != "") != (delay <= 2*time.Minute) {
+				t.Error(event, delay)
+			}
+			runs = []schedcheck.Session{base, {Actual: schedcheck.Actual{At: at}, End: base.End}}
+			l.legacy = []schedcheck.Work{{Item: "old", Start: at}}
+			l.settle(runs, false)
+			if runs[0].Outcome != "" {
+				t.Error("ambiguous legacy", event)
+			}
+		}
+	}
+}
+
+func TestSecondTurn(t *testing.T) {
+	at := time.Now()
+	cut := at.Add(time.Minute)
+	log := codexLog(other, target, at)
+	for _, suffix := range []string{userStart(at.Add(-1)), userStart(cut) + userStart(at), strings.Split(log, "\n")[0] + "\n"} {
+		a, by, _, err := schedcheck.CodexRun(strings.NewReader(log + suffix))
+		if err != nil || by != "?" || a.Session != other {
+			t.Error("ambiguous", by, err)
+		}
+	}
+	a, by, _, err := schedcheck.CodexRun(strings.NewReader(log + userStart(cut)))
+	if err != nil || by != target {
+		t.Fatal(by, err)
+	}
+	for _, delta := range []time.Duration{-1, 0, 1} {
+		for _, legacy := range []bool{false, true} {
+			stamp := cut.Add(delta)
+			runs := []schedcheck.Session{{Actual: a, End: cut.Add(time.Hour)}}
+			l := ledgerData{}
+			if legacy {
+				l.legacy = []schedcheck.Work{{Item: "old", Start: stamp}}
+			} else {
+				l.groups = map[string][]entry{other: {{Model: "Codex", Session: other, Case: id, Event: "start", At: stamp, Item: "P2"}}}
+			}
+			l.settle(runs, false)
+			if (runs[0].Outcome == "GO") != (delta < 0) {
+				t.Error(delta, legacy)
+			}
+		}
+	}
+}
+
+func TestLedgerBoundaryCache(t *testing.T) {
+	at := time.Now()
+	cut := at.Add(time.Minute)
+	path := filepath.Join(t.TempDir(), "run.jsonl")
+	put(t, path, codexLog(other, target, at)+userStart(cut), at)
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	files := []copyFile{{path, info, false}}
+	opts := options{codexTask: target}
+	v, _ := readCopies(files, "", opts, observation{})
+	v.Run.Cutoff = time.Time{}
+	v.TurnsChecked = false
+	v.Version = "3:" + strings.SplitN(v.Version, ":", 2)[1]
+	v, n := readCopies(files, "", opts, v)
+	if n != 1 || !v.TurnsChecked || !v.Run.Cutoff.Equal(cut) {
+		t.Fatal("stale turn")
+	}
+	v, n = readCopies(files, "", opts, v)
+	if n != 0 || !v.Run.Cutoff.Equal(cut) {
+		t.Fatal("cache")
+	}
+	v.Run.End = cut.Add(time.Hour)
+	wait := entry{Model: "Codex", Event: "wait", Session: other, At: at, Case: id, Reason: "busy"}
+	start := entry{Model: "Codex", Event: "start", Session: other, At: cut, Case: id, Item: "P2"}
+	for _, x := range []struct {
+		rows []entry
+		want string
+	}{
+		{[]entry{wait, start}, "WAIT"}, {[]entry{start, wait}, ""}, {[]entry{start}, ""},
+	} {
+		runs := []schedcheck.Session{v.Run}
+		l := ledgerData{groups: map[string][]entry{other: x.rows}, legacy: []schedcheck.Work{{Item: "manual", Start: cut}}}
+		if l.settle(runs, true) != 0 || runs[0].Outcome != x.want {
+			t.Error(x, runs)
+		}
+	}
+	var l ledgerData
+	for _, bad := range []string{`{"model":5,"event":"start"}`, `{"model":"Codex","event":5}`} {
+		if l.add([]byte(bad)) == nil {
+			t.Error(bad)
+		}
+	}
+	l.groups = map[string][]entry{other: {wait, start}}
+	if l.settle(nil, true) != 2 || l.settle(nil, false) != 2 {
+		t.Error("missing ID count")
+	}
+}
+
+func TestResumeDuration(t *testing.T) {
+	at := time.Now().Round(0)
+	path := filepath.Join(t.TempDir(), ledgerName)
+	put(t, path, `{"model":"Codex","event":"end","item":"old","at":"2026-01-01T00:00:00Z"}`+"\n", at)
+	wait := entry{Model: "Codex", Event: "wait", Session: other, At: at, Case: id, Reason: "busy"}
+	start := entry{Model: "Codex", Event: "start", Session: other, At: at.Add(time.Minute), Case: "case-11111111111111111111111111111111", Item: "P2"}
+	end := start
+	end.Event = "end"
+	end.At = end.At.Add(time.Minute)
+	for _, e := range []entry{wait, start, end} {
+		if err := appendEntry(path, e, at); err != nil {
+			t.Fatal(err)
+		}
+	}
+	data, err := os.ReadFile(path)
+	if err != nil || !bytes.Contains(data, []byte(`"minutes":1`)) {
+		t.Fatal("wrong work duration", err)
+	}
+}
+
+func TestLegacyOverlap(t *testing.T) {
+	at := time.Now()
+	work := []schedcheck.Work{{Item: "first", Start: at}, {Item: "second", Start: at.Add(time.Second)}}
+	for _, parallel := range []bool{false, true} {
+		runs := []schedcheck.Session{{Actual: schedcheck.Actual{Task: schedcheck.CodexTask, At: at}, End: at.Add(time.Minute)}}
+		if parallel {
+			runs = append(runs, schedcheck.Session{Actual: schedcheck.Actual{At: work[1].Start}, End: runs[0].End})
+		}
+		schedcheck.Settle(runs, work)
+		if runs[0].Outcome != "" {
+			t.Error("multiple possible starts", parallel)
+		}
 	}
 }

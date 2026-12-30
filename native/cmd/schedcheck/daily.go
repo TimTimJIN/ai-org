@@ -16,6 +16,7 @@ import (
 )
 
 type journal struct {
+	Unmatched     int         `json:"unmatched_ledger_rows,omitempty"`
 	FirstPrevious []int       `json:"first_previous,omitempty"`
 	ScanDay       string      `json:"scan_day,omitempty"`
 	ClaudeGaps    int         `json:"claude_gaps,omitempty"`
@@ -144,7 +145,7 @@ func dailyCommand(args []string, out io.Writer, now time.Time) error {
 		if e = saveJournal(path, j, os.Rename); e != nil {
 			return e
 		}
-		_, e = fmt.Fprintf(out, "集計 %d日、再読込 %dファイル、ログ不正行 日付あり %d・日付不明 %d、台帳不正行 %d", len(j.Days), count, j.Dated, j.Unknown, j.BadLedger)
+		_, e = fmt.Fprintf(out, "集計 %d日、再読込 %dファイル、ログ不正行 日付あり %d・日付不明 %d、台帳不正行 %d、会話不一致 %d", len(j.Days), count, j.Dated, j.Unknown, j.BadLedger, j.Unmatched)
 		if e == nil {
 			_, e = fmt.Fprintf(out, "、読めなかった範囲 Claude %d・Codex %d", j.ClaudeGaps, j.CodexGaps)
 		}

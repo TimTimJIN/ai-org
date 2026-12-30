@@ -20,15 +20,17 @@ import (
 
 // No raw paths, conversation identifiers or item names survive parsing.
 type observation struct {
-	Damaged  *prefixMark `json:",omitempty"` // Last trusted prefix, independent of the current copy.
-	Claude   bool        `json:",omitempty"`
-	Mark     *prefixMark `json:",omitempty"`
-	Modified *time.Time  `json:",omitempty"`
-	Packed   bool        `json:",omitempty"`
-	Version  string
-	Run      schedcheck.Session
-	BadAt    time.Time
-	Skipped  int
+	// Survives packing, which clears Version. Older entries lack the turn check.
+	TurnsChecked bool        `json:",omitempty"`
+	Damaged      *prefixMark `json:",omitempty"` // Last trusted prefix, independent of the current copy.
+	Claude       bool        `json:",omitempty"`
+	Mark         *prefixMark `json:",omitempty"`
+	Modified     *time.Time  `json:",omitempty"`
+	Packed       bool        `json:",omitempty"`
+	Version      string
+	Run          schedcheck.Session
+	BadAt        time.Time
+	Skipped      int
 }
 type dayKey struct{ day, task string }
 
@@ -65,6 +67,7 @@ func observe(raw []byte, info fs.FileInfo, claude bool, first string, o options)
 	if claude {
 		s.Session = ""
 	} else {
+		v.TurnsChecked = true
 		s.Session = fingerprint(s.Session)
 	}
 	if s.Item != "" {
@@ -185,7 +188,9 @@ func (j *journal) gather(o options, names []string, from time.Time, c schedcheck
 			lost[dayKey{date(s.At), s.Task}] += v.Skipped
 		}
 		if !claude {
-			if !v.BadAt.IsZero() {
+			if !v.TurnsChecked || !v.BadAt.IsZero() {
+				// Retain the interval as a competitor, but never assign a legacy start.
+				s.Cutoff = s.At
 				s.Session = ""
 			}
 			codex = append(codex, s)
@@ -220,7 +225,7 @@ func (j *journal) gather(o options, names []string, from time.Time, c schedcheck
 				continue
 			}
 		}
-		l.settle(codex, true)
+		j.Unmatched = l.settle(codex, true)
 		for _, s := range codex {
 			if s.Task == schedcheck.CodexTask && !s.At.Before(from) {
 				runs = append(runs, s)
@@ -283,7 +288,11 @@ func readCopies(files []copyFile, first string, o options, old observation) (obs
 	reads := 0
 	for _, f := range plain {
 		// Re-read older caches that may have stale task, damage or interval data.
-		version := "3:" + fingerprint([]any{f.info.Size(), f.info.ModTime().UnixNano()})
+		prefix := "3:"
+		if !f.claude {
+			prefix = "4:"
+		}
+		version := prefix + fingerprint([]any{f.info.Size(), f.info.ModTime().UnixNano()})
 		if len(files) == 1 && old.Version == version && (f.claude || old.Run.At.IsZero() || old.Run.Session != "") {
 			return old, 0
 		}
@@ -382,6 +391,7 @@ func readCopy(path string, info fs.FileInfo, claude bool, first string, o option
 	if old.Run.Task != "" && (!trusted.matches(raw) || v.Run.Task != old.Run.Task || old.Damaged != nil && (changed || partial)) {
 		end := v.Run.End
 		v.Run = old.Run
+		v.TurnsChecked = old.TurnsChecked
 		if end.After(v.Run.End) {
 			v.Run.End = end
 		}

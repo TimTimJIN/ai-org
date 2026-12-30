@@ -16,6 +16,7 @@ import (
 type Actual struct {
 	Task, Session, Outcome, Item string
 	At                           time.Time
+	Cutoff                       time.Time `json:",omitzero"` // Second turn, excluded from the scheduled run.
 	Shown                        time.Time // When the record showed the outcome.
 	Running                      bool      // It may still show its outcome.
 }
@@ -526,7 +527,7 @@ var automation = regexp.MustCompile(`(?m)^Automation ID: ([0-9a-f]{8}(?:-[0-9a-f
 func CodexRun(r io.Reader) (a Actual, by string, doubt time.Time, err error) {
 	starts, runs, outputs, strange := 0, 0, 0, false
 	names := map[string]bool{}
-	var began time.Time
+	var began, lastStart, outputAt time.Time
 	mayBe := func(at time.Time) { // The lines need not be in the order of time.
 		if at.After(doubt) {
 			doubt = at
@@ -550,7 +551,12 @@ func CodexRun(r io.Reader) (a Actual, by string, doubt time.Time, err error) {
 			return false, err
 		}
 		if o.Type == "session_meta" {
-			if a.Session != "" || o.Payload.Id == "" || o.Timestamp.IsZero() {
+			if a.Session != "" {
+				strange = true
+				mayBe(o.Timestamp)
+				return true, nil
+			}
+			if o.Payload.Id == "" || o.Timestamp.IsZero() {
 				return false, errRecord
 			}
 			a = Actual{Task: CodexTask, Session: string(o.Payload.Id), At: o.Timestamp}
@@ -560,6 +566,14 @@ func CodexRun(r io.Reader) (a Actual, by string, doubt time.Time, err error) {
 				return false, errRecord
 			}
 			starts++
+			if starts == 2 {
+				a.Cutoff = o.Timestamp
+			}
+			if o.Timestamp.Before(lastStart) || a.Session == "" {
+				strange = true
+				mayBe(lastStart)
+			}
+			lastStart = o.Timestamp
 			by := ""
 			if o.Payload.Turn_attribution != nil {
 				by = string(o.Payload.Turn_attribution.Turn_trigger)
@@ -579,6 +593,10 @@ func CodexRun(r io.Reader) (a Actual, by string, doubt time.Time, err error) {
 				return false, errRecord
 			}
 			outputs++
+			outputAt = o.Timestamp
+			if starts != 1 && (runs > 0 || starts == 0) {
+				strange = true
+			}
 			all, _, err := parts(o.Payload.Output)
 			found := automation.FindAllStringSubmatch(all, -1)
 			// A name that cannot be read may be the one.
@@ -600,6 +618,9 @@ func CodexRun(r io.Reader) (a Actual, by string, doubt time.Time, err error) {
 	}
 	if err != nil {
 		return
+	}
+	if runs > 0 && (outputs == 1 && outputAt.Before(began) || !a.Cutoff.IsZero() && !outputAt.Before(a.Cutoff)) {
+		strange = true
 	}
 	if runs > 0 && (began.Before(a.At) || began.Sub(a.At) > matchTime) {
 		strange = true // The start of the conversation is not the launch.
@@ -638,15 +659,26 @@ func Ledger(r io.Reader) (out []Work, err error) {
 	return
 }
 
-// Settle takes the outcome of the runs of Codex from the ledger, only if a
-// start fits one conversation of all of Codex and nothing else. The ledger does
-// not record a wait, so every other run keeps an unknown outcome.
-func Settle(all []Session, work []Work) {
+// InRun excludes later turns. Their intervals still block ambiguous legacy matches.
+func (s Session) InRun(at time.Time) bool {
+	return !at.Before(s.At) && !at.After(s.End) && (s.Cutoff.IsZero() || at.Before(s.Cutoff))
+}
+
+// Timely uses the same launch window as Claude's non-work outcomes.
+func (a Actual) Timely(at time.Time) bool { return !at.Before(a.At) && at.Sub(a.At) <= matchTime }
+
+// Settle matches legacy starts only. Identified outcomes are resolved separately.
+// Return every in-run overlap, including starts shared with another session.
+func Settle(all []Session, work []Work) []int {
+	overlaps := make([]int, len(all))
 	for _, w := range work {
 		only, may := -1, 0
 		for i, s := range all {
 			if w.Start.Before(s.At) {
 				continue
+			}
+			if s.InRun(w.Start) {
+				overlaps[i]++
 			}
 			if !w.Start.After(s.End) {
 				only = i
@@ -655,8 +687,14 @@ func Settle(all []Session, work []Work) {
 				may++
 			}
 		}
-		if may == 1 && only >= 0 && all[only].Task == CodexTask && strings.TrimSpace(w.Item) != "" {
+		if may == 1 && only >= 0 && all[only].InRun(w.Start) && all[only].Task == CodexTask && strings.TrimSpace(w.Item) != "" {
 			all[only].Outcome, all[only].Item, all[only].Shown = Go, w.Item, w.Start
 		}
 	}
+	for i, n := range overlaps {
+		if n > 1 {
+			all[i].Outcome, all[i].Item, all[i].Shown = "", "", time.Time{}
+		}
+	}
+	return overlaps
 }
