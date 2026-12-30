@@ -1,5 +1,9 @@
 # ai-org 開発状況
 
+更新: 2026-12-30 10:42（Codex ai-org P2-42 起動判定1040）
+
+P2-42（S・未受入）f66c95b。子 outputs/gate_windows_test.go で回収開始記録の作成・書込・同期・模擬回収直後に終了42。再起動後に新規起動へ進む12/12を再現。診断ロック取得後に probe.reservation を確認し、不明・存在時は停止。gate.ps1 -Native <repo>\native 3周合格、4段階×3で初回・再試行とも拒否、記録保持（launch-gate.txt / launch-blocked.txt）。10:41 review-display off、Gemini未依頼、Claude未審査。本体未統合。次は確認直後に回収が始まる競合を共通排他で防ぐ。
+
 更新: 2026-12-30 10:26（Codex ai-org P2-42 回収後1025）
 
 P2-42（S・未受入）9a5824f。子 outputs/session_windows_test.go で模擬回収成功後、C記録前に先行プロセスを終了（73）。3/3で先行側の痕跡1件のみ、後続拒否、両B・started保持。回収前の中断9/9、通常競合3/3も合格。session.ps1 -Native <repo>\native（post-effect-session.txt）。10:25 review-display off、Gemini未依頼、Claude未審査。本体未統合・実回収なし。次は結果不明時に新規起動も止まるか、起動判定と予約記録の接続を確認。
@@ -27,7 +31,3 @@ P2-42（S・未受入）936d0df。子 outputs/gate_windows_test.go で初回の�
 更新: 2026-12-30 08:57（Codex ai-org P2-42 二重0855）
 
 P2-42（S・未受入）e7d2eb1。子 outputs/session_windows_test.go と gate_windows_test.go で模擬回収成功後のC記録失敗を専用エラーで区別。別承認の二重回収6/6を再現し、予約単位の開始記録を排他作成・同期後に回収する試作で書込・同期失敗後各3/3、通常成功後6/6拒否。session.ps1 と gate.ps1 -Native <repo>\native 各3回合格（receipt-before/session/gate.txt）。08:57 review-display off、Gemini未依頼、Claude未審査。本体未統合・実回収なし。次は初回回収にも同じ記録を適用し、開始後の結果不明時に別承認でも停止を維持する試験。
-
-更新: 2026-12-30 08:41（Codex ai-org P2-42 同期0841）
-
-P2-42（S・未受入）5c3040d。子 outputs/session_windows_test.go に模擬回収成功後の消費済みC書込・同期失敗を注入。各3/3で呼出1回、復旧後も再使用・同一パス再発行を拒否。書込失敗はB、同期失敗はC可視（電源断後の永続性未確認）。session.ps1 と gate.ps1 -Native <repo>\native 各3回合格（consume-session.txt、consume-gate.txt）。08:41 review-display off、Gemini未依頼、Claude未審査。本体未統合・実回収なし。次は消費記録失敗を回収失敗と区別し、別承認での二重回収を防ぐ。
