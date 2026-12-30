@@ -1,7 +1,8 @@
 # ai-org 開発状況
 
-更新: 2026-12-30 15:06（実装 Codex relay c92f、コミット待ち）
+更新: 2026-12-30 15:08（実装 Codex relay c92f、コミットと検証 Claude Code ai-org fdcc43bb。候補 6b50360、レビュー待ち）
 
+新しい候補は 6b50360d7e5f148714e53f0b2e4df283dd4e6dba（修正本体は ad9cbd7）。Python の全試験に合格し照合値を更新。
 候補 106de60（修正本体 733afb1、HEAD ae971bc）は全体検証合格（930件、スキップ29）。Claude は要修正（重大1・軽微4）。Gemini も要修正（コード指摘なし、停電・実AI・将来の記録形式が未検証）。
 重大1と軽微1〜4を修正。Python・Go ともターン開始だけで ID 更新、別 ID の終了・中断を無視。次ターン開始後も確定分を保ち、新しい発言（Claude の human queued_command を含む）で破棄。Go の印判定を ID 必須で共通化。README に制限、案件 outputs/release-prep/plan.md に To v0.3.0-rc.24 と個別承認を明記。
 修正前の一時コピーで Python 9件と Go TestConfirmed の失敗を確認。修正後は Python 指定4群135件、Go ./extensions/relay 合格。PowerShell の子プロセスのみ RemoteSigned、終了後に全スコープ Undefined を確認。
