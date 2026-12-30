@@ -190,7 +190,7 @@ class AppRecordsTests(unittest.TestCase):
             with patch("relay.subprocess.run", return_value=SimpleNamespace(stdout=json.dumps(result), stderr="")):
                 with self.assertRaises(RelayStopped if restore_failed else InputNotReady):
                     adapter.powershell({"action": "send"})
-        adapter = self.adapter(None)
+        adapter = self.adapter(None, bounded=True)
         original = adapter.call
         failures = [2]
         def call(request):
@@ -244,12 +244,12 @@ class AppRecordsTests(unittest.TestCase):
                 self.assertEqual(foreground_at, [16, 32, 48] if kind == "chat" else [])
                 self.assertEqual(sum(r["action"] == "send" for r in self.calls), 1)
 
-    def adapter(self, reader, screen_text=REPLY, **options):
+    def adapter(self, reader, screen_text=REPLY, bounded=False, **options):
         self.elapsed, self.calls = 0, []
 
         def call(request):
             self.calls.append(request)
-            return {"ok": True, "text": screen_text}
+            return {"ok": True, "text": screen_text, "bounded": bounded}
 
         def sleep(seconds):
             self.elapsed += seconds
@@ -266,23 +266,41 @@ class AppRecordsTests(unittest.TestCase):
         self.assertEqual([r["action"] for r in self.calls], ["send"])
         self.assertEqual(self.elapsed, 2)
 
-    def test_screen_completes_before_missing_record_search_deadline(self):
+    def test_screen_waits_for_late_record_even_after_initial_search(self):
+        owner = self
         class Reader:
             path, progress = None, 0
             def poll(self):
-                return None
-        adapter = self.adapter(Reader(), records_timeout=30)
-        self.assertEqual(adapter.send(PROMPT, "reviewer"), REPLY)
+                if owner.elapsed >= 32:
+                    self.path = "session"
+                    return "保存済み " + REPLY
+        adapter = self.adapter(Reader(), records_timeout=30, idle_timeout=90)
+        self.assertEqual(adapter.send(PROMPT, "reviewer"), "保存済み " + REPLY)
         self.assertEqual(sum(r["action"] == "send" for r in self.calls), 1)
-        self.assertLess(self.elapsed, 30)
-        self.assertEqual(self.elapsed, 6)
+        self.assertGreater(self.elapsed, 30)
         self.assertTrue(any(r["action"] == "read" for r in self.calls))
+
+    def test_chat_waits_for_boundary_even_after_writing_disappears(self):
+        adapter = self.adapter(None, kind="chat", idle_timeout=20)
+        original = adapter.call
+        def read(request):
+            screen = original(request)
+            if self.elapsed <= 2:
+                screen["writing"] = True
+            if self.elapsed >= 12:
+                screen.update(bounded=True, text="確定 " + REPLY)
+            return screen
+        adapter.call = read
+        self.assertEqual(adapter.send(PROMPT, "planner"), "確定 " + REPLY)
+        with self.assertRaisesRegex(RelayStopped, "境界"):
+            self.adapter(None, kind="chat", idle_timeout=10).send(PROMPT, "planner")
+        self.assertEqual(sum(r["action"] == "send" for r in self.calls), 1)
 
     def test_chat_never_reads_records_and_stop_is_checked(self):
         class Reader:
             def poll(self):
                 raise AssertionError("chat must not read code records")
-        self.assertEqual(self.adapter(Reader(), kind="chat").send(PROMPT, "planner"), REPLY)
+        self.assertEqual(self.adapter(Reader(), kind="chat", bounded=True).send(PROMPT, "planner"), REPLY)
         adapter = self.adapter(Reader())
         def stop(**kwargs):
             raise RelayStopped("一時停止")
@@ -361,7 +379,7 @@ class AppRecordsTests(unittest.TestCase):
         self.assertEqual([r["action"] for r in self.calls], ["send", "read"])
         self.assertEqual(self.elapsed, 4)
 
-    def test_missing_record_search_stops_after_deadline_but_screen_continues(self):
+    def test_missing_record_search_slows_after_deadline_but_screen_continues(self):
         owner, polls = self, []
         class Reader:
             path, progress = None, 0
@@ -369,22 +387,40 @@ class AppRecordsTests(unittest.TestCase):
                 polls.append(owner.elapsed)
                 return None
         adapter = self.adapter(Reader(), screen_text="実行中", records_timeout=4, idle_timeout=12)
-        with self.assertRaises(RelayStopped):
+        with self.assertRaisesRegex(RelayStopped, "記録が見つかりません"):
             adapter.send(PROMPT, "reviewer")
-        self.assertEqual(polls, [2, 4])
+        self.assertEqual(polls, [2, 4, 8, 12])
         self.assertGreater(sum(r["action"] == "read" for r in self.calls), 2)
         self.assertEqual(sum(r["action"] == "send" for r in self.calls), 1)
 
-    def test_found_record_pending_completion_does_not_block_screen(self):
+    def test_found_record_pending_completion_blocks_even_bounded_screen(self):
         class Reader:
             path, progress = "session", 0
             def poll(self):
                 self.progress += 1
-                return None
-        adapter = self.adapter(Reader())
-        self.assertEqual(adapter.send(PROMPT, "reviewer"), REPLY)
-        self.assertEqual(self.elapsed, 6)
+                if self.progress == 6:
+                    return "保存済み " + REPLY
+        adapter = self.adapter(Reader(), bounded=True, idle_timeout=8)
+        self.assertEqual(adapter.send(PROMPT, "reviewer"), "保存済み " + REPLY)
+        self.assertEqual(self.elapsed, 12)
 
+    def test_stalled_record_never_accepts_screen_marker(self):
+        class Reader:
+            path, progress = "session", 0
+            def poll(self):
+                return None
+        adapter = self.adapter(Reader(), idle_timeout=10)
+        original = adapter.call
+        def read(request):
+            screen = original(request)
+            if self.elapsed >= 8:
+                screen["text"] = f"経過 {min(self.elapsed, 16)} " + REPLY
+            return screen
+        adapter.call = read
+        with self.assertRaisesRegex(RelayStopped, "記録.*完了"):
+            adapter.send(PROMPT, "reviewer")
+        self.assertEqual(self.elapsed, 10)
+        self.assertEqual(sum(r["action"] == "send" for r in self.calls), 1)
 
     def test_user_busy_waits_and_retries_without_sending_twice(self):
         from relay import UserBusy
@@ -395,7 +431,7 @@ class AppRecordsTests(unittest.TestCase):
             if request["action"] == "send" and busy[0]:
                 busy[0] -= 1
                 raise UserBusy("利用者が操作中")
-            return {"ok": True, "text": REPLY}
+            return {"ok": True, "text": REPLY, "bounded": True}
 
         def sleep(seconds):
             self.elapsed += seconds
@@ -420,7 +456,7 @@ class AppRecordsTests(unittest.TestCase):
             if request["action"] == "send" and busy[0]:
                 busy[0] -= 1
                 raise UserBusy("アプリを起動しました")
-            return {"ok": True, "text": REPLY}
+            return {"ok": True, "text": REPLY, "bounded": True}
 
         def sleep(seconds):
             self.elapsed += seconds
@@ -467,7 +503,7 @@ class AppRecordsTests(unittest.TestCase):
                 raise UserBusy("窓の表示を待っています")
             if step == "pending":
                 raise InputNotReady("反映待ち", pending=True)
-            return {"ok": True, "text": REPLY}
+            return {"ok": True, "text": REPLY, "bounded": True}
 
         def sleep(seconds):
             self.elapsed += seconds
@@ -521,7 +557,7 @@ class AppRecordsTests(unittest.TestCase):
 
         def call(request):
             requests.append(dict(request))
-            result = {"ok": True, "text": REPLY.replace("n-1", request.get("nonce") or "n-1")}
+            result = {"ok": True, "bounded": True, "text": REPLY.replace("n-1", request.get("nonce") or "n-1")}
             if request["action"] == "send":
                 result["restore_failed"] = True
             return result

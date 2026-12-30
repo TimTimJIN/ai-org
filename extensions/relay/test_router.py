@@ -137,7 +137,7 @@ class FourEndpointFlowTests(unittest.TestCase):
                     sent.append((side, request["verify"], request["nonce"]))
                     return {"ok": True}
                 nonce = [n for s, v, n in sent if s == side][-1]
-                return {"ok": True, "text": f"relay-id: {nonce}\nok\nRELAY: {marker} {nonce}"}
+                return {"ok": True, "bounded": True, "text": f"relay-id: {nonce}\nok\nRELAY: {marker} {nonce}"}
             return AppAdapter(side, title, call=call, sleep=lambda s: None, clock=lambda: 0, stable=0,
                               app="codex" if side == "Codex" else "claude", records_factory=lambda *a: None)
         for _ in range(2):

@@ -1,5 +1,10 @@
 # ai-org 開発状況
 
+更新: 2026-12-30 14:00（Codex relay 20261230-135436-f91c コミット待ち）
+
+0b49928 の全体検証は合格（928件、HEAD ac310c9）。Claude 承認（軽微10）、Gemini 要修正（重大2）。B は通常チャットで境界を必須とし、コードは探索中も含め完了記録を待つ。30秒後も低頻度で探索。A は固定版53cc059と使用版の同時更新・復旧手順を案件 outputs/release-prep/plan.md に記録。配備まで未解消。README に relay clear-stop を追記。
+修正前に回帰試験6件の失敗を確認。修正後は relay の指定4モジュール127件合格（子 PowerShell のみ RemoteSigned、終了後設定一致）。Go 版は CLI、同じ画面経路なし。実画面・実配備・修正版全体検証は未実施。所有者側でコミット、legacy.sha256 更新、全体検証、編集権返却。Claude Code のレビュー待ち（中継 20261230-135436-f91c）。再送なし。
+
 更新: 2026-12-30 13:15（Claude Code ai-org db1cb9dd 候補 0b49928、レビュー待ち）
 
 923e151 の独立レビュー（要修正、重大1・軽微10）を直した。新しい候補は 0b499286507e96ddf020a68b92d2af50cdb7ace3（修正本体は 7bd3f0b）。通常の中継は、終わったか分からない画面では、最後の行が今回の ID の付いた印の時だけ受け取り、後ろに知らない文があれば記録か画面の変化を待つ。待つ上限で理由を示して止まる。confirm-recovery は拒否の理由を名指しする。
@@ -38,7 +43,3 @@ Codex が書いた重大2件の修正（切り替えの復旧、通常の中継�
 更新: 2026-12-30 10:57（Codex ai-org P2-42 共通排他1056）
 
 P2-42（S・未受入）fc3d7ad。子 outputs/gate_windows_test.go・session_windows_test.go で起動中の模擬回収と回収中の起動による診断ロック残留を各3/3再現。予約パス単位の共通排他で両順序各3/3合格。gate.ps1・session.ps1 -Native <repo>\native 各3周（overlap-before/gate/session.txt）。10:57 review-display on、Claude未審査・Gemini後回し、本体未統合。次は別承認の回収経路でも起動側と同じ予約パスを使い競合を確認。
-
-更新: 2026-12-30 10:42（Codex ai-org P2-42 起動判定1040）
-
-P2-42（S・未受入）f66c95b。子 outputs/gate_windows_test.go で回収開始記録の作成・書込・同期・模擬回収直後に終了42。再起動後に新規起動へ進む12/12を再現。診断ロック取得後に probe.reservation を確認し、不明・存在時は停止。gate.ps1 -Native <repo>\native 3周合格、4段階×3で初回・再試行とも拒否、記録保持（launch-gate.txt / launch-blocked.txt）。10:41 review-display off、Gemini未依頼、Claude未審査。本体未統合。次は確認直後に回収が始まる競合を共通排他で防ぐ。

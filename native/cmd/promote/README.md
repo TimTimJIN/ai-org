@@ -55,7 +55,7 @@ ai-org 本体で --project を明示した通常の finish 成功後だけ routi
 
 切り替え（apply と通常更新）には、全体停止の印 `autopilot/STOP` が必須。`ai-org.exe autopilot stop` で置き、予約（`autopilot/LOCK`・`LOCK-2`・`LOCK-3`）がなくなってから切り替え、確認の後に `resume` で戻す。利用者が置いた停止は戻さない。通常更新も、印がなければ反映を見送り、申請はそのまま残す。停止と予約は、全案件のロックを取った後と、`release-pending.json` を書いた後の2回確かめる。2回目で止まったときは、その記録を消し、使用版は変えない。
 
-自動運転は、予約を作った後に `ai-org-home.txt` の指す版の親フォルダーを見て、`release.lock` か `release-pending.json` があれば予約を返して始めない。使用版の記録がないデータでは調べない。Python の入口は、呼び出し元の tick が `release.lock` を持つため、`release-pending.json` と履歴を見る。固定した場所の古い実行物（`tools/`）にはこの確認がないため、停止の印で止める。
+自動運転は、予約を作った後に `ai-org-home.txt` の指す版の親フォルダーを見て、`release.lock` か `release-pending.json` がある場合や、履歴の確認で未完了や異常が分かった場合は予約を返して始めない。使用版の記録がないデータでは調べない。Python の入口は、呼び出し元の tick が `release.lock` を持つため、`release-pending.json` と履歴を見る。固定の旧版（`tools/autopilot-53cc059`）は `release.lock` と `release-pending.json` を見るが、履歴の確認がない。使用版だけを替えても旧版が動くため、予約タスクと手動の `tick.cmd` の両方を更新し、照合が済むまで停止の印を維持する。
 
 ## 消灯例外の運用（2026-12-28 利用者指定）
 

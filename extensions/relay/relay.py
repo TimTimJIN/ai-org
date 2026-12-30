@@ -204,12 +204,6 @@ def screen_reply(text, bounded=False):
     return text
 
 
-def own_id_marker(text, nonce):
-    """最後の空でない行が、今回の relay-id まで付いた正規の印か（own_marker は ID の付け忘れも受け取る）。"""
-    last = next((line for line in reversed(reply_lines(text)) if line.strip()), "")
-    return own_marker(text, nonce) if find_marker(last, nonce) else None
-
-
 def after_marker(text, nonce):
     """今回の印の行の後ろに続く、最初の文（止まる理由の表示用。長い文は切る）。なければ空文字。"""
     match = find_marker(text, nonce)
@@ -620,7 +614,7 @@ class AppAdapter:
         records = self.records_factory(self.app, nonce, sent_at) if self.kind == "code" else None
         if isinstance(records, SessionReply):
             records.preferred = self.records_path
-        progress = 0
+        progress, next_search = 0, started
         if self.created:
             self.locate = nonce  # 作った会話は、題名で見つからなくても、この relay-id で探せる
         last, since, refreshed, gap = None, self.clock(), self.clock(), self.refresh_after
@@ -632,7 +626,7 @@ class AppAdapter:
             self.sleep(self.poll)
             if should_stop:
                 should_stop(waiting=True)
-            if records is not None:
+            if records is not None and self.clock() >= next_search:
                 try:
                     reply = records.poll()
                 except ValueError as error:
@@ -643,9 +637,11 @@ class AppAdapter:
                     self.records_path = records.path
                     return reply
                 if records.path is None and self.clock() - started >= self.records_timeout:
-                    records = None
-                # 発見待ち・完了待ちの間も画面を読む。先に完了した記録があれば上で即時返す。
-                # 送信は繰り返さない。記録の進捗で画面の安定待ちをリセットしない。
+                    if self.require_complete:
+                        records = None
+                    else:
+                        # 遅れて作られる記録も拾う。探索の負荷を抑え、発見後は毎回完了を調べる。
+                        next_search = self.clock() + self.records_timeout
             # 記録が見つかったコードの行き先は、返答を記録で受け取るので、隠れた窓を表示し直さない（画面は予備として読むだけ）。
             stale = (records is None or records.path is None) \
                 and not settled and self.clock() - since >= self.refresh_after \
@@ -688,20 +684,23 @@ class AppAdapter:
             settled, doubt = bool(marker), ""
             if not self.require_complete:
                 own = own_marker(reply, nonce) if tail >= 0 else None
-                if screen.get("writing") is True:
+                if records is not None:
+                    # 探索中も、保存などの途中で画面の印が静止し得る。
+                    settled = False
+                    doubt = ("今回の会話の記録が見つかりません" if records.path is None else
+                             "会話の記録で完了と今回の印を確認できません")
+                elif screen.get("writing") is True:
                     # 画面側が、返答の操作欄がまだ出ていないと確かめた。印の形に関わらず待つ。
                     settled, doubt = False, "画面では、返答がまだ書いている途中に見えます（返答の操作欄がありません）"
                 elif screen.get("bounded") is True:
                     # 返答は終わっている。印の後ろに文があれば、ask が最後の行を見て止める。
                     settled = bool(marker or own)
                 else:
-                    # 終わったか分からない画面では、ask と同じ「最後の行が印」に、今回の ID まで求める。
-                    # 後ろの文字が返答の続きか画面の部品かは推測しない。記録か画面の変化を待つ。
-                    settled = own_id_marker(reply, nonce) is not None
-                    if marker and not settled:
-                        doubt = f"印は画面にありますが、後ろに返答の続きか画面の文字か分からない文があります（「{after_marker(reply, nonce)}」）"
-                    elif own and not settled:
-                        doubt = "最後の行の印に、今回の relay-id がありません"
+                    settled, doubt = False, "画面で返答の終わりの境界を確認できません"
+                    if marker and (extra_text := after_marker(reply, nonce)):
+                        doubt += f"（印の後ろに「{extra_text}」があります）"
+                    elif own and not marker:
+                        doubt += "（最後の行の印に、今回の relay-id がありません）"
                 marker = marker or own
             if marker:
                 if tail < 0 and not self.require_complete:
@@ -709,7 +708,10 @@ class AppAdapter:
             else:
                 reply = text[-2000:]  # まだ終わっていない。変化の有無だけを見る。
             if reply != last:
-                last, since, activity = reply, self.clock(), self.clock()
+                last, since = reply, self.clock()
+                # 記録を見つけた後は、画面の経過表示などで記録の停止を隠さない。
+                if self.require_complete or records is None or records.path is None:
+                    activity = self.clock()
             elif settled and self.clock() - since >= self.stable and (
                     not self.require_complete or ((completion_pending_seen or screen.get("scoped") is True)
                                                   and screen.get("response_complete") is True)):
