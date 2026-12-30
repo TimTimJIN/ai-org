@@ -641,6 +641,10 @@ class AppAdapter:
                         records = None
                     else:
                         # 遅れて作られる記録も拾う。探索の負荷を抑え、発見後は毎回完了を調べる。
+                        if not told:
+                            told = True
+                            print(f"[ai-org relay] 待っています：{self.side}：今回の会話の記録が見つかりません。探索を続けます。",
+                                  file=sys.stderr, flush=True)
                         next_search = self.clock() + self.records_timeout
             # 記録が見つかったコードの行き先は、返答を記録で受け取るので、隠れた窓を表示し直さない（画面は予備として読むだけ）。
             stale = (records is None or records.path is None) \

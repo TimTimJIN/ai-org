@@ -32,6 +32,46 @@ REPLY = "確認した\nRELAY: CHANGES_REQUESTED n-1"
 
 
 class SessionReplyTests(unittest.TestCase):
+    def test_automatic_user_records_keep_request(self):
+        for event in (user("<task-notification>done</task-notification>"),
+                      dict(user("This session is being continued from a previous conversation"),
+                           isCompactSummary=True), dict(user("context"), isMeta=True)):
+            with self.subTest(event=event):
+                self.path.write_bytes(b"")
+                self.append(user(PROMPT), assistant("待機"), event, assistant(REPLY))
+                self.assertEqual(self.reader().poll(), REPLY)
+        context = "<environment_context>cwd</environment_context>"
+        self.path.write_bytes(b"")
+        self.append(codex("user", PROMPT), codex("user", context), codex("assistant", REPLY), DONE)
+        reader = self.reader("codex")
+        self.assertEqual(reader.poll(), REPLY)
+        self.append(codex("user", context + "\n別の依頼"), codex("assistant", REPLY), DONE)
+        self.assertIsNone(reader.poll())
+
+    def test_tool_lines_extend_wait_without_completing(self):
+        for app in ("claude", "codex"):
+            with self.subTest(app=app):
+                self.path.write_bytes(b"")
+                self.append(user(PROMPT) if app == "claude" else codex("user", PROMPT))
+                reader = self.reader(app)
+                now = 0
+
+                def sleep(seconds):
+                    nonlocal now
+                    now += seconds
+                    if now >= 20:
+                        self.append(assistant(REPLY)) if app == "claude" else self.append(codex("assistant", REPLY), DONE)
+                    elif app == "claude":
+                        self.append(assistant("", "tool_use"))
+                    else:
+                        self.append(codex("assistant", "途中", "commentary"))
+
+                adapter = AppAdapter(CODEX, "会話", call=lambda request: {"ok": True, "text": REPLY},
+                                     sleep=sleep, clock=lambda: now, idle_timeout=6,
+                                     records_factory=lambda *args: reader)
+                self.assertEqual(adapter.send(PROMPT, "reviewer"), REPLY)
+                self.assertEqual(now, 20)
+
     def setUp(self):
         temp = TemporaryDirectory()
         self.addCleanup(temp.cleanup)
@@ -179,6 +219,19 @@ class SessionReplyTests(unittest.TestCase):
 
 
 class AppRecordsTests(unittest.TestCase):
+    def test_missing_record_notice_once(self):
+        from unittest.mock import patch
+        class Missing:
+            path, progress = None, 0
+            def poll(self):
+                return None
+        adapter = self.adapter(Missing(), idle_timeout=70)
+        notices = []
+        with patch("builtins.print", lambda msg, **kw: notices.append((self.elapsed, msg))):
+            with self.assertRaises(RelayStopped):
+                adapter.send(PROMPT, "reviewer")
+        self.assertEqual([at for at, msg in notices if "記録が見つかりません" in msg], [30])
+
     def test_safe_input_failure_retries_after_three_seconds_and_honors_stop(self):
         from relay import InputNotReady
         from unittest.mock import patch

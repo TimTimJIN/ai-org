@@ -1,5 +1,11 @@
 # ai-org 開発状況
 
+更新: 2026-12-30 14:20（Codex relay 9242、コミット待ち）
+
+f7ab0a7（修正本体6ca79a1、HEAD bb227ba）の全体検証合格（928件、スキップ29）。Claude・Gemini とも要修正。今回の変更は未コミット。Claude Code のレビュー待ち（中継 20261230-141216-9242）。
+A は案件 outputs/release-prep/plan.md に予約用GUI版と手動版、lead、切替・復旧前後の停止と保留の照合を明記。f7ab0a7 の実行物2本で隔離試験12件合格。B は自動通知後の依頼維持、対象記録の行追加による待ち時間延長、未発見時の一度の案内を実装。
+修正前に追加3試験で再現。修正後は relay の指定4モジュール130件合格（既定ではPS1の7件が拒否、子プロセスのみRemoteSignedで再試験、終了後全スコープ元値一致）。実画面・本番切替と復旧は未検証。次は所有者環境で照合値更新・コミット・全体検証・独立再レビュー。配備不可。
+
 更新: 2026-12-30 14:03（実装 Codex relay f91c、コミットと検証 Claude Code ai-org fdcc43bb。候補 f7ab0a7、レビュー待ち）
 
 新しい候補は f7ab0a7859d49c071f9140ccbc50216cdc6c2b5a（修正本体は 6ca79a1）。利用者の指示（12/30）で、実装は Codex、Claude はしばらくレビューだけ。Python の全試験に合格し照合値を更新。
@@ -40,7 +46,3 @@ Codex が書いた重大2件の修正（切り替えの復旧、通常の中継�
 使用版の候補 2de6935 への切り替えは中止。利用者の承認後、10:53 の測定で画面が on だったため Gemini のレビューを受け、3回とも要修正（10:59〜11:02、outputs/release-prep/gemini-review*.txt）。0:53 の消灯例外の判定は使わない。Claude は承認（重大0件）。使用版は rc.22 のまま。タグ、自動運転の停止、push はしていない。
 未解決の重大2件（どちらも rc.22 から同じ動き）：A 切り替えの戻しを確認できない時、人が release-pending.json と STOP を手順に反して消すと予約実行が始まる。B 通常の中継で、返答の途中にある今回の relay-id 付きの印が最後の行より優先される（Claude の軽微4と同じ）。
 次：outputs/release-prep/handoff.md。A・B をまとめて直し、全体検証とレビューを受け直して、新しい候補で切り替えの確認を取り直す。往復が3回に達したので、新しい短い会話で行う。
-
-更新: 2026-12-30 10:57（Codex ai-org P2-42 共通排他1056）
-
-P2-42（S・未受入）fc3d7ad。子 outputs/gate_windows_test.go・session_windows_test.go で起動中の模擬回収と回収中の起動による診断ロック残留を各3/3再現。予約パス単位の共通排他で両順序各3/3合格。gate.ps1・session.ps1 -Native <repo>\native 各3周（overlap-before/gate/session.txt）。10:57 review-display on、Claude未審査・Gemini後回し、本体未統合。次は別承認の回収経路でも起動側と同じ予約パスを使い競合を確認。

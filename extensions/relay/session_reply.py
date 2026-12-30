@@ -72,20 +72,24 @@ class SessionReply:
             elif kind == "event_msg" and payload.get("type") == "task_complete":
                 if state["active"] and state["parts"]:
                     state["done"] = True
-                    self.progress += 1
                 return
         if role == "user" and text:
+            # 自動挿入だけを除く。通知の後ろに依頼が続く場合は利用者の発言。
+            body = text.strip()
+            if self.app == "claude" and (event.get("isMeta") is True or event.get("isCompactSummary") is True):
+                return
+            tag = "task-notification" if self.app == "claude" else "environment_context"
+            if body.startswith(f"<{tag}>") and body.endswith(f"</{tag}>") and body.count(f"</{tag}>") == 1:
+                return
             matches = matches_request(text, self.nonce)
             state["active"] = matches
             state["parts"], state["done"] = [], False
             if matches:
                 state["matched"] = True
-                self.progress += 1
         elif role == "assistant" and state["active"]:
             if text:
                 state["parts"] = [text]  # 途中の返答にある印を、後の完了と組み合わせない。
                 state["done"] = False
-                self.progress += 1
             if complete and text:
                 state["done"] = True
 
@@ -133,6 +137,9 @@ class SessionReply:
         if matched:
             self.path = matched[0]
             state = self.states[self.path]
+            # 照合した会話の改行済みの追記だけを進みとする（道具・途中経過を含む）。
+            if state["active"]:
+                self.progress = state["offset"]
             if state["active"] and state["done"]:
                 return "\n".join(state["parts"])
         return None
