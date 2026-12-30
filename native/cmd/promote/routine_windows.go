@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"io"
 	"os"
 	"os/exec"
@@ -110,6 +111,9 @@ func routine(file, data, base string) error {
 				return r.switchVersion(r.check, x.Changes)
 			})
 		})
+		if errors.Is(e, errLeftover) {
+			return e
+		}
 		if e != nil {
 			r.record("routine-deferred", x.Changes)
 			return e

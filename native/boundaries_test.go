@@ -57,6 +57,10 @@ func internalPolicy(layer string) importRule {
 		return func(dep string) bool {
 			return slices.Contains([]string{"container/list", "context", "encoding/binary", "errors", "io", "maps", "path/filepath", "strings", "sync", "syscall", "time", "unsafe"}, dep)
 		}
+	case "releasejournal": // It judges the journal. Only promote writes it.
+		return func(dep string) bool {
+			return slices.Contains([]string{"bufio", "bytes", "encoding/json", "errors", "io", "os", "path/filepath", "regexp", "time", "unicode/utf8"}, dep)
+		}
 	case "receipt":
 		return func(dep string) bool {
 			return slices.Contains([]string{"os", "io", "bytes", "syscall", "path/filepath", "unsafe"}, dep)
@@ -86,7 +90,7 @@ func internalPolicy(layer string) importRule {
 // The CLI composes extensions. Only the queue host uses development
 // preflight directly. Tests may use additional fixture dependencies.
 var extensionImports = map[string][]string{
-	"autopilot":  {"internal/receipt", "extensions/dev", "internal/policy"},
+	"autopilot":  {"internal/receipt", "internal/releasejournal", "extensions/dev", "internal/policy"},
 	"desktop":    {"extensions/chatrelay", "internal/casestore", "internal/catalog", "internal/editing"},
 	"chatrelay":  {},
 	"dev":        {"internal/casestore", "internal/editing", "extensions/dev/branchbind"},
@@ -151,7 +155,7 @@ func TestBoundaries(t *testing.T) {
 	if err := inspectLayers("extensions", extensionPolicy); err != nil {
 		t.Fatal(err)
 	}
-	for _, m := range [][2]string{{"dev", "extensions/autopilot"}, {"relay", "extensions/dev"}, {"desktop", "extensions/mcp"}, {"desktop", "extensions/progress"}, {"progress", "extensions/relay"}, {"mcp", "extensions/relay"}, {"autopilot", "internal/editing"}, {"dev", "cmd/ai-org"}, {"unknown", "internal/casestore"}} {
+	for _, m := range [][2]string{{"dev", "extensions/autopilot"}, {"relay", "extensions/dev"}, {"relay", "internal/releasejournal"}, {"desktop", "extensions/mcp"}, {"desktop", "extensions/progress"}, {"progress", "extensions/relay"}, {"mcp", "extensions/relay"}, {"autopilot", "internal/editing"}, {"dev", "cmd/ai-org"}, {"unknown", "internal/casestore"}} {
 		if allow := extensionPolicy(m[0]); allow != nil && allow("ai-org/native/"+m[1]) {
 			t.Fatal("forbidden extension dependency", m)
 		}
@@ -170,6 +174,10 @@ func TestInternalFiles(t *testing.T) {
 	checkLayerFiles(t, "internal", internalPolicy, []layerFixture{
 		{"policy/empty.go", "", true},
 		{"receipt/unsafe.go", "import \"os/exec\"", false},
+		{"releasejournal/ok.go", `import "bufio"`, true},
+		{"releasejournal/bad.go", `import "syscall"`, false},
+		{"releasejournal/exec.go", `import "os/exec"`, false},
+		{"releasejournal/store.go", `import "ai-org/native/internal/casestore"`, false},
 		{"receipt/record.go", "import \"os\"", true},
 		{"intake/ok.go", `import "io"`, true},
 		{"batch/ok.go", `import "ai-org/native/internal/intake"`, true},

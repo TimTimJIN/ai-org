@@ -90,22 +90,30 @@ func Last(base string) (Entry, error) {
 		if err != nil {
 			return Entry{}, err
 		}
-		switch e.Result {
-		case "prepared", "preparation-failed", "activation-failed", "routine-preparation-failed", "routine-tests-failed", "routine-deferred":
-			continue
-		case "begin":
-			if last.Open() {
-				return Entry{}, invalid
-			}
-		case "manual-intervention", "activated", "restored", "recovered":
-			if !last.Open() || !last.Same(e) || last.Result == "manual-intervention" && e.Result != "recovered" {
-				return Entry{}, invalid
-			}
-		default:
+		if last, err = last.Then(e); err != nil {
+			return Entry{}, err
+		}
+	}
+}
+
+// Then returns the last switch record after e follows it, or an error
+// if e cannot follow. A writer asks before it appends.
+func (last Entry) Then(e Entry) (Entry, error) {
+	switch e.Result {
+	case "prepared", "preparation-failed", "activation-failed", "routine-preparation-failed", "routine-tests-failed", "routine-deferred":
+		return last, nil
+	case "begin":
+		if last.Open() {
 			return Entry{}, invalid
 		}
-		last = e
+	case "manual-intervention", "activated", "restored", "recovered":
+		if !last.Open() || !last.Same(e) || last.Result == "manual-intervention" && e.Result != "recovered" {
+			return Entry{}, invalid
+		}
+	default:
+		return Entry{}, invalid
 	}
+	return e, nil
 }
 
 func Blocked(base string) bool {

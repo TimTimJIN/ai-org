@@ -69,6 +69,9 @@ ITEM = r"(?:[0-9①-⑳]{1,3} ?)?"  # 箇条書きの番号
 FINDINGS = re.compile(ITEM + r"指摘の件数 ?: ?([0-9]{1,6}) ?件?")
 ASKED = re.compile(ITEM + r"(?:指摘の件数 ?: ?[0-9]{1,6} ?件?|RELAY ?: ?[A-Z]+(?: (?i:relay-id) ?:)?(?: [0-9A-Za-z-]+)?|(?i:relay-id) ?:(?: ?[0-9A-Za-z-]+)?) ?")
 MARK_TAIL = " \t\u3000\u00a0*_`~\\|\"'」』）)]】.。"  # 印の後に付いていてよい飾り
+# 実測した返答の操作欄（印の後ろに並ぶアプリの文字）。U+FFFC は文字のない部品（アイコンなど）の跡。
+SCREEN_BLANK = " \t\r\n\u3000\u00a0\ufffc"
+SCREEN_CONTROL = re.compile(r"[\r\n][ \t\u3000\u00a0\ufffc]*(?:コピーする|フィードバック|コピー)\Z")
 FENCE = re.compile(r"[ \t>]*(?:`{3,}|~{3,})[ \t]*[0-9A-Za-z_+-]*[ \t]*")
 READY, BLOCKED, APPROVED, CHANGES = "READY_FOR_REVIEW", "BLOCKED", "APPROVED", "CHANGES_REQUESTED"
 PLANNED, ANSWERED, ASK, REPLAN = "PLANNED", "ANSWERED", "CONSULT", "REPLAN"
@@ -188,6 +191,17 @@ def own_marker(text, nonce):
     if match is None or match.group(1) not in KNOWN or match.group(2) not in (None, nonce) or last[match.end():].strip(MARK_TAIL):
         return None
     return match.group(1)
+
+
+def screen_reply(text, bounded=False):
+    """画面から読んだ返答の末尾から、アプリの操作欄だけを行単位で除く。
+
+    bounded は、画面側が操作欄の手前で切ってある印。その時は部品の跡だけを除き、残る行は本文として扱う。
+    知らない行があれば、そこで止めて残す（印の後に未知の文が続く返答は、own_marker が受け取らない）。"""
+    text = text.strip(SCREEN_BLANK)
+    while not bounded and (match := SCREEN_CONTROL.search(text)):
+        text = text[:match.start()].rstrip(SCREEN_BLANK)
+    return text
 
 
 def review_base(project, commit):
@@ -652,12 +666,13 @@ class AppAdapter:
                 # 今回の返答が始まった後で未完了を実際に観測してから、完了への変化を受け取る。
                 # 前回の完了通知が残ったままの画面では確定しない。
                 completion_pending_seen = True
-            # 画面末尾のコピー操作だけを除き、印の後の本文も判定に渡す。
+            # 画面末尾の操作欄だけを除き、印の後の本文も判定に渡す。
             reply = text[start:].strip()
-            if not self.require_complete and reply.endswith("\nコピー"):
-                reply = reply[:-len("\nコピー")].rstrip()
+            if not self.require_complete:
+                reply = screen_reply(reply, screen.get("bounded") is True)
             marker = find_marker(reply, nonce)
-            if not self.require_complete and tail >= 0 and not marker:
+            # 記録で受け取る行き先では、ID のない印を画面から受け取らない（途中の文の引用と区別できない）。
+            if not self.require_complete and tail >= 0 and not marker and records is None:
                 marker = own_marker(reply, nonce)
             if marker:
                 if tail < 0 and not self.require_complete:
@@ -837,7 +852,13 @@ class Relay:
             # 画面から読めた部分より、AI が保存した全文を優先する（印は画面・CLI の返答のものを使う）。
             saved = report_file.read_text(encoding="utf-8", errors="replace").strip()
             if saved:
-                reply = saved if find_marker(saved) else saved + f"\n\nRELAY: {marker} {nonce}"
+                # 途中に引用された印は数えない。最後の印が画面の印と違う時は、画面の印に置き換える。
+                written = own_marker(saved, nonce)
+                if marker is not None and written != marker:
+                    if written:
+                        saved = saved.rpartition("\n")[0].rstrip()
+                    saved += f"\n\nRELAY: {marker} {nonce}"
+                reply = saved
         self.log("reply", **{"from": side}, role=role, marker=marker, text=reply, reply_chars=len(reply or ""))
         if marker is None:
             raise RelayStopped(f"{side} の返答に終わりの印（RELAY: …）がありません。記録を確認してください。")

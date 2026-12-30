@@ -14,12 +14,26 @@ P1-93〜100。自動推進の起動や設定の変更は行わない。開発リ
 ### 未完了の切り替えを確認する
 
 1. 全体停止を維持し、予約・中継・編集と切り替え処理が終わったことを確認する。残った release.lock は保持者の終了を人が確認してから退避する。release-pending.json や履歴は先に消さない。
-2. 切り替え前の控え、元のマニフェスト、タグ、release-history.jsonl と release-previous.txt を照合する。人が旧版（From）へ ai-org-home.txt を復元する。履歴や控えが壊れているときは停止を維持し、信頼できる控えからの復元を個別に判断する。
-3. 元のマニフェストのまま promote.exe confirm-recovery manifest.json を実行する。排他下で旧版への参照、previous、未完了の From・To・Revision、残っている pending、新旧タグと各 HEAD、作業状態、両方の SHA-256 と起動を確認する。一致した場合だけ recovered を同期追記し、pending が残っていれば削除する。pending が既に消えていても確認できる。復旧記録後や restored 後の pending 削除失敗は同じコマンドで再試行できる。ポインタも STOP も変更しない。
+2. 切り替え前の控え、元のマニフェスト、タグ、release-history.jsonl と release-previous.txt を照合し、履歴の最後の切り替え記録（begin・activated・restored・recovered・manual-intervention。prepared や activation-failed などは数えない）を見て、ai-org-home.txt が指す版を次の表に合わせる。違うときだけ人が直す。
+
+   | 最後の切り替え記録 | 残り方 | ai-org-home.txt が指す版 | confirm-recovery が行うこと |
+   |---|---|---|---|
+   | begin・manual-intervention | 切り替えの途中 | 旧版（From） | recovered を追記し、pending を片付ける |
+   | 同じ切り替えの activated | 切り替えは完了し、pending だけ残った | 新版（To）。旧版へ戻さない | pending だけを片付ける |
+   | 別の切り替え、restored・recovered、または記録なし | begin の前に止まった、または復旧の後に pending だけ残った | 旧版（From） | pending だけを片付ける |
+
+3. 元のマニフェストのまま promote.exe confirm-recovery manifest.json を実行する。排他下で版の参照、previous、From・To・Revision、残っている pending、新旧タグと各 HEAD、作業状態、両方の SHA-256 と起動を確認し、一致した場合だけ上の表のとおり片付ける。begin の直後に止まり release-previous.txt がまだ書かれていないときは、確認の後に From を書く（manual-intervention と activated では From であることが必要）。pending が既に消えていても、begin・manual-intervention なら確認できる。片付けに失敗したら同じコマンドで再試行できる。ai-org-home.txt も STOP も変更しない。拒否したときは、合わない項目を英語で1つ表示する。
 4. 再開は別途確認する。正常な切り替え後に改めて切り戻す場合は新旧の版名・ハッシュを入れ替え、戻り先の Revision として旧版のコミットを指定して通常の手順を使う。
 
-履歴がない環境は従来どおり。begin・manual-intervention が未解決の間、または履歴の破損・読取失敗時は予約、resume、prepare・apply・routine を拒否する。prepared や activation-failed などの準備・失敗記録では未解決状態は解除されない。
+次のときは confirm-recovery では片付かない。
 
+- release-pending.json が書きかけ・破損（broken or unreadable）：今の版は完全な内容だけを置くので、以前の版の中断かディスクの障害で起こる。手順1と2を確かめた後、このファイルに限り、消さずに Base の外へ移して保管する。最後の記録が begin・manual-intervention なら続けて confirm-recovery を実行する。それ以外は未完了ではないので実行は不要（nothing is unfinished と表示する）。
+- release-history.jsonl が書きかけ・破損、または控えが壊れている：停止を維持し、信頼できる控えからの復元を個別に判断する。以前の版で人が直して次へ進み、begin や manual-intervention が閉じていない履歴も同じ扱い。
+- 新版（To）の実行物や作業状態が確認に通らない：To のフォルダーを、同じタグのコミットと同じ SHA-256 の実行物に戻してから実行する。
+
+履歴への追記は、1行を全部書いて同期できたときだけ残す。失敗したら書く前の長さに戻し、戻せないときや壊れた行の後には追記しない。
+
+履歴がない環境は従来どおり。begin・manual-intervention が未解決の間、または履歴の破損・読取失敗時は予約、resume、prepare・apply・routine を拒否する。prepared や activation-failed などの準備・失敗記録では未解決状態は解除されない。
 
 排他はこのツールと同じロックを使う処理、既存案件の編集ゲートが対象。外部からの直接書込み、同時の新規案件作成、既に起動しているサービスの切替、電源断からの自動復旧は保証しない。更新中の外部操作を避ける。共通設定や別配布のサービスは個別承認で管理する。
 

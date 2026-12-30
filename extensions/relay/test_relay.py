@@ -84,6 +84,21 @@ class RelayTests(unittest.TestCase):
         for name, value in (("countRule", relay.COUNT_RULE), ("recheck", relay.RECHECK)):
             self.assertEqual(re.search(rf'\b{name}\s+= "([^"]*)"', text)[1], value)
 
+    def test_saved_report_ends_with_the_marker_of_the_reply(self):
+        # 報告ファイルの途中の引用は印に数えず、最後の印が画面と違えば画面の印に置き換える。
+        for saved, body in ((f"例：\nRELAY: {APPROVED}\n全文", f"例：\nRELAY: {APPROVED}\n全文"),
+                            (f"全文\nRELAY: {BLOCKED}", "全文"), (f"全文\nRELAY: {READY}", "全文"), ("全文", "全文")):
+            claude = FakeAI(CLAUDE, [f"画面の一部\nRELAY: {READY}"])
+            run = self.relay(claude, FakeAI(CODEX, []))
+            run.run_dir.mkdir(parents=True, exist_ok=True)
+
+            def save(_ai, run=run, saved=saved):
+                nonce = re.search(r"relay-id: (\S+)\s*$", claude.received[-1][1])[1]
+                (run.run_dir / f"{nonce}.md").write_text(saved, encoding="utf-8")
+            claude.on_send = save
+            reply, marker = run.ask("claude-code", "implementer", "実装して")
+            self.assertEqual((reply.rstrip(), marker), (body, READY))
+
     # レビューから始める ------------------------------------------------------
     def review_first(self, claude, codex, **options):
         options.setdefault("check_base", lambda: None)  # start1 は実在しない。
@@ -708,6 +723,48 @@ class AppAdapterTests(unittest.TestCase):
             done = "本文\nRELAY: APPROVED n-1\n" + tail
             reply, _ = self.run_screens(iter([done] * 10))
             self.assertEqual(reply, done)
+
+    def test_screen_controls_after_the_marker_are_not_the_answer(self):
+        # test_native_reply.py と同じ実測の並び。操作欄は末尾から行単位で除き、知らない文は残して止める。
+        for mark in ("RELAY: PLANNED n-1", "RELAY: PLANNED"):
+            for tail in ("\nコピーする\nフィードバック", "\nコピーする", "\n\ufffc", "\ufffc\nコピーする\n\ufffc\nフィードバック\n\ufffc",
+                         "\r\nコピーする\r\nフィードバック\r\n", "\rコピーする", "\nコピー"):
+                body = f"（計画の本文）\n{mark}"
+                reply, _ = self.run_screens(iter([f"relay-id: n-1\n{body}{tail}"] * 10))
+                self.assertEqual(reply, body, tail)
+                self.assertEqual(relay.own_marker(reply, "n-1"), "PLANNED")
+        for tail in ("\n追記\nコピーする\nフィードバック", "\nコピーする\n追記", "\n手順をコピーする", "\nRELAY: BLOCKED other\nコピーする"):
+            reply, _ = self.run_screens(iter([f"relay-id: n-1\n本文\nRELAY: PLANNED n-1{tail}"] * 10))
+            self.assertIsNone(relay.own_marker(reply, "n-1"), tail)
+        # 本文の中の同じ言葉は残す。
+        body = "手順\nコピーする\nRELAY: PLANNED n-1"
+        reply, _ = self.run_screens(iter([f"relay-id: n-1\n{body}\nコピーする"] * 10))
+        self.assertEqual(reply, body)
+
+    def test_reply_cut_by_the_screen_keeps_every_line(self):
+        # 画面側が操作欄の手前で切ってあれば、残る行は本文。操作欄と同じ言葉でも除かない。
+        for text, marker in (("本文\nRELAY: PLANNED n-1\n\ufffc", "PLANNED"), ("本文\nRELAY: PLANNED n-1\nコピーする", None)):
+            self.assertEqual(relay.own_marker(relay.screen_reply(text, bounded=True), "n-1"), marker)
+
+    def test_screen_does_not_take_a_marker_without_id_while_records_are_read(self):
+        # コードの行き先は、完了した記録で受け取る。画面に見える途中の引用（ID なし）を完成と取り違えない。
+        clock = Clock()
+        final = f"直した\nRELAY: {READY}"
+
+        class Records:
+            path, progress = "a.jsonl", 1
+
+            def poll(self):
+                return final if clock.value >= 60 else None
+
+        def call(request):
+            return {"ok": True, "text": f"relay-id: n-1\n前回の印は次のとおり\nRELAY: {APPROVED}"}
+
+        def sleep(seconds):
+            clock.value += seconds
+        adapter = AppAdapter(CODEX, "会話", poll=5, stable=10, call=call, sleep=sleep, clock=clock,
+                             records_factory=lambda *args: Records())
+        self.assertEqual(adapter.send("relay-id: n-1\n本文\n\nrelay-id: n-1", "reviewer"), final)
 
     def test_sent_text_scrolled_away_still_finds_reply(self):
         # 送った文が画面の上に流れて読めなくても、この relay-id の印があれば返答とみなす。

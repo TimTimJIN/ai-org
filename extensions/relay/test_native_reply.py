@@ -180,6 +180,88 @@ foreach($mode in @('one-id','two-ids','prefix','trailing','no-footer','no-edit',
         self.assertEqual(result.returncode, 0, result.stderr)
 
     @unittest.skipUnless(shutil.which('powershell.exe'), 'Windows PowerShellが必要')
+    def test_ordinary_reply_is_cut_only_at_its_own_controls(self):
+        source = Path(__file__).with_name('uia_relay.ps1').read_text(encoding='utf-8-sig')
+        begin = source.index('    function Read-UntilReplyControls')
+        function = source[begin:source.index("    if ($req.action -eq 'read') {", begin)]
+        harness = r'''$ErrorActionPreference='Stop'
+Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes
+Add-Type @'
+using System;
+public class FakeRange {
+ public string Text; public int S,E;
+ public FakeRange(string t,int s,int e){Text=t;S=s;E=e;}
+ public FakeRange Clone(){return new FakeRange(Text,S,E);}
+ public void MoveEndpointByRange(int mine,FakeRange other,int endpoint){
+   int p=endpoint==0 ? other.S : other.E;
+   if(mine==0){S=p;if(E<S)E=S;}else{E=p;if(S>E)S=E;}
+ }
+ public int CompareEndpoints(int mine,FakeRange other,int endpoint){return (mine==0?S:E)-(endpoint==0?other.S:other.E);}
+ public string GetText(int count){return Text.Substring(S,E-S);}
+}
+'@
+$CT=[System.Windows.Automation.ControlType]
+function Node($type,$name,$children=@(),$at=0) {
+ $n=[pscustomobject]@{Current=[pscustomobject]@{ControlType=$type;Name=$name};Children=$children;At=$at}
+ $n | Add-Member ScriptMethod FindAll {param($scope,$condition) return $this.Children}
+ return $n
+}
+function Find-All($root,$kind){return @($root.Children | Where-Object {$_.Current.ControlType -eq $kind})}
+__FUNCTION__
+foreach($app in @('codex','claude')){
+ foreach($mode in @('one','no-id','trailing','older','generating','scrolled','no-controls','other-id','longer-id','user-controls','next')){
+  $control=if($app -eq 'codex'){'コピーする'}else{'メッセージアクション'}
+  $user=if($app -eq 'codex'){'メッセージをコピーする'}else{'メッセージアクション'}
+  $old="relay-id: old`n$user`n前の返答`nRELAY: PLANNED old`n$control`nフィードバック`n"
+  $head="relay-id: nonce`n依頼`nrelay-id: nonce`n$user`n"
+  $body="本文`nRELAY: PLANNED nonce"
+  if($mode -eq 'no-id'){$body="本文`nRELAY: PLANNED"}
+  if($mode -eq 'trailing'){$body+="`n終了印の後の本文"}
+  if($mode -eq 'scrolled'){$head=''}
+  if($mode -eq 'other-id'){$head=$head.Replace('nonce','n-2');$body=$body.Replace('nonce','n-2')}
+  if($mode -eq 'longer-id'){$head=$head.Replace('nonce','nonce-2');$body=$body.Replace('nonce','nonce-2')}
+  $want=$head+$body+"`n"
+  if($mode -in @('older','generating')){$want=$old+$want}
+  $text=$want
+  $marks=@()
+  if($mode -in @('older','generating')){$marks+=,@($old.LastIndexOf($control),$true)}
+  if($mode -notin @('generating','no-controls','user-controls')){$marks+=,@($text.Length,$true);$text+="$control`nフィードバック"}
+  elseif($mode -eq 'generating'){$marks+=,@($text.Length,$false)}
+  if($mode -eq 'next'){$text+="`nrelay-id: later`n次の依頼"}
+  $elements=@()
+  foreach($mark in $marks){
+   if($app -eq 'codex'){if($mark[1]){$elements+=Node ($CT::Button) $control @() $mark[0]}}
+   else{
+    $children=@((Node ($CT::Text) 'Claude の応答：本文'))
+    if($mark[1]){$children+=Node ($CT::ToolBar) $control @() $mark[0]}
+    $elements+=Node ($CT::Group) '' $children
+   }
+  }
+  if($mode -eq 'user-controls'){
+   $at=$text.IndexOf($user)
+   if($app -eq 'codex'){$elements+=Node ($CT::Button) $user @() $at}
+   else{$elements+=Node ($CT::Group) '' @((Node ($CT::Text) 'あなたの入力：依頼'),(Node ($CT::ToolBar) $user @() $at))}
+  }
+  $doc=Node ($CT::Group) '' $elements
+  $pattern=[pscustomobject]@{DocumentRange=[FakeRange]::new($text,0,$text.Length)}
+  $pattern | Add-Member ScriptMethod RangeFromChild {param($node) return [FakeRange]::new($this.DocumentRange.Text,$node.At,$node.At+1)}
+  $actual=Read-UntilReplyControls $doc $pattern $app 'nonce'
+  if($mode -in @('one','no-id','trailing','older','scrolled')){
+   if($actual -cne $want){throw "wrong text: $app $mode [$actual]"}
+  }elseif($null -ne $actual){throw "unexpected text: $app $mode [$actual]"}
+ }
+}
+if($null -ne (Read-UntilReplyControls $doc $pattern 'gemini' 'nonce')){throw 'unknown app'}
+if($null -ne (Read-UntilReplyControls $doc $pattern 'claude' '')){throw 'no request'}
+'''.replace('__FUNCTION__', function)
+        with TemporaryDirectory() as temporary:
+            path = Path(temporary) / 'fake-controls.ps1'
+            path.write_text(harness, encoding='utf-8-sig')
+            result = subprocess.run(['powershell.exe', '-NoProfile', '-File', str(path)],
+                                    capture_output=True, text=True, encoding='utf-8', errors='replace')
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    @unittest.skipUnless(shutil.which('powershell.exe'), 'Windows PowerShellが必要')
     def test_launch_only_before_chat_send_for_stopped_or_tray_apps(self):
         source = Path(__file__).with_name('uia_relay.ps1').read_text(encoding='utf-8-sig')
         begin = source.index('    function Get-AppIds')

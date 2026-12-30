@@ -190,7 +190,8 @@ func previous(base string) string {
 	if e != nil {
 		return ""
 	}
-	return string(b)
+	// A person may have written it with an editor.
+	return strings.TrimSpace(strings.TrimPrefix(string(b), "\ufeff"))
 }
 func absent(path string) bool { _, e := os.Lstat(path); return os.IsNotExist(e) }
 func execute(mode string, r release) error {
@@ -204,7 +205,7 @@ func execute(mode string, r release) error {
 	if mode == "plan" {
 		return json.NewEncoder(os.Stdout).Encode(x)
 	}
-	if mode == "confirm-recovery" && x.Current == r.From {
+	if mode == "confirm-recovery" { // It checks the selected version itself.
 		return r.confirmRecovery(r.check)
 	}
 	if mode != "prepare" && mode != "apply" || x.Current != r.From {
@@ -224,7 +225,7 @@ func execute(mode string, r release) error {
 			return r.record("prepared", x.Changes)
 		}
 		err := r.idle(func() error { return r.switchVersion(r.check, x.Changes) })
-		if err != nil {
+		if err != nil && !errors.Is(err, errLeftover) {
 			if e := r.record("activation-failed", x.Changes); e != nil {
 				return e
 			}

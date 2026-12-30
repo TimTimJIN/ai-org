@@ -35,5 +35,18 @@ func TestJournal(t *testing.T) {
 		}
 	}
 	check(false, other, begin+line("activated")+other, begin+line("restored")+other, manual+other+line("recovered"))
+	last, err := Parse([]byte(line("activated")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for result, want := range map[string]bool{"begin": true, "routine-deferred": true, "restored": false, "manual-intervention": false, "unknown": false} {
+		e, err := Parse([]byte(line(result)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got, err := last.Then(e); (err == nil) != want || want && result == "routine-deferred" && got != last {
+			t.Error("after activated:", result, err)
+		}
+	}
 	check(true, "", "{}\n", "bad\n"+other, begin, manual, manual+other, begin+other, begin+begin, begin+line("unknown"), manual+line("activated"), begin+strings.Replace(line("restored"), "v1.0.0", "v1.1.0", 1), strings.TrimSpace(other), strings.Replace(other, "{", "{\"Result\":\"begin\",", 1))
 }

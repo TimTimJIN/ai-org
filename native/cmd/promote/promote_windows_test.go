@@ -206,8 +206,15 @@ func TestGuards(t *testing.T) {
 func TestMissingPending(t *testing.T) {
 	for _, result := range []string{"begin", "manual-intervention", "broken"} {
 		r := synthetic(t)
-		must(t, r.record(result, ""))
-		must(t, r.record("activation-failed", ""))
+		if result == "broken" {
+			must(t, os.WriteFile(filepath.Join(r.Base, "release-history.jsonl"), []byte("broken\n"), 0600))
+		} else {
+			if result != "begin" {
+				must(t, r.record("begin", ""))
+			}
+			must(t, r.record(result, ""))
+			must(t, r.record("activation-failed", ""))
+		}
 		if r.switchVersion(func(string) error { return nil }, "") == nil {
 			t.Error(result)
 		}
