@@ -1,5 +1,9 @@
 # ai-org 開発状況
 
+更新: 2026-12-30 09:26（Codex ai-org P2-42 中断0925）
+
+P2-42（S・未受入）73f2f20。子 outputs/session_windows_test.go と gate_windows_test.go で模擬回収の開始記録を作成直後・書込直後・同期直後にプロセス終了。別プロセスで各3件、計9件の記録を保持し再試行18/18拒否、回収呼出0。gate.ps1 と session.ps1 -Native <repo>\native 合格（interrupt-gate.txt、interrupt-session.txt）。09:26 review-display off、Gemini未依頼、Claude未審査。本体未統合、実回収・電源断は未試験。次は同一予約に別承認が同時に届いたとき回収が1回に限られるか確認。
+
 更新: 2026-12-30 09:12（Codex ai-org P2-42 初回0911）
 
 P2-42（S・未受入）936d0df。子 outputs/gate_windows_test.go で初回の模擬回収結果が不明でも別承認で二重実行する事象を6/6再現。予約の開始記録を初回と再試行で共用し、結果不明後は6件で別承認を各2回拒否、開始前の失敗は6件で別承認による回収1回のみ許可。gate.ps1 -Native <repo>\native 3回合格（initial-before.txt、initial-gate.txt）。09:12 review-display off、Gemini未依頼、Claude未審査。本体未統合・実回収なし。次は開始記録の作成・同期中断を注入し、再起動後も結果不明なら停止するか確認。
@@ -27,7 +31,3 @@ P2-42（S・未受入）ab30a1f。子 outputs/gate_windows_test.go で同名後�
 更新: 2026-12-30 07:42（Codex ai-org P2-42 後任0741）
 
 P2-42（S・未受入）4c7dfd0。子 outputs/gate_windows_test.go で模擬回収失敗後、別承認前に後任が取得。回収拒否・承認再使用拒否・消費済みB・後任の編集権保持を各6/6確認。後任解放後は別承認で成功。gate.ps1 -Native <repo>\native 3回合格（collection-successor.txt）。07:41 review-display off、Gemini未依頼、Claude未審査。本体未統合・実回収なし。次は後任解放後に旧復旧記録を再利用してよいか、所有権の履歴と受入条件を照合する。
-
-更新: 2026-12-30 07:27（Codex ai-org P2-42 再発行0726）
-
-P2-42（S・未受入）66594af。子 outputs/gate_windows_test.go で模擬回収失敗後の同一パス再発行6/6拒否、別承認で再照合・再試行6/6成功、旧B・新R保持6/6。gate.ps1 -Native <repo>\native 3回合格（collection-reissue.txt）。07:26 review-display off、Gemini未依頼、Claude未審査。本体未統合・実回収なし。次は別承認までに後任が取得した場合の回収拒否と後任の編集権保持を確認。
