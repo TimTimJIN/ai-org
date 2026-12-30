@@ -74,7 +74,10 @@ func (r release) check(tag string) error {
 		}
 	}
 	rev := git("", "rev-parse", "refs/tags/"+tag+"^{commit}")
-	if !plain(home, true) || !commitRE.MatchString(rev) || git(home, "rev-parse", "HEAD") != rev || git(home, "status", "--porcelain", "--untracked-files=all") != "?? native/ai-org.exe" {
+	if !commitRE.MatchString(rev) {
+		return refuse("no tag " + tag + " here; run in the repository that has it")
+	}
+	if !plain(home, true) || git(home, "rev-parse", "HEAD") != rev || git(home, "status", "--porcelain", "--untracked-files=all") != "?? native/ai-org.exe" {
 		return invalid
 	}
 	exe := filepath.Join(home, "native", "ai-org.exe")
@@ -196,7 +199,10 @@ func previous(base string) string {
 func absent(path string) bool { _, e := os.Lstat(path); return os.IsNotExist(e) }
 func execute(mode string, r release) error {
 	if !r.valid() {
-		return invalid
+		return refuse("the manifest needs existing absolute Data and Base, two version names and a full Revision")
+	}
+	if mode == "confirm-recovery" { // Before plan, so that a refusal names its reason.
+		return r.confirmRecovery(r.check)
 	}
 	x, e := r.plan()
 	if e != nil {
@@ -204,9 +210,6 @@ func execute(mode string, r release) error {
 	}
 	if mode == "plan" {
 		return json.NewEncoder(os.Stdout).Encode(x)
-	}
-	if mode == "confirm-recovery" { // It checks the selected version itself.
-		return r.confirmRecovery(r.check)
 	}
 	if mode != "prepare" && mode != "apply" || x.Current != r.From {
 		return invalid

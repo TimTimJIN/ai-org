@@ -686,12 +686,15 @@ class AppAdapterTests(unittest.TestCase):
         with self.assertRaises(RelayStopped):
             AppAdapter(CLAUDE, "")
 
-    def run_screens(self, screens, **options):
-        clock, calls = Clock(), []
+    def run_screens(self, screens, seen=None, **options):
+        clock, calls = Clock(), [] if seen is None else seen
 
         def call(request):
             calls.append((request["action"], request.get("refresh")))
-            return {"ok": True} if request["action"] == "send" else {"ok": True, "text": next(screens)}
+            if request["action"] == "send":
+                return {"ok": True}
+            screen = next(screens)
+            return {"ok": True, **(screen if isinstance(screen, dict) else {"text": screen})}
 
         def sleep(seconds):
             clock.value += seconds
@@ -715,27 +718,93 @@ class AppAdapterTests(unittest.TestCase):
         self.assertTrue(reply.endswith(f"RELAY: {CHANGES} n-1"))
         self.assertNotIn(APPROVED, reply)
 
-    def test_screen_keeps_trailing_answer(self):
-        screen = "relay-id: n-1\n本文\nRELAY: BLOCKED\nコピー"
-        reply, _ = self.run_screens(iter([screen] * 10))
-        self.assertEqual(reply, "本文\nRELAY: BLOCKED")
+    def test_screen_waits_while_text_follows_the_marker(self):
+        # 終わったか分からない画面では、印の後ろに知らない文がある間は確定しない（ask も同じ条件で止めるため）。
         for tail in ("追記", "RELAY: BLOCKED", "RELAY: APPROVED other", "RELAY: APPROVED n-1 extra"):
-            done = "本文\nRELAY: APPROVED n-1\n" + tail
-            reply, _ = self.run_screens(iter([done] * 10))
+            held = "本文\nRELAY: APPROVED n-1\n" + tail
+            done = held + "\n結論\nRELAY: CHANGES_REQUESTED n-1"
+            reply, _ = self.run_screens(iter([held] * 10 + [done] * 10))
             self.assertEqual(reply, done)
+
+    def test_code_screen_without_records_says_why_it_cannot_take_the_reply(self):
+        # 記録のないコードの行き先。後ろの文字が返答の続きか画面の部品かは推測せず、理由を示して止まる。
+        for text, reason in ((f"relay-id: n-1\n報告\nRELAY: {READY} n-1\nメッセージを入力\n送信", "後ろに.*メッセージを入力"),
+                             (f"relay-id: n-1\n報告\nRELAY: {READY}", "relay-id がありません")):
+            screen, calls = io.StringIO(), []
+            with redirect_stderr(screen), self.assertRaisesRegex(RelayStopped, reason):
+                self.run_screens(iter([text] * 100), idle_timeout=60, seen=calls)
+            self.assertEqual(screen.getvalue().count("待っています"), 1)
+            self.assertEqual([action for action, _ in calls].count("send"), 1)
+            self.assertTrue(any(refresh for _, refresh in calls))  # 印があっても、待つ間は画面の更新を促す。
+
+    def test_unfinished_record_wins_over_a_screen_that_continues_after_the_marker(self):
+        # 返答を書いた後に保存の道具を使うなど、画面に「ID 付きの印＋別の行」が残っても、記録の完了を待つ。
+        for path in ("a.jsonl", None):  # 記録は見つかっているが未完了／まだ探している
+            clock = Clock()
+            final = f"全文\nRELAY: {READY} n-1"
+
+            class Records:
+                progress = 0
+
+                def poll(self):
+                    if clock.value >= 25:
+                        self.path = "a.jsonl"
+                        return final
+                    return None
+
+            def call(request):
+                return {"ok": True, "text": f"relay-id: n-1\n途中\nRELAY: {READY} n-1\nファイルを書き込みました"}
+
+            def sleep(seconds):
+                clock.value += seconds
+            records = Records()
+            records.path = path
+            adapter = AppAdapter(CODEX, "会話", poll=5, stable=10, call=call, sleep=sleep, clock=clock,
+                                 records_factory=lambda *args: records)
+            self.assertEqual(adapter.send("relay-id: n-1\n本文\n\nrelay-id: n-1", "implementer"), final)
+
+    def test_chat_that_is_still_writing_is_not_taken(self):
+        for mark in (f"RELAY: {APPROVED}", f"RELAY: {APPROVED} n-1"):
+            writing = {"text": f"relay-id: n-1\n引用\n{mark}", "writing": True}
+            done = {"text": f"relay-id: n-1\n引用\n{mark}\n結論\nRELAY: {CHANGES}", "bounded": True}
+            reply, _ = self.run_screens(iter([writing] * 10 + [done] * 10))
+            self.assertEqual(relay.own_marker(reply, "n-1"), CHANGES)
+        with redirect_stderr(io.StringIO()), self.assertRaisesRegex(RelayStopped, "書いている途中"):
+            self.run_screens(iter([writing] * 100), idle_timeout=60)
+
+    def test_finished_chat_with_text_after_the_marker_stops_at_once(self):
+        done = {"text": f"relay-id: n-1\n本文\nRELAY: {APPROVED} n-1\n追記", "bounded": True}
+        reply, calls = self.run_screens(iter([done] * 10))
+        self.assertIsNone(relay.own_marker(reply, "n-1"))
+        self.assertLess(len(calls), 6)
+        with self.assertRaisesRegex(RelayStopped, "終わりの印.*後ろに文が続いています：「追記」"):
+            self.relay_reply(f"本文\nRELAY: {APPROVED} %s\n追記")
+
+    def relay_reply(self, text):
+        with TemporaryDirectory() as folder:
+            store = CaseStore(Path(folder) / "data" / "cases")
+            case_id = store.create("中継", "目的", plan="claude-implements")["id"]
+            codex = FakeAI(CODEX, [])
+            codex.on_send = lambda ai: ai.replies.append(text % re.search(r"relay-id: (\S+)\s*$", ai.received[-1][1])[1])
+            run = Relay(store, case_id, Path(folder), {CLAUDE: FakeAI(CLAUDE, []), CODEX: codex}, stamp="run1")
+            run.run_dir.mkdir(parents=True)
+            return run.ask("codex", "reviewer", "見て")
 
     def test_screen_controls_after_the_marker_are_not_the_answer(self):
         # test_native_reply.py と同じ実測の並び。操作欄は末尾から行単位で除き、知らない文は残して止める。
-        for mark in ("RELAY: PLANNED n-1", "RELAY: PLANNED"):
-            for tail in ("\nコピーする\nフィードバック", "\nコピーする", "\n\ufffc", "\ufffc\nコピーする\n\ufffc\nフィードバック\n\ufffc",
-                         "\r\nコピーする\r\nフィードバック\r\n", "\rコピーする", "\nコピー"):
-                body = f"（計画の本文）\n{mark}"
-                reply, _ = self.run_screens(iter([f"relay-id: n-1\n{body}{tail}"] * 10))
-                self.assertEqual(reply, body, tail)
-                self.assertEqual(relay.own_marker(reply, "n-1"), "PLANNED")
+        mark = "RELAY: PLANNED n-1"
+        for tail in ("\nコピーする\nフィードバック", "\nコピーする", "\n\ufffc", "\ufffc\nコピーする\n\ufffc\nフィードバック\n\ufffc",
+                     "\r\nコピーする\r\nフィードバック\r\n", "\rコピーする", "\nコピー"):
+            body = f"（計画の本文）\n{mark}"
+            reply, _ = self.run_screens(iter([f"relay-id: n-1\n{body}{tail}"] * 10))
+            self.assertEqual(reply, body, tail)
+            self.assertEqual(relay.own_marker(reply, "n-1"), "PLANNED")
         for tail in ("\n追記\nコピーする\nフィードバック", "\nコピーする\n追記", "\n手順をコピーする", "\nRELAY: BLOCKED other\nコピーする"):
-            reply, _ = self.run_screens(iter([f"relay-id: n-1\n本文\nRELAY: PLANNED n-1{tail}"] * 10))
-            self.assertIsNone(relay.own_marker(reply, "n-1"), tail)
+            with redirect_stderr(io.StringIO()), self.assertRaisesRegex(RelayStopped, "後ろに"):
+                self.run_screens(iter([f"relay-id: n-1\n本文\nRELAY: PLANNED n-1{tail}"] * 100), idle_timeout=60)
+        # ID を付け忘れた印は、画面側が返答の終わりを確かめた時だけ受け取る。
+        reply, _ = self.run_screens(iter([{"text": "relay-id: n-1\n本文\nRELAY: PLANNED\n\ufffc", "bounded": True}] * 10))
+        self.assertEqual(reply, "本文\nRELAY: PLANNED")
         # 本文の中の同じ言葉は残す。
         body = "手順\nコピーする\nRELAY: PLANNED n-1"
         reply, _ = self.run_screens(iter([f"relay-id: n-1\n{body}\nコピーする"] * 10))

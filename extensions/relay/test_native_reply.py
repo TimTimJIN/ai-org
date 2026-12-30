@@ -248,6 +248,8 @@ foreach($app in @('codex','claude')){
   $actual=Read-UntilReplyControls $doc $pattern $app 'nonce'
   if($mode -in @('one','no-id','trailing','older','scrolled')){
    if($actual -cne $want){throw "wrong text: $app $mode [$actual]"}
+  }elseif($app -eq 'claude' -and $mode -eq 'generating'){
+   if($actual -isnot [bool] -or $actual){throw "still writing: [$actual]"}
   }elseif($null -ne $actual){throw "unexpected text: $app $mode [$actual]"}
  }
 }

@@ -204,6 +204,19 @@ def screen_reply(text, bounded=False):
     return text
 
 
+def own_id_marker(text, nonce):
+    """最後の空でない行が、今回の relay-id まで付いた正規の印か（own_marker は ID の付け忘れも受け取る）。"""
+    last = next((line for line in reversed(reply_lines(text)) if line.strip()), "")
+    return own_marker(text, nonce) if find_marker(last, nonce) else None
+
+
+def after_marker(text, nonce):
+    """今回の印の行の後ろに続く、最初の文（止まる理由の表示用。長い文は切る）。なければ空文字。"""
+    match = find_marker(text, nonce)
+    rest = reply_lines(text[match.end():]) if match else []
+    return next((line.strip(SCREEN_BLANK)[:60] for line in rest if line.strip(SCREEN_BLANK + MARK_TAIL)), "")
+
+
 def review_base(project, commit):
     """レビューの起点を確かめ、全桁のコミットIDにする。HEAD までに中身の変更がなければ止める。"""
     def git(*args):
@@ -614,6 +627,7 @@ class AppAdapter:
         foreground_at = self.clock()
         activity = self.clock()
         completion_pending_seen = False
+        settled, doubt, told = False, "", False  # settled：画面の返答が、変わらなければ確定してよい形か。
         while True:
             self.sleep(self.poll)
             if should_stop:
@@ -634,14 +648,14 @@ class AppAdapter:
                 # 送信は繰り返さない。記録の進捗で画面の安定待ちをリセットしない。
             # 記録が見つかったコードの行き先は、返答を記録で受け取るので、隠れた窓を表示し直さない（画面は予備として読むだけ）。
             stale = (records is None or records.path is None) \
-                and (last is None or not find_marker(last, nonce)) and self.clock() - since >= self.refresh_after \
+                and not settled and self.clock() - since >= self.refresh_after \
                 and self.clock() - refreshed >= gap
             if stale:
                 # 非アクティブ表示も画面を覆うため、頻度は抑える。
                 # コードの行き先は記録で受け取るので、
                 # 記録が見つからないときだけ画面に頼り、間隔を倍々に空ける。
                 refreshed, gap = self.clock(), (gap if self.kind == "chat" else min(gap * 2, 300))
-            foreground = self.kind == "chat" and (last is None or not find_marker(last, nonce)) \
+            foreground = self.kind == "chat" and not settled \
                 and self.clock() - foreground_at >= 15
             if foreground:
                 foreground_at = self.clock()  # BUSY・操作中で見送った場合も、すぐには借り直さない。
@@ -671,9 +685,24 @@ class AppAdapter:
             if not self.require_complete:
                 reply = screen_reply(reply, screen.get("bounded") is True)
             marker = find_marker(reply, nonce)
-            # 記録で受け取る行き先では、ID のない印を画面から受け取らない（途中の文の引用と区別できない）。
-            if not self.require_complete and tail >= 0 and not marker and records is None:
-                marker = own_marker(reply, nonce)
+            settled, doubt = bool(marker), ""
+            if not self.require_complete:
+                own = own_marker(reply, nonce) if tail >= 0 else None
+                if screen.get("writing") is True:
+                    # 画面側が、返答の操作欄がまだ出ていないと確かめた。印の形に関わらず待つ。
+                    settled, doubt = False, "画面では、返答がまだ書いている途中に見えます（返答の操作欄がありません）"
+                elif screen.get("bounded") is True:
+                    # 返答は終わっている。印の後ろに文があれば、ask が最後の行を見て止める。
+                    settled = bool(marker or own)
+                else:
+                    # 終わったか分からない画面では、ask と同じ「最後の行が印」に、今回の ID まで求める。
+                    # 後ろの文字が返答の続きか画面の部品かは推測しない。記録か画面の変化を待つ。
+                    settled = own_id_marker(reply, nonce) is not None
+                    if marker and not settled:
+                        doubt = f"印は画面にありますが、後ろに返答の続きか画面の文字か分からない文があります（「{after_marker(reply, nonce)}」）"
+                    elif own and not settled:
+                        doubt = "最後の行の印に、今回の relay-id がありません"
+                marker = marker or own
             if marker:
                 if tail < 0 and not self.require_complete:
                     reply = reply[-8000:]
@@ -681,12 +710,17 @@ class AppAdapter:
                 reply = text[-2000:]  # まだ終わっていない。変化の有無だけを見る。
             if reply != last:
                 last, since, activity = reply, self.clock(), self.clock()
-            elif marker and self.clock() - since >= self.stable and (
+            elif settled and self.clock() - since >= self.stable and (
                     not self.require_complete or ((completion_pending_seen or screen.get("scoped") is True)
                                                   and screen.get("response_complete") is True)):
                 self.learn_title(screen.get("conversation"))
                 return reply
+            if doubt and records is None and not told and self.clock() - since >= self.stable:
+                told = True
+                print(f"[ai-org relay] 待っています：{self.side}：{doubt}", file=sys.stderr, flush=True)
             if self.clock() - activity >= self.idle_timeout:
+                if doubt:
+                    raise RelayStopped(f"{self.side} の返答が {self.idle_timeout // 60} 分変わらず、受け取れません。{doubt}。会話を確認してください。")
                 if self.require_complete and marker:
                     raise RelayStopped(f"{self.side} の印は読めましたが、今回の返答の未完了→完了を確認できません。")
                 raise RelayStopped(f"{self.side} の返答が {self.idle_timeout // 60} 分変わらず、終わりの印（RELAY: … {nonce}）もありません。")
@@ -835,6 +869,7 @@ class Relay:
             if getattr(adapter, "last_sent", None) == nonce:
                 self.remember_sent(adapter, nonce)
         marker = own_marker(reply, nonce)
+        rest = "" if marker else after_marker(reply or "", nonce)  # 止まる理由の表示用。保存した全文に替える前に見る。
         if getattr(self, "strict_markers", False):
             lines = [line.strip() for line in (reply or "").splitlines() if line.strip()]
             begin = f"RESEARCH_BEGIN {nonce}"
@@ -861,7 +896,8 @@ class Relay:
                 reply = saved
         self.log("reply", **{"from": side}, role=role, marker=marker, text=reply, reply_chars=len(reply or ""))
         if marker is None:
-            raise RelayStopped(f"{side} の返答に終わりの印（RELAY: …）がありません。記録を確認してください。")
+            reason = f"今回の印はありますが、後ろに文が続いています：「{rest}」。" if rest else ""
+            raise RelayStopped(f"{side} の返答に終わりの印（RELAY: …）がありません。{reason}記録を確認してください。")
         if not getattr(self, "strict_markers", False):
             # 旧メッセージの制御行だけを除き、次の担当に本文をそのまま渡す。
             lines = reply.rstrip().splitlines()

@@ -223,7 +223,7 @@ func (r release) switchVersion(check func(string) error, changes string) error {
 		return errors.New("rollback unconfirmed; inspect pointer")
 	}
 	if r.record("restored", changes) != nil {
-		return errors.New("restored but audit failed")
+		return errors.New("restored but audit failed; follow the last switch record as README says")
 	}
 	if e = os.Remove(pending); e != nil {
 		return e

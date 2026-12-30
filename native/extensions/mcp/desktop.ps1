@@ -730,28 +730,31 @@ public static int Verify(string path) {
         if ($count -eq 1) { return $reply }
         return $null
     }
-    # 通常の中継（調査でない時）に使う。返答の操作欄の直前までを返す。境界が決まらなければ $null。
+    # 通常の中継（調査でない時）に使う。返答の操作欄の直前までを返す。
+    # 境界が決まらなければ $null。まだ書いている途中と分かれば $false。
     # 終了印では切らない。印の後に本文が続いていれば、それも残して後段の照合で止める。
     function Read-UntilReplyControls($document, $pattern, [string]$app, [string]$verify) {
         if (-not $verify) { return $null }
         $start = [System.Windows.Automation.Text.TextPatternRangeEndpoint]::Start
         $end = [System.Windows.Automation.Text.TextPatternRangeEndpoint]::End
-        $controls = @(); $open = $false
+        $controls = @()
         if ($app -eq 'codex') {
             # コードやユーザー文のコピー操作は名前が異なる。
             $controls = @(Find-All $document $CT::Button | Where-Object { $_.Current.Name -ceq 'コピーする' })
         } elseif ($app -eq 'claude') {
-            foreach ($article in @(Find-All $document $CT::Group)) {
-                $children = @($article.FindAll([System.Windows.Automation.TreeScope]::Children, [System.Windows.Automation.Condition]::TrueCondition))
+            # 最後の返答だけを使うので、後ろから探す（長い会話の記事を全部は調べない）。
+            $articles = @(Find-All $document $CT::Group)
+            for ($i = $articles.Count - 1; $i -ge 0; $i--) {
+                $children = @($articles[$i].FindAll([System.Windows.Automation.TreeScope]::Children, [System.Windows.Automation.Condition]::TrueCondition))
                 # 利用者の文にも同じ名前の操作欄があり得るので、返答の記事だけを見る。
                 if (@($children | Where-Object { ([string]$_.Current.Name).StartsWith('Claude の応答：', [StringComparison]::Ordinal) }).Count -ne 1) { continue }
                 $bars = @($children | Where-Object { $_.Current.ControlType -eq $CT::ToolBar -and $_.Current.Name -ceq 'メッセージアクション' })
-                # 最後の返答に操作欄がなければ、まだ書いている途中とみなす。
-                $open = $bars.Count -ne 1
-                if (-not $open) { $controls += $bars[0] }
+                if ($bars.Count -eq 0) { return $false }
+                if ($bars.Count -eq 1) { $controls = @($bars[0]) }
+                break
             }
         }
-        if ($open -or $controls.Count -eq 0) { return $null }
+        if ($controls.Count -eq 0) { return $null }
         $footer = $null
         foreach ($control in $controls) {
             $range = $pattern.RangeFromChild($control)
@@ -769,11 +772,11 @@ public static int Verify(string path) {
     }
     if ($req.action -eq 'read') {
         $replyText = Read-ReplyText ([bool]$req.foreground)
-        $bounded = $false
+        $bounded = $false; $writing = $false
         if (-not $req.completion_check -and $req.kind -eq 'chat') {
             try {
                 $cut = Read-UntilReplyControls $doc $textPattern ([string]$req.app) ([string]$req.verify)
-                if ($null -ne $cut) { $replyText = $cut; $bounded = $true }
+                if ($cut -is [string]) { $replyText = $cut; $bounded = $true } elseif ($cut -is [bool]) { $writing = $true }
             } catch { Write-Trace ("reply controls unavailable: " + $_.Exception.Message) }
         }
         # 調査モードは安定待ちだけで生成完了としない。肯定的な完了通知が必要。
@@ -817,7 +820,7 @@ public static int Verify(string path) {
             if (@((Find-All $window $CT::Button) | Where-Object { $stopNames -ccontains $_.Current.Name }).Count -gt 0) { $responseComplete = $false }
         }
         Restore-UserWindow
-        Out-Result @{ ok = $true; conversation = $doc.Current.Name; text = $replyText; draft = $boxValue.Current.Value; response_complete = $responseComplete; bounded = $bounded; scoped = [bool]($responseComplete -and $req.app -in @('claude','gemini') -and $req.kind -eq 'chat' -and $req.verify -and $req.locate -ceq $req.verify); restore_failed = $script:restoreFailed }
+        Out-Result @{ ok = $true; conversation = $doc.Current.Name; text = $replyText; draft = $boxValue.Current.Value; response_complete = $responseComplete; bounded = $bounded; writing = $writing; scoped = [bool]($responseComplete -and $req.app -in @('claude','gemini') -and $req.kind -eq 'chat' -and $req.verify -and $req.locate -ceq $req.verify); restore_failed = $script:restoreFailed }
         exit 0
     }
     if ($req.action -ne 'send') { throw "未対応の操作です：$($req.action)" }

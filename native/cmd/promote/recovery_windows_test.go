@@ -53,6 +53,8 @@ var stops = map[string]struct{ selected, repaired string }{ // What the stop lea
 	"pointer":    {"v1.0.1", "v1.0.0"},
 	"restored":   {"v1.0.0", "v1.0.0"},
 	"activated":  {"v1.0.1", "v1.0.1"},
+
+	"manual-intervention": {"v1.0.0", "v1.0.0"},
 }
 
 // stoppedChild is the process that TestRecoverStopped starts and loses.
@@ -76,7 +78,7 @@ func stoppedChild(t *testing.T, b, stage string) {
 			if n == 3 && stage == "pointer" {
 				os.Exit(17)
 			}
-			if n == 3 && stage == "restored" {
+			if n == 3 && stage == "restored" || n >= 3 && stage == "manual-intervention" {
 				return invalid
 			}
 			return nil
@@ -143,7 +145,7 @@ func TestRecoverStopped(t *testing.T) {
 				// The first record of a new history gets its name after the write, so
 				// this stop comes before begin.
 				unnamed := stage == "announced" || stage == "begin" && history == "new"
-				open := !unnamed && (stage == "begin" || stage == "pointer")
+				open := !unnamed && (stage == "begin" || stage == "pointer" || stage == "manual-intervention")
 				if !strings.HasPrefix(after, before) || (after != before) != open || open && !strings.Contains(after[len(before):], `"Result":"recovered"`) {
 					t.Fatal(after)
 				}
@@ -267,6 +269,25 @@ func TestLeftoverPending(t *testing.T) {
 	}
 }
 
+// confirm-recovery itself may stop between its record and its clean-up.
+func TestRecoverAgain(t *testing.T) {
+	r := synthetic(t)
+	must(t, r.record("begin", "fixture"))
+	writePending(t, r, "fixture")
+	name, e := syscall.UTF16PtrFromString(filepath.Join(r.Base, "release-pending.json"))
+	must(t, e)
+	held, e := syscall.CreateFile(name, syscall.GENERIC_READ, syscall.FILE_SHARE_READ, nil, syscall.OPEN_EXISTING, 0, 0)
+	must(t, e)
+	if r.confirmRecovery(passes) == nil || !blocked(r.Base) {
+		t.Fatal("still held")
+	}
+	must(t, syscall.CloseHandle(held))
+	must(t, r.confirmRecovery(passes))
+	if blocked(r.Base) || strings.Count(contents(t, r, "release-history.jsonl"), "recovered") != 1 {
+		t.Fatal(contents(t, r, "release-history.jsonl"))
+	}
+}
+
 func TestRecordFailure(t *testing.T) {
 	write := writeRecord
 	defer func() { writeRecord = write }()
@@ -358,5 +379,26 @@ func TestRecoverCommand(t *testing.T) {
 		if e := execute("confirm-recovery", r); e == nil || !strings.Contains(e.Error(), "the installed v1.0.0 did not pass") {
 			t.Fatal(tag, e)
 		}
+	}
+	// A refusal names its reason, also before the checks.
+	home := filepath.Join(r.Base, r.From)
+	must(t, os.Mkdir(filepath.Join(home, "native"), 0700))
+	must(t, os.WriteFile(filepath.Join(home, "native", "ai-org.exe"), nil, 0600))
+	for reason, prepare := range map[string]func(){
+		"without one":             func() { must(t, os.WriteFile(r.pointer(), []byte("\ufeff"+home+"\r\n"), 0600)) },
+		"must hold the full path": func() { must(t, os.WriteFile(r.pointer(), []byte(r.From), 0600)) },
+		"no tag v1.0.0 here": func() {
+			selects(t, r, r.From)
+			must(t, exec.Command("git", "tag", "-d", r.From).Run())
+		},
+		"manifest needs": func() { r.Revision = "short" },
+	} {
+		old := r
+		prepare()
+		if e := execute("confirm-recovery", r); !errors.Is(e, invalid) || !strings.Contains(e.Error(), reason) {
+			t.Fatal(reason, e)
+		}
+		r = old
+		selects(t, r, r.From)
 	}
 }

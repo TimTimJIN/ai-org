@@ -2,6 +2,7 @@ package main
 
 import (
 	"ai-org/native/internal/releasejournal"
+	"bytes"
 	"errors"
 	"fmt"
 	"os"
@@ -16,7 +17,8 @@ type remains struct {
 	current, previous string
 }
 
-// Older releases appended the display note after writing pending.
+// switchVersion adds the display note after it has written pending, so begin
+// and later records may have it while pending does not.
 func (s remains) sameAttempt() bool {
 	return s.pending.Same(s.last) && (s.pending.Changes == s.last.Changes || s.pending.Changes+" [display=off; Claude only; open major=0]" == s.last.Changes)
 }
@@ -28,7 +30,11 @@ func (r release) readRemains() (remains, error) {
 		return s, refuse("release-history.jsonl is broken or unreadable")
 	}
 	if s.current, e = r.current(); e != nil {
-		return s, refuse("ai-org-home.txt does not select a version")
+		// The shared entries do not read past a BOM, so it is not accepted here.
+		if b, e := os.ReadFile(r.pointer()); e == nil && bytes.HasPrefix(b, []byte("\ufeff")) {
+			return s, refuse("ai-org-home.txt starts with a BOM; save it as UTF-8 without one")
+		}
+		return s, refuse("ai-org-home.txt must hold the full path of an installed version under Base")
 	}
 	s.previous = previous(r.Base)
 	path := filepath.Join(r.Base, "release-pending.json")
