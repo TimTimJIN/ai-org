@@ -1,11 +1,11 @@
 # ai-org 開発状況
 
-更新: 2026-12-30 17:01（試験の偶発失敗を修正、実装 Codex relay 9b76、コミットと検証 Claude Code ai-org fdcc43bb。候補 919dc8c、レビュー待ち）
+更新: 2026-12-30 18:24（日次集計の予約タスクを登録、Claude Code ai-org fdcc43bb。候補 919dc8c は全体検証とClaude・Geminiのレビューで承認）
 
 12/30 16:48 の候補 0aa7795（HEAD 87ab025）の全体検証は日次集計が合格し、次の2件だけ失敗。数字だけの012345678901で TestApproveOne が正しい承認を消費し、履歴を旧版→新版の順に作ると TestRecoverCommand がタグ確認前に v1.0.1 を要求することを再現した。試験用の数字だけのコードとDBの先頭をAにそろえて小文字拒否を確認し、復旧履歴は新版→旧版に固定。製品変更なし。
 追加調査で cmd/ai-org の終了試験も準備と確認の間に日付が変わると失敗するため、一時STATUSに当日と翌日を用意。古い日付の拒否を維持し年越しを検査。TestConsole は数字だけだと小文字変換を検証できないが、失敗原因ではないので未変更。
 確認：指定2件は単独各30回合格、修正後の数字固定も合格。mcp・promote はパッケージ合格。TestSessions、TestDevLifecycle（StableFinish含む）、TestFixtureRollover は合格。cmd/ai-org 全体は10件失敗し、87ab025 の試験を重ねた実行でも同じ10件が失敗（taskkill のアクセス拒否、no_candidate 等）。TestAutopilotDryRun、TestDevBranch、TestTurnsTogether、TestRecoverKilled、TestSimulateTick、TestUsageGate、TestRelayProgram、TestTickLog、TestRelayTurn、TestTickLogContinues。全体検証の再実行は未実施。
-コミット待ち。Claude Code のレビュー待ち（中継 20261230-165225-9b76）。外部送信なし。
+2026-12-30 18:24 追記：919dc8c は全体検証合格（934件）、Claude は承認（重大0・軽微6、中継 c818）、Gemini も承認。利用者の承認で予約タスク「ai-org daily summary」（毎日 00:20）を登録し、初回を実行。12/26〜12/29 の4日分が report と一致し、Notion に写した。次は③ Codex の台帳の記録。
 
 更新: 2026-12-30 16:46（定期実行② 日次集計、実装 Codex relay b03f、コミットと検証 Claude Code ai-org fdcc43bb。候補 0aa7795、レビュー待ち）
 
